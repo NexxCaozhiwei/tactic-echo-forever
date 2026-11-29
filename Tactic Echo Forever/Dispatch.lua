@@ -1030,7 +1030,7 @@ function D:Packet()
         if shot~=TEF.Runtime.hudShot or not now or now<shot.started or now-shot.started>=.75 then return nil end
     end
     if TEF.Runtime.gateRound=="opened" and not TEF.Runtime:GatePullWindowOpen() then return nil end
-    if TEF.Runtime.gateRound=="combat" and publicBoolean("InCombatLockdown")~=true then return nil end
+    if TEF.Runtime.gateRound=="combat" and TEF.Runtime:GateCombatState()~=true then return nil end
     if not shot and TEF.Runtime:RequiresSemiAuto(TEF.engine) and not TEF.Runtime:SemiAutoInputActive() then return nil end
     if self.preemption then
         if TEF.Runtime:RequiresSemiAuto(TEF.engine) and not TEF.Runtime.semiAutoHeld then return nil end
@@ -1325,8 +1325,38 @@ function D:Event(event,unit,id,guidRaw)
 end
 
 -- 抢占只通过现有输入链发布独立停止宏，所有候选仍由 APL 求值。
+function D:StopMacroAt(slot)
+ local fn=S.Resolve("C_ActionBar.GetActionInfo") or S.Resolve("GetActionInfo")
+ local labelFn=S.Resolve("GetActionText")
+ if not fn or not labelFn then return nil,"STOP_MACRO_API_UNAVAILABLE" end
+ local got,kind,index=pcall(fn,slot)
+ if not got or S.Public(kind,"string")~="macro" then return nil,"STOP_MACRO_ACTION_MISMATCH" end
+ -- 部分客户端的动作编号并非宏索引，必须同时核对该槽位的公开宏名。
+ local read,rawLabel=pcall(labelFn,slot)
+ if not read or S.Public(rawLabel,"string")~="Stop" then return nil,"STOP_MACRO_LABEL_MISMATCH" end
+ local macro=TEF.ActionSources:StopMacro(index)
+ if not macro then return nil,"STOP_MACRO_IDENTITY_UNVERIFIED" end
+ return macro
+end
+function D:StopMacroKey(command)
+ local keys,action=S.Resolve("GetBindingKey"),S.Resolve("GetBindingAction")
+ if not keys or not action then return nil,nil,"STOP_MACRO_BINDING_API_UNAVAILABLE" end
+ local read,k1,k2=pcall(keys,command)
+ if not read then return nil,nil,"STOP_MACRO_BINDING_UNVERIFIED" end
+ for n=1,2 do
+  local key=S.Public(n==1 and k1 or k2,"string")
+  local token=D.SkillToken(key)
+  if token then
+   -- 查询实际生效的覆盖绑定，不能仅凭按钮声明的键位授权输入。
+   local got,raw=pcall(action,key,true)
+   if got and S.Public(raw,"string")==command then return token,key end
+  end
+ end
+ return nil,nil,"STOP_MACRO_EFFECTIVE_BINDING_MISMATCH"
+end
 function D:StopMacroBindings(wanted)
  local out={}
+ local rejection
  local bars={"ActionButton","MultiBarBottomLeftButton","MultiBarBottomRightButton","MultiBarRightButton","MultiBarLeftButton","MultiBar5Button","MultiBar6Button","MultiBar7Button"}
  local commands={"ACTIONBUTTON","MULTIACTIONBAR1BUTTON","MULTIACTIONBAR2BUTTON","MULTIACTIONBAR3BUTTON","MULTIACTIONBAR4BUTTON","MULTIACTIONBAR5BUTTON","MULTIACTIONBAR6BUTTON","MULTIACTIONBAR7BUTTON"}
  for bar,name in ipairs(bars) do for n=1,12 do
@@ -1336,20 +1366,30 @@ function D:StopMacroBindings(wanted)
    local slot=ok and S.ID(raw)
    if not slot then slot=S.ID(S.Field(button,"action","number")) end
    if slot and (not wanted or slot==wanted) then
-    local got,kind,index
-    local fn=S.Resolve("C_ActionBar.GetActionInfo") or S.Resolve("GetActionInfo")
-    if fn then got,kind,index=pcall(fn,slot) end
-    kind=got and S.Public(kind,"string"); index=got and S.ID(index)
-    local macro=kind=="macro" and TEF.ActionSources:StopMacro(index)
-    local read,k1,k2=pcall(S.Resolve("GetBindingKey") or function() end,commands[bar]..n)
-    local token=read and (D.SkillToken(k1) or D.SkillToken(k2))
+    local macro,why=self:StopMacroAt(slot)
+    local command=commands[bar]..n
+    local token,key,bindingWhy
+    if macro then token,key,bindingWhy=self:StopMacroKey(command) end
     if macro and token then
-     out[#out+1]={slot=slot,token=token,macroID=macro.macroID,body=macro.body,name=macro.macroName}
-    end
+     out[#out+1]={slot=slot,token=token,key=key,macroID=macro.macroID,body=macro.body,name=macro.macroName,button=button,command=command}
+    elseif wanted then rejection=bindingWhy or why end
    end
   end
  end end
- return out
+ return out,rejection
+end
+function D:VerifyStopMacro(binding)
+ if not binding or not binding.button or not binding.command then return nil,"STOP_MACRO_BINDING_UNVERIFIED" end
+ local ok,raw=TEF.UI:Invoke(binding.button,"GetAttribute","action")
+ local slot=ok and S.ID(raw)
+ if not slot then slot=S.ID(S.Field(binding.button,"action","number")) end
+ if slot~=binding.slot then return nil,"STOP_MACRO_SLOT_CHANGED" end
+ local macro,why=self:StopMacroAt(slot)
+ if not macro then return nil,why end
+ if macro.macroID~=binding.macroID or macro.body~=binding.body or macro.macroName~=binding.name then return nil,"STOP_MACRO_IDENTITY_CHANGED" end
+ local token,key,bindingWhy=self:StopMacroKey(binding.command)
+ if token==binding.token and key==binding.key then return binding end
+ return nil,bindingWhy or "STOP_MACRO_BINDING_CHANGED"
 end
 function D:DetectStopMacro()
  local options=TEF.engine.db.dispatch
@@ -1368,7 +1408,7 @@ function D:DetectStopMacro()
  if not selected then
   return false,"未找到可用的停止宏。请将名为 Stop、正文仅有 /stopcasting 的宏放到动作栏并绑定可用键位。"
  end
- return true,"已自动检测到停止宏 Stop，动作栏槽位 "..selected.slot.."。"
+ return true,"已自动检测到停止宏 Stop，动作栏槽位 "..selected.slot.."，按键 "..selected.key.."。"
 end
 local function preemptLog(reason,id)
  TEF.engine:Log("transport",reason,id)
@@ -1413,7 +1453,14 @@ function D:PreemptCandidate(origin)
  if not enabled then return end
  local target=TEF.APL:QueueTargetIdentity(e)
  if not target then return end
- local state=TEF.APL.State:Sample(e)
+ local now=TEF.APL.State.Time()
+ local state=self.preemptSample
+ if not state or not now or not state.sampledAt or now<state.sampledAt
+  or now-state.sampledAt>=TEF.ConditionSampleInterval or state.generation~=e.generation
+  or state.receiptSerial~=(e.receiptSerial or 0) or state.revision~=(TEF.APL.State.revision or 0)
+  or state.engine~=e then
+  state=TEF.APL.State:Sample(e); self.preemptSample=state
+ end
  if not state then return end
  TEF.APL.Custom:ObservePreemptPolicies(e,state)
  state.readOnly=true
@@ -1490,10 +1537,12 @@ function D:PreemptTick()
   end
   return false
  end
- local rows=self:StopMacroBindings(e.db.dispatch.stopMacroSlot)
+ local rows,bindingWhy=self:StopMacroBindings(e.db.dispatch.stopMacroSlot)
  if #rows~=1 then
   if self.preemptMacroBlocked~=origin.guid then
    self.preemptMacroBlocked=origin.guid; preemptLog("PREEMPT_STOP_MACRO_UNAVAILABLE",candidate.spellID)
+   self:TraceQueue("PREEMPT_STOP_MACRO_UNAVAILABLE",nil,candidate.spellID,origin.guid,nil,
+    {stopSlot=e.db.dispatch.stopMacroSlot,stopBindingReason=bindingWhy or "STOP_MACRO_NOT_UNIQUE"})
   end
   return false
  end
@@ -1514,7 +1563,8 @@ function D:PreemptTick()
  self.preemptedGUID=origin.guid
  preemptLog("PREEMPT_STOP_REQUESTED",candidate.spellID)
  self:TraceQueue("PREEMPT_STOP_REQUESTED",nil,candidate.spellID,origin.guid,nil,
-  {stopSequence=serial,originRemaining=origin.remaining,originSpellID=origin.spellID,candidateConfirmedAt=self.preemptEligibleAt})
+  {stopSequence=serial,originRemaining=origin.remaining,originSpellID=origin.spellID,candidateConfirmedAt=self.preemptEligibleAt,
+   stopSlot=rows[1].slot,stopMacroID=rows[1].macroID,stopBinding=rows[1].key,stopCommand=rows[1].command})
  return true
 end
 function D:PreemptPacket()
@@ -1522,14 +1572,17 @@ function D:PreemptPacket()
  local now=TEF.APL.State.Time()
  if not p then return end
  local candidate,target,entry=self:PreemptCandidate(p.origin)
- local rows=self:StopMacroBindings(e.db.dispatch.stopMacroSlot)
- local row=rows[1]
+ local row,verifyWhy=self:VerifyStopMacro(p.binding)
  if not now or now<p.at or now-p.at>=.5 or e.generation~=p.generation or not self:PreemptCast(p.origin)
   or (not p.published and p.origin.remaining<=.15)
-  or not candidate or entry~=p.entry or candidate.spellID~=p.spellID or target~=p.target or #rows~=1
+  or not candidate or entry~=p.entry or candidate.spellID~=p.spellID or target~=p.target or not row or e.db.dispatch.stopMacroSlot~=p.binding.slot
   or row.slot~=p.binding.slot or row.token~=p.binding.token or row.macroID~=p.binding.macroID or row.body~=p.binding.body
   or not TEF.Runtime.intent or not e.running or not self.enabled or TEF.UI.settingsOpen then
-  self.preemption=nil; preemptLog("PREEMPT_STOP_WITHDRAWN",p.spellID); return
+  self.preemption=nil; preemptLog("PREEMPT_STOP_WITHDRAWN",p.spellID)
+  self:TraceQueue("PREEMPT_STOP_WITHDRAWN",nil,p.spellID,p.origin.guid,nil,
+   {stopSequence=p.sequence,stopSlot=p.binding.slot,stopMacroID=p.binding.macroID,
+    stopBinding=p.binding.key,stopCommand=p.binding.command,stopBindingReason=verifyWhy})
+  return
  end
  p.authorized=true
  return row.token,publicBoolean("InCombatLockdown"),p.sequence

@@ -1208,7 +1208,7 @@ test("hud_primary_left_click_opens_the_temporary_gate",function()
     eq(r.gateRound,nil); eq(r.intent,true); eq(r.state,"standby"); eq(T.Transport.fields[15],0)
     eq(r:DispatchGateOpen(),false)
     InCombatLockdown=function() return true end
-    T.Transport:Pulse(); eq(T.Transport.fields[15],0)
+    T.Transport:Pulse(); eq(r.gateRound,"combat"); assert(T.Dispatch:Packet())
     card.frame.scripts.OnClick(card.frame,"LeftButton")
     eq(r.gateRound,"combat"); eq(r.intent,true)
     InCombatLockdown=function() return false end
@@ -1216,8 +1216,66 @@ test("hud_primary_left_click_opens_the_temporary_gate",function()
     T.Transport:Pulse()
     eq(r.gateRound,nil); eq(r.intent,true); eq(r:DispatchGateOpen(),false); eq(T.Transport.fields[15],0)
     now=116; InCombatLockdown=function() return true end
-    T.Transport:Pulse(); eq(r.gateRound,nil); eq(T.Transport.fields[15],0)
+    T.Transport:Pulse(); eq(r.gateRound,"combat"); assert(T.Dispatch:Packet())
     r:Stop(); eq(r.intent,false)
+    T.Transport:Pulse(); eq(r.gateRound,nil); eq(T.Dispatch:Packet(),nil)
+end)
+test("hud_gate_uses_player_combat_without_lockdown_only_transitions",function()
+    deliveryFixture("auto")
+    local r=T.Runtime
+    local combat,lock,now=false,true,100
+    GetTime=function() return now end
+    UnitAffectingCombat=function(unit) eq(unit,"player"); return combat end
+    InCombatLockdown=function() return lock end
+    assert(r:OpenGateRound(true)); eq(r.gateRound,"opened")
+    lock=false; now=101; T.Transport:Pulse(); eq(r.gateRound,"opened")
+    combat=true; lock=true; now=102; T.Transport:Pulse(); eq(r.gateRound,"combat")
+    lock=false; now=103; T.Transport:Pulse(); eq(r.gateRound,"combat"); eq(r.intent,true)
+    combat=false; now=104; T.Transport:Pulse()
+    eq(r.gateRound,nil); eq(r.intent,true); eq(r.hudGateStandby,true); eq(T.Dispatch:Packet(),nil)
+    combat=true; lock=true; now=105; T.Transport:Pulse()
+    eq(r.gateRound,"combat"); eq(r.hudGateStandby,nil); assert(T.Dispatch:Packet())
+    receipt("UNIT_SPELLCAST_SENT",116,"blue-manual")
+    receipt("UNIT_SPELLCAST_SUCCEEDED",116,"blue-manual")
+    T.Transport:Pulse(); eq(T.engine.index,2); eq(r.intent,true)
+    combat=false; lock=false; now=106; T.Transport:Pulse()
+    eq(r.hudGateStandby,true); eq(T.Dispatch:Packet(),nil)
+    UnitAffectingCombat=nil; r:Stop()
+end)
+test("completed_hud_gate_waits_for_a_new_combat_and_deadline_accepts_combat",function()
+    deliveryFixture("auto")
+    local e,r=T.engine,T.Runtime
+    local now,combat=100,true
+    GetTime=function() return now end
+    UnitAffectingCombat=function() return combat end
+    InCombatLockdown=function() return combat end
+    assert(r:OpenGateRound(true))
+    e.completed=true
+    r:CompleteDispatch()
+    eq(r.hudGateStandby,true); eq(r.hudGateAwaitExit,true)
+    now=100.1; T.Transport:Pulse()
+    eq(r.gateRound,nil); eq(r.hudGateStandby,true); eq(T.Dispatch:Packet(),nil)
+    combat=false; T.Transport:Pulse(); eq(r.hudGateAwaitExit,nil)
+    combat=true; T.Transport:Pulse(); eq(r.gateRound,"combat"); eq(e.completed,false)
+    r:Stop()
+    combat=false; now=200
+    assert(r:OpenGateRound(true)); eq(r.gateRound,"opened")
+    now=215; combat=true
+    r:UpdateGateCombat(true,"PLAYER_REGEN_DISABLED")
+    eq(r.gateRound,"combat"); eq(r.hudGateStandby,nil)
+    UnitAffectingCombat=nil; r:Stop()
+end)
+test("preempt_event_bursts_share_a_bounded_pulse_window",function()
+    local transport=T.Transport
+    local oldPulse,oldClock=transport.Pulse,GetTime
+    local now,calls=10,0
+    GetTime=function() return now end
+    transport.preemptEventAt=nil
+    transport.Pulse=function() calls=calls+1; return true end
+    for i=1,20 do transport:PulsePreemptEvent("SPELL_UPDATE_COOLDOWN") end
+    eq(calls,1)
+    now=10.051; transport:PulsePreemptEvent("SPELL_UPDATE_CHARGES"); eq(calls,2)
+    transport.Pulse=oldPulse; GetTime=oldClock; transport.preemptEventAt=nil
 end)
 test("hud_gate_keeps_pull_window_and_stays_armed_when_plan_completes",function()
     deliveryFixture("auto")

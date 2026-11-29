@@ -658,7 +658,7 @@ n=n+assert(loadfile((arg and arg[1] or ".") .. "/tests/strategy_lifecycle.lua"))
 n=n+assert(loadfile((arg and arg[1] or ".") .. "/tests/studio_workbench.lua"))("TEF",T,F)
 n=n+assert(loadfile((arg and arg[1] or ".") .. "/tests/plan_share.lua"))("TEF",T,F)
 test("preemption_macro_and_two_phase_handoff",function()
- for _,mode in ipairs({"normal","macro","channel","timeout","condition","edge","edgeChannel","group","followup","followupExpired"}) do
+ for _,mode in ipairs({"normal","macro","label","binding","channel","timeout","condition","edge","edgeChannel","group","followup","followupExpired"}) do
  local mutateMacro=mode=="macro"
  local e=F.runtime()
  local c=row(205); c.behavior={trigger="continuous",scope="entry",preempt=true}
@@ -680,6 +680,13 @@ test("preemption_macro_and_two_phase_handoff",function()
  MAX_ACCOUNT_MACROS=120; GetNumMacros=function() return 1,0 end
  local name,body="Stop","/stopcasting"
  GetMacroInfo=function() return name,123,body end
+ local oldLabel,oldBindingAction=GetActionText,GetBindingAction
+ local label,effectiveCommand="Stop","ACTIONBUTTON2"
+ GetActionText=function(slot) if slot==2 then return label end end
+ GetBindingAction=function(key,overrides)
+  eq(overrides,true)
+  return key=="Q" and effectiveCommand or ""
+ end
  GetActionInfo=function(slot) if slot==2 then return "macro",1 end; return "spell",slot==3 and 205 or 143 end
  GetBindingKey=function(command) return command=="ACTIONBUTTON2" and "Q" or command=="ACTIONBUTTON3" and "3" or "1" end
  local old1,old2,old3=ActionButton1,ActionButton2,ActionButton3
@@ -742,6 +749,14 @@ test("preemption_macro_and_two_phase_handoff",function()
   eq(T.Dispatch:Packet(),nil); eq(T.Dispatch.preemption,nil)
   body="/stopcasting"
   eq(T.Dispatch:PreemptTick(),false)
+ elseif mode=="label" or mode=="binding" then
+  if mode=="label" then label="其他宏" else effectiveCommand="ACTIONBUTTON1" end
+  eq(T.Dispatch:Packet(),nil); eq(T.Dispatch.preemption,nil)
+  local log=e.db.queueDiagnostics[#e.db.queueDiagnostics]
+  eq(log.reason,"PREEMPT_STOP_WITHDRAWN"); eq(log.stopSlot,2); eq(log.stopBinding,"Q")
+  eq(log.stopBindingReason,mode=="label" and "STOP_MACRO_LABEL_MISMATCH" or "STOP_MACRO_EFFECTIVE_BINDING_MISMATCH")
+  label="Stop"; effectiveCommand="ACTIONBUTTON2"
+  eq(T.Dispatch:PreemptTick(),false)
  elseif mode=="condition" then
   ready=false; eq(T.Dispatch:Packet(),nil); eq(T.Dispatch.preemption,nil)
   ready=true; eq(T.Dispatch:PreemptTick(),false)
@@ -800,6 +815,7 @@ test("preemption_macro_and_two_phase_handoff",function()
  F.receipt("UNIT_SPELLCAST_SUCCEEDED",143,"preempt-B"); eq(e.receiptSerial or 0,successes)
  T.Runtime:Stop()
  ActionButton1,ActionButton2,ActionButton3=old1,old2,old3
+ GetActionText,GetBindingAction=oldLabel,oldBindingAction
  end
 end)
 test("preemption_channel_identity_must_keep_original_start",function()
@@ -818,6 +834,12 @@ test("preemption_channel_identity_must_keep_original_start",function()
  eq(d.channelStart,nil); eq(d:PreemptOrigin(),nil)
  d.channelInputLock=nil
  UnitChannelInfo,GetTime=oldChannel,oldTime
+end)
+test("followup_override_survives_diagnostic_cleaning",function()
+ local cleaned=A.Trace.Clean({reason="PREEMPT_FOLLOWUP_CANDIDATE",rules={{rule="preempt_followup",result="TRUE",reason="PREEMPT_FOLLOWUP_OVERRIDE",
+  ordinarySpellID=143,ordinaryRule="custom:1",selectedSpellID=205,selectedRule="custom:2"}}})
+ eq(cleaned.rules[1].ordinarySpellID,143); eq(cleaned.rules[1].selectedSpellID,205)
+ eq(cleaned.rules[1].ordinaryRule,"custom:1"); eq(cleaned.rules[1].selectedRule,"custom:2")
 end)
 TEF_CUSTOM_APL_TEST_COUNT=n
 return n

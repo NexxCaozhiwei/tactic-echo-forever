@@ -72,7 +72,7 @@ function C:Changed(state,reason)
 end
 function C:ClearGateRound()
     self.gateRound,self.gateOpenedAt,self.gateBase=nil,nil,nil
-    self.hudGateStandby=nil
+    self.hudGateStandby=nil; self.hudGateAwaitExit=nil
 end
 function C:EngineCall(method)
     local channel=method=="Resume" and TEF.Dispatch:ChannelTailAllowed() and TEF.Dispatch.channelReceipt
@@ -124,7 +124,7 @@ end
 function C:Initialize(e)
     TEF.Dispatch.preemption=nil; TEF.Dispatch.preemptedGUID=nil
     TEF.Dispatch.preemptProtected=nil; TEF.Dispatch.preemptCapacityLogged=nil
-    TEF.Dispatch.publishedAttempt=nil
+    TEF.Dispatch.publishedAttempt=nil; TEF.Dispatch.preemptSample=nil
     TEF.Dispatch.preemptFollowup=nil; TEF.Dispatch.preemptReceipt=nil
     self.retryWait=nil; self.movementSample=nil; self.timingFingerprint=nil; self.targetChangePending=nil
     self.maintenanceManual=false
@@ -185,10 +185,24 @@ function C:GatePullWindowOpen()
     local started=self.gateOpenedAt
     return now and started and now>=started and now-started<self.GatePullWindow
 end
+function C:GateCombatState()
+    if S.Resolve("UnitAffectingCombat") then
+        return TEF.APL.State.Boolean("UnitAffectingCombat","player")
+    end
+    return TEF.APL.State.Boolean("InCombatLockdown")
+end
+function C:GateTrace(reason,combat)
+    TEF.Dispatch:TraceQueue(reason,nil,nil,nil,nil,{
+        gateCombat=combat,gatePhase=self.gateRound or "closed",
+        gateOpenedAt=self.gateOpenedAt,gateIntent=self.intent,
+        gateHUD=self.gateBase and self.gateBase.hud==true or self.hudGateStandby==true})
+end
 function C:CloseGateRound(reason)
+    self:GateTrace("GATE_ROUND_CLOSING",self:GateCombatState())
     local base=self.gateBase
     self:ClearGateRound()
     self.hudGateStandby=base and base.hud or nil
+    self.hudGateAwaitExit=self.hudGateStandby and self:GateCombatState()~=false or nil
     if not self.hudGateStandby and (not base or not base.intent) then self:Stop(reason); return end
     self.maintenanceManual=base.maintenanceManual
     self.retryWait=nil; self.targetChangePending=nil; self.e.finishOldTargetReceipt=nil
@@ -196,15 +210,17 @@ function C:CloseGateRound(reason)
     TEF.Dispatch.preemptFollowup=nil; TEF.Dispatch.preemptReceipt=nil
     self:Suspend(reason,"standby")
 end
-function C:UpdateGateCombat(combat)
+function C:UpdateGateCombat(combat,event)
+    if S.Resolve("UnitAffectingCombat") then combat=self:GateCombatState() end
     if not self.gateRound then return false end
-    if self.gateRound=="opened" and not self:GatePullWindowOpen() then
+    if combat==true then
+        if self.gateRound~="combat" then self:GateTrace("GATE_ROUND_COMBAT_CONFIRMED",true) end
+        self.gateRound="combat"; self.gateOpenedAt=nil
+    elseif self.gateRound=="opened" and combat==false and not self:GatePullWindowOpen() then
         self:CloseGateRound("GATE_ROUND_PULL_WINDOW_ENDED")
         return true
-    end
-    if combat==true then
-        self.gateRound="combat"; self.gateOpenedAt=nil
     elseif combat==false and self.gateRound=="combat" then
+        self:GateTrace("GATE_ROUND_EXIT_CONFIRMED",false)
         self:CloseGateRound("GATE_ROUND_COMBAT_ENDED")
         return true
     end
@@ -212,17 +228,20 @@ function C:UpdateGateCombat(combat)
 end
 function C:OpenGateRound(fromHUD)
     local e=self.e
+    self:GateTrace(fromHUD and "GATE_HUD_CLICK" or "GATE_HOTKEY_CLICK",self:GateCombatState())
     if not e or e~=TEF.engine or TEF.UI.settingsOpen or not TEF.Dispatch:InputIdle()
         or not e.db.dispatch.permission or not e.db.dispatch.signal then return false end
     if not self.gateRound then
-        local combat=TEF.APL.State.Boolean("InCombatLockdown")
+        local combat=self:GateCombatState()
+        if combat==nil then return false end
         local now=combat~=true and TEF.APL.State.Time() or nil
         if combat~=true and not now then return false end
         if self.intent and e.completed and not self:ResetCycle("GATE_ROUND_LIST_WRAP") then return false end
-        self.hudGateStandby=nil
+        self.hudGateStandby=nil; self.hudGateAwaitExit=nil
         self.gateBase={intent=self.intent,maintenanceManual=self.maintenanceManual,hud=fromHUD==true}
         self.gateRound=combat==true and "combat" or "opened"; self.gateOpenedAt=now
         self.semiAutoHeld=false; self.semiAutoReleasedAt=nil
+        self:GateTrace("GATE_ROUND_ADMITTED",combat)
         if not self:SetIntent(true,"GATE_ROUND_OPENED") then self:ClearGateRound(); return false end
     elseif fromHUD then
         self.gateBase.hud=true
@@ -576,8 +595,19 @@ function C:ReconcileCore()
     TEF.APL.Custom:LifecycleContext(self.e)
     local e=self.e
     local gateCombat
+    if self.hudGateStandby and self.hudGateAwaitExit and self:GateCombatState()==false then
+        self.hudGateAwaitExit=nil
+    end
+    if self.hudGateStandby and not self.hudGateAwaitExit and self.intent and not TEF.UI.settingsOpen
+        and e.db.dispatch.permission and e.db.dispatch.signal and self:GateCombatState()==true then
+        if e.completed and not self:ResetCycle("GATE_ROUND_COMBAT_RESTART") then return end
+        self.hudGateStandby=nil
+        self.gateBase={intent=true,maintenanceManual=self.maintenanceManual,hud=true}
+        self.gateRound="combat"; self.gateOpenedAt=nil
+        self:GateTrace("GATE_ROUND_PLAYER_COMBAT_STARTED",true)
+    end
     if self.gateRound then
-        gateCombat=TEF.APL.State.Boolean("InCombatLockdown")
+        gateCombat=self:GateCombatState()
         self:UpdateGateCombat(gateCombat)
     end
     if self:UpdateHUDShot() or not self.intent or self.hudGateStandby then return end
@@ -825,7 +855,7 @@ function C:DispatchGateOpen()
     if self:RequiresSemiAuto(e) and not self:SemiAutoInputActive() then return false end
     local combat=TEF.APL.State.Boolean("InCombatLockdown")
     if self.gateRound=="opened" and not self:GatePullWindowOpen() then return false end
-    if self.gateRound=="combat" and combat~=true then return false end
+    if self.gateRound=="combat" and self:GateCombatState()~=true then return false end
     return self:CombatAllowed(e,combat)==true
 end
 function C:GetViewState()

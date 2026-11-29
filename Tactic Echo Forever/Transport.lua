@@ -77,6 +77,13 @@ function T:Paint()
     return true
 end
 -- 所有调度仍走同一心跳处理函数；事件仅要求提前执行一次相同的实时复核。
+function T:PulsePreemptEvent(reason)
+    local now=TEF.APL.State.Time()
+    if not now or (self.preemptEventAt and now>=self.preemptEventAt
+        and now-self.preemptEventAt<TEF.ConditionSampleInterval) then return false end
+    self.preemptEventAt=now
+    return self:Pulse(reason)
+end
 function T:Pulse(reason)
     if not self.enabled or self.pulsing then return false end
     self.pulsing=true
@@ -95,7 +102,7 @@ function T:Pulse(reason)
     return result
 end
 function T:Initialize(engine)
-    self.engine=engine; self.enabled=false; self.stopSerial=0
+    self.engine=engine; self.enabled=false; self.stopSerial=0; self.preemptEventAt=nil
 end
 function T:SetEnabled(value)
     if not value then

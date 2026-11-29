@@ -5,7 +5,13 @@ function T:Record(e,trace,reason,candidate,state,channel)
  local old=e[field]
  local parts={reason}
  if state then parts[#parts+1]=tostring(state.gcd.ready); for _,key in ipairs({"fireball","frostbolt","scorch","arcane_missiles"}) do local a=state.actions[key]; if a then for _,field in ipairs({"known","usable","power_ok","in_range","loss_control_clear","ready"}) do parts[#parts+1]=tostring(a[field]) end end end end
- for _,r in ipairs(trace) do parts[#parts+1]=r.rule .. ":" .. r.result .. ":" .. r.reason end
+ for _,r in ipairs(trace) do
+  parts[#parts+1]=r.rule .. ":" .. r.result .. ":" .. r.reason
+  if r.reason=="PREEMPT_FOLLOWUP_OVERRIDE" then
+   parts[#parts+1]=tostring(r.ordinarySpellID) .. ":" .. tostring(r.ordinaryRule)
+    .. ":" .. tostring(r.selectedSpellID) .. ":" .. tostring(r.selectedRule)
+  end
+ end
  for _,tree in ipairs({"ARCANE","FIRE","FROST"}) do parts[#parts+1]=state and state.buildSignature[tree] or "UNKNOWN" end
  if state then
   local health=state.healthProbe
@@ -118,7 +124,17 @@ function T.Clean(raw)
   local r=S.Field(rows,i,"table"); if not r then break end
   local id=S.Field(r,"rule","string"); local value=S.Field(r,"result","string"); local why=S.Field(r,"reason","string")
   if id and #id<=80 and id:match("^[A-Za-z_:%d]+$") and (value=="TRUE" or value=="FALSE" or value=="UNKNOWN" or value=="BLOCKED" or value=="DISABLED")
-   and why and #why<=100 and why:match("^[A-Za-z_:]+$") then out.rules[#out.rules+1]={rule=id,result=value,reason=why} end
+   and why and #why<=100 and why:match("^[A-Za-z_:]+$") then
+    local entry={rule=id,result=value,reason=why}
+    if why=="PREEMPT_FOLLOWUP_OVERRIDE" then
+     for _,key in ipairs({"ordinarySpellID","selectedSpellID"}) do entry[key]=S.ID(S.Field(r,key,"number")) end
+     for _,key in ipairs({"ordinaryRule","selectedRule"}) do
+      local text=S.Field(r,key,"string")
+      if text and #text<=80 and text:match("^[A-Za-z_:%d]+$") then entry[key]=text end
+     end
+    end
+    out.rules[#out.rules+1]=entry
+   end
  end end
  local actions=S.Field(raw,"actions","table")
  local keys={}; for _,key in ipairs(TEF.APL.RuleActions) do keys[#keys+1]=key end; for i=1,16 do keys[#keys+1]="custom_" .. i end

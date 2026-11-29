@@ -69,16 +69,16 @@ local function onEvent(_,event,...)
         TEF.Presentation.bindings={}; TEF.Research:Invalidate(); TEF.APL:Invalidate(true); refresh(); return
     end
     if event=="COOLDOWN_VIEWER_DATA_LOADED" or event=="COOLDOWN_VIEWER_SPELL_OVERRIDE_UPDATED" then
-        if TEF.Dispatch:PreemptOrigin() then TEF.Transport:Pulse(event) end
+        if TEF.Dispatch:PreemptOrigin() then TEF.Transport:PulsePreemptEvent(event) end
         return
     end
     if event == "SPELL_UPDATE_COOLDOWN" or event == "SPELL_UPDATE_CHARGES" then
         TEF.APL.State:RefreshDefaultCooldown()
-        if TEF.Dispatch:PreemptOrigin() then TEF.Transport:Pulse(event) end
+        if TEF.Dispatch:PreemptOrigin() then TEF.Transport:PulsePreemptEvent(event) end
         TEF.HUD:Refresh(event=="SPELL_UPDATE_COOLDOWN"); return
     end
     if event == "PLAYER_REGEN_ENABLED" then
-        if TEF.Runtime:UpdateGateCombat(false) and TEF.Transport.enabled then TEF.Transport:Paint() end
+        if TEF.Runtime:UpdateGateCombat(false,event) and TEF.Transport.enabled then TEF.Transport:Paint() end
         if engine.db.loopMode=="combat" then TEF.Runtime:ResetCycle("LOOP_COMBAT_RESET") end
         TEF.Hotkeys:Apply(); TEF.Runtime:Tick(); TEF.UI:Layout(); refresh(); return
     end
@@ -87,7 +87,7 @@ local function onEvent(_,event,...)
         TEF.UI:RefreshStopMacro(); TEF.Dispatch:BindingsChanged(); TEF.Presentation.bindings={}; TEF.Research:Invalidate(); TEF.APL:Invalidate(true); refresh(); return
     end
     if event == "PLAYER_REGEN_DISABLED" then
-        TEF.Runtime:UpdateGateCombat(true)
+        TEF.Runtime:UpdateGateCombat(true,event)
         -- Combat flags are sampled live by Packet; entering combat is not a
         -- generation or target change and must not kill a first-cast request.
         TEF.Research:Invalidate(); TEF.Runtime:Tick(); refresh(); return

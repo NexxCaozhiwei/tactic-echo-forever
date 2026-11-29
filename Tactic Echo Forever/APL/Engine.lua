@@ -137,7 +137,12 @@ function A:Refresh(e)
  end
  local candidate,why,trace=self:Evaluate(state,e.db.apl,e.classToken)
  local followup=TEF.Dispatch:PreemptFollowupCandidate(e,state)
- if followup then candidate,why=followup,"PREEMPT_FOLLOWUP_CANDIDATE" end
+ if followup then
+  trace[#trace+1]={rule="preempt_followup",result="TRUE",reason="PREEMPT_FOLLOWUP_OVERRIDE",
+   ordinarySpellID=candidate and candidate.spellID,ordinaryRule=candidate and candidate.rule,
+   selectedSpellID=followup.spellID,selectedRule=followup.rule}
+  candidate,why=followup,"PREEMPT_FOLLOWUP_CANDIDATE"
+ end
  local rows=candidate and {{name=candidate.name or self.Abilities[candidate.action].name,
   spellID=candidate.spellID,matchIDs={candidate.spellID},repeatCount=1}} or nil
  local previous=e.steps and e.steps[e.index]

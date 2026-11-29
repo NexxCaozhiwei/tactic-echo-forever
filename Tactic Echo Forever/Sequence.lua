@@ -195,21 +195,23 @@ function Engine.New(config, db)
     for i=math.max(1,count-511),count do
         local raw=S.Field(history,i,"table")
         local row={}
-        for _,key in ipairs({"reason","event","guid","originGUID","queuedGUID","currentGUID","loopMode","version","source","windowReason","windowKind"}) do
+        for _,key in ipairs({"reason","event","guid","originGUID","queuedGUID","currentGUID","loopMode","version","source","windowReason","windowKind","stopBinding","stopCommand","stopBindingReason"}) do
             local value=S.Field(raw,key,"string")
             if value and #value<=128 then row[key]=value end
         end
-        for _,key in ipairs({"aplPhase","aplCause","aplInvalidation"}) do
+        for _,key in ipairs({"aplPhase","aplCause","aplInvalidation","gatePhase"}) do
             local value=S.Field(raw,key,"string")
             if value and #value<=128 then row[key]=value end
         end
         for _,key in ipairs({"aplCandidateID","aplCandidateIndex","aplSnapshotGeneration","aplSnapshotSerial","aplSnapshotRevision","aplRevision","aplSampledAt","aplCheckedAt",
-            "stopSequence","originRemaining","originSpellID","candidateConfirmedAt","originEndedAt","publishedSequence","followupPublishedAt"}) do
+            "stopSequence","originRemaining","originSpellID","candidateConfirmedAt","originEndedAt","publishedSequence","followupPublishedAt","stopSlot","stopMacroID"}) do
             row[key]=S.Field(raw,key,"number")
         end
         for _,key in ipairs({"session","generation","cycle","request","time","spellID","index","count","receiptSerial","queueRequest","queueIndex","nextIndex","queueSpellID","queueSerial","lead","retryDelay","clientWindow","remaining","effectiveLead","worldLatency","homeLatency","latencyAllowance","windowSampledAt","windowAge"}) do
             row[key]=S.Field(raw,key,"number")
         end
+        row.gateOpenedAt=S.Field(raw,"gateOpenedAt","number")
+        for _,key in ipairs({"gateCombat","gateIntent","gateHUD"}) do row[key]=S.Field(raw,key,"boolean") end
         if row.reason and row.session then clean.queueDiagnostics[#clean.queueDiagnostics+1]=row end
     end
     local queueEvicted=S.Field(db,"queueEvicted","number")
