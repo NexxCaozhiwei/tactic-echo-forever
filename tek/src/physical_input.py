@@ -190,6 +190,7 @@ class PhysicalInputPause:
         self._observed_events = 0
         self._ignored_injected_events = 0
         self._manual_epoch = 0
+        self._freshness_session: int | None = None
         self._last_observed_freshness: int | None = None
         self._freshness_baseline: int | None = None
         self._observed_freshness_frames = 0
@@ -297,12 +298,20 @@ class PhysicalInputPause:
         else:
             self.end_teap_manual_hold(now=now)
 
-    def observe_freshness(self, freshness: int | None, *, now: float | None = None) -> None:
+    def observe_freshness(
+        self, freshness: int | None, *, session_epoch: int | None = None, now: float | None = None,
+    ) -> None:
         if freshness is None:
             return
         timestamp = self._clock() if now is None else float(now)
         value = int(freshness) % 65536
         with self._lock:
+            if session_epoch is not None and session_epoch != self._freshness_session:
+                # 重载后计数从头开始。新会话首帧只作基准，不计入恢复进度。
+                self._freshness_session = session_epoch
+                self._last_observed_freshness = None
+                self._freshness_baseline = None
+                self._observed_freshness_frames = 0
             self._advance_locked(timestamp)
             previous = self._last_observed_freshness
             self._last_observed_freshness = value

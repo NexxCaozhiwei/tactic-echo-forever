@@ -284,11 +284,12 @@ class ManualOwnershipTests(unittest.TestCase):
 
 
 class EngineManualGateTests(unittest.TestCase):
-    def frame(self, *, state="armed", sequence=12, freshness=20, token=None):
+    def frame(self, *, state="armed", sequence=12, freshness=20, token=None, session=1):
         return decode_fields(encode_fields_v3(
             state=state,
             action_code=0,
             sequence=sequence,
+            session_epoch=session,
             frame_freshness_counter=freshness,
             catalog_fingerprint=RETRIBUTION_V2.fingerprint16,
             binding_token=token or encode_binding_token("Q"),
@@ -342,6 +343,48 @@ class EngineManualGateTests(unittest.TestCase):
         self.assertFalse(trace.accepted)
         self.assertEqual(trace.reason, "teap_manual_hold")
         self.assertEqual(dispatcher.calls, 0)
+
+    def test_manual_recovery_uses_only_freshness_progress_from_current_session(self):
+        now = [60.0]
+        guard = PhysicalInputPause(profile="balanced", clock=lambda: now[0])
+        dispatcher = FakeInputDispatcher()
+        engine = TEKEngine(
+            RETRIBUTION_V2,
+            ProfileResolver.from_file(LAPTOP),
+            input_dispatcher=dispatcher,
+            physical_input_guard=guard,
+        )
+        context = SafetyContext(allow_initial_armed_dispatch=True)
+
+        def tick(session, counter, state="armed"):
+            frame = self.frame(session=session, freshness=counter, sequence=counter, state=state)
+            return engine.process_frame(frame, context)
+
+        tick(345, 9948, "paused")
+        guard.begin_manual_hold("Q")
+        guard.end_manual_hold("Q")
+        now[0] += 0.031
+        self.assertEqual(tick(345, 9949).reason, "manual_wait_freshness")
+        self.assertEqual(guard.snapshot().observed_freshness_frames, 1)
+
+        # 首帧仅建立基准，旧会话进度和重复帧均不能满足恢复条件。
+        for counter in (89, 89, 190):
+            self.assertEqual(tick(346, counter).reason, "manual_wait_freshness")
+        self.assertEqual(guard.snapshot().observed_freshness_frames, 1)
+        self.assertEqual(dispatcher.calls, 0)
+        self.assertTrue(tick(346, 278).inputSent)
+        self.assertEqual(dispatcher.calls, 1)
+
+        guard.begin_manual_hold("Q")
+        self.assertEqual(tick(347, 2).reason, "manual_input_held")
+        self.assertEqual(tick(347, 3).reason, "manual_input_held")
+        guard.end_manual_hold("Q")
+        self.assertEqual(tick(347, 4).reason, "manual_release_delay")
+        now[0] += 0.031
+        self.assertEqual(tick(347, 5).reason, "manual_wait_freshness")
+        self.assertEqual(dispatcher.calls, 1)
+        self.assertTrue(tick(347, 6).inputSent)
+        self.assertEqual(dispatcher.calls, 2)
 
 
 

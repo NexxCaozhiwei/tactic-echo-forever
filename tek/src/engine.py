@@ -120,7 +120,7 @@ class TEKEngine:
             teap_state(frame.state)
         observe_freshness = getattr(guard, "observe_freshness", None)
         if callable(observe_freshness):
-            observe_freshness(frame.frame_freshness_counter)
+            observe_freshness(frame.frame_freshness_counter, session_epoch=frame.session_epoch)
         decision = getattr(guard, "dispatch_block_reason", None)
         if callable(decision):
             return decision(binding_token=frame.binding_token, action_sequence=frame.sequence)
