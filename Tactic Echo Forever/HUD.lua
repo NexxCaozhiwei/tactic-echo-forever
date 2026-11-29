@@ -371,10 +371,10 @@ function H:Card(x,size,primary)
                 local ctrl
                 if ok then ctrl=S.Public(raw,"boolean") end
                 if ctrl==nil then self.engine:Log("transport","HUD_CLICK_MODIFIER_UNKNOWN"); return end
-                if button=="RightButton" then
-                    if ctrl then U:OpenSettings() else TEF.Runtime:OpenGateRound() end
-                elseif ctrl then
-                    TEF_ToggleDispatchIntent()
+                if ctrl then
+                    if button=="RightButton" then U:OpenSettings() else TEF_ToggleDispatchIntent() end
+                elseif button=="LeftButton" then
+                    TEF.Runtime:OpenGateRound(true)
                 else
                     local id=card.displayStep and card.displayStep.spellID
                     local sent,reason=TEF.Runtime:RequestHUDSkill(id)

@@ -138,6 +138,11 @@ function UI:RefreshPractice()
         e:Log("display","SPELL_" .. view.reason,step and step.spellID>0 and step.spellID or nil)
     end
 end
+function UI:RefreshStopMacro()
+    if self.engine~=TEF.engine then return end
+    local _,message=TEF.Dispatch:DetectStopMacro()
+    if self.stopMacroStatus then self:Paint(self.stopMacroStatus,"SetText",message) end
+end
 function UI:OpenSettings()
     if self:Combat()~=false then self.engine:Log("ignored","SETTINGS_COMBAT_BLOCKED"); return end
     -- Opening settings revokes the execution epoch, never user intent.
@@ -148,6 +153,7 @@ function UI:OpenSettings()
     if self.settingsResumeDraft then
         -- 战斗中关闭只隐藏现有编辑会话，不读取Secret或受阻的输入框；脱战后原样恢复一次。
         self.settingsResumeDraft=nil
+        if self.page=="tek" then self:RefreshStopMacro() end
         self:LayoutSettings()
     else
         self:ShowPage(self.page or "overview"); self:LayoutSettings()
@@ -196,6 +202,7 @@ function UI:ShowPage(key)
     if self.CloseStudioLibrary then self:CloseStudioLibrary() end
     self.settingsLayoutSignature=nil
     self.page=key
+    if key=="tek" then self:RefreshStopMacro() end
     for parent,footer in pairs(self.pageFooters or {}) do self:Paint(footer,self.pages[key]==parent and "Show" or "Hide") end
     self.strategySource=key=="maintenance" and "maintenance" or key=="customapl" and "apl" or nil; self.sequencePolicyRow=nil; self.strategyInputs={}; self.customFormIndex=nil
     if key~="customapl" then self:Paint(self.strategyPanel,"Hide") end
@@ -434,7 +441,7 @@ function UI:CreateSettings()
             input.tefDisabledReason=slider.tefDisabledReason
         end,slider)
     end
-    self:CreateHintText(self.pages.hud,"以上几何设置仅用于标准 HUD。主图标左键派发一次，右键临时开门。\nCtrl＋左键启停派发，Ctrl＋右键打开设置。",16,-1312,548)
+    self:CreateHintText(self.pages.hud,"以上几何设置仅用于标准 HUD。主图标左键临时开门，右键派发一次。\nCtrl＋左键启停派发，Ctrl＋右键打开设置。",16,-1312,548)
     self:CreateSectionCard(self.pages.hud,"HUD底纹与外框透明度",0,-1372,580,240)
     self.hudOpacityControls={}
     for i,spec in ipairs({{"background","底纹透明度（%）"},{"border","外框透明度（%）"}}) do
@@ -517,15 +524,8 @@ function UI:CreateSettings()
         function() return e.db.dispatch.movementReevaluate end,
         function(v) e.db.dispatch.movementReevaluate=v; TEF.Runtime.movementSample=nil; TEF.APL:Invalidate() end)
     self:CreateSectionCard(self.pages.tek,"抢占施法 · 独立停止宏",0,-1706-timingOffset,580,180)
-    self.stopMacroStatus=self:CreateHintText(self.pages.tek,(e.db.dispatch.stopMacroSlot and ("当前停止宏槽位 "..e.db.dispatch.stopMacroSlot.."。") or "").."将仅含 /stopcasting 的宏放到动作栏并绑定按键，再检测。抢占需要新版 TEK。",16,-1746-timingOffset,548)
-    self:CreateActionButton(self.pages.tek,"检测／切换停止宏",16,-1802-timingOffset,180,function()
-        local _,message=TEF.Dispatch:DetectStopMacro()
-        self:Paint(self.stopMacroStatus,"SetText",message)
-    end)
-    self:CreateActionButton(self.pages.tek,"清除停止宏",204,-1802-timingOffset,140,function()
-        TEF.Runtime:Stop("PREEMPT_MACRO_CHANGED"); e.db.dispatch.stopMacroSlot=nil
-        self:Paint(self.stopMacroStatus,"SetText","已清除停止宏配置，抢占停止。")
-    end)
+    self.stopMacroStatus=self:CreateHintText(self.pages.tek,"等待自动检测停止宏。",16,-1746-timingOffset,548)
+    self:RefreshStopMacro()
     self:Paint(self.pages.tek,"SetHeight",1910+timingOffset)
     for _,panel in pairs(self.pageFrames or self.pages) do self:Paint(panel,"Hide") end
     self:CreateStudio()

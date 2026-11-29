@@ -1189,19 +1189,53 @@ test("hud_primary_ctrl_left_click_toggles_dispatch_intent",function()
     eq(T.Runtime.intent,true); eq(T.engine.index,before); eq(T.Dispatch.pending,nil)
     card.frame.scripts.OnClick(card.frame,"LeftButton"); eq(T.Runtime.intent,false)
 end)
-test("hud_primary_right_click_opens_the_temporary_gate",function()
+test("hud_primary_left_click_opens_the_temporary_gate",function()
     deliveryFixture("auto")
     local card,r=T.HUD.cards[1],T.Runtime
     local now=100; GetTime=function() return now end
     IsControlKeyDown=function() return secret end
-    card.frame.scripts.OnClick(card.frame,"RightButton")
+    card.frame.scripts.OnClick(card.frame,"LeftButton")
     eq(r.intent,false); eq(T.UI.settingsOpen,false)
     IsControlKeyDown=function() return false end
-    card.frame.scripts.OnClick(card.frame,"RightButton")
+    card.frame.scripts.OnClick(card.frame,"LeftButton")
     eq(r.gateRound,"opened"); eq(r.intent,true); eq(r.hudShot,nil)
     eq(T.UI.settingsOpen,false); eq(T.Transport.fields[15],5)
+    receipt("UNIT_SPELLCAST_SENT",116,"hud-gate-pull")
+    receipt("UNIT_SPELLCAST_SUCCEEDED",116,"hud-gate-pull")
+    now=101; T.Transport:Pulse()
+    eq(r.gateRound,"opened"); eq(r.intent,true)
     now=115; T.Transport:Pulse()
-    eq(r.gateRound,nil); eq(r.intent,false); eq(T.Transport.fields[15],0)
+    eq(r.gateRound,nil); eq(r.intent,true); eq(r.state,"standby"); eq(T.Transport.fields[15],0)
+    eq(r:DispatchGateOpen(),false)
+    InCombatLockdown=function() return true end
+    T.Transport:Pulse(); eq(T.Transport.fields[15],0)
+    card.frame.scripts.OnClick(card.frame,"LeftButton")
+    eq(r.gateRound,"combat"); eq(r.intent,true)
+    InCombatLockdown=function() return false end
+    eq(T.Dispatch:Packet(),nil)
+    T.Transport:Pulse()
+    eq(r.gateRound,nil); eq(r.intent,true); eq(r:DispatchGateOpen(),false); eq(T.Transport.fields[15],0)
+    now=116; InCombatLockdown=function() return true end
+    T.Transport:Pulse(); eq(r.gateRound,nil); eq(T.Transport.fields[15],0)
+    r:Stop(); eq(r.intent,false)
+end)
+test("hud_gate_keeps_pull_window_and_stays_armed_when_plan_completes",function()
+    deliveryFixture("auto")
+    local e,r=T.engine,T.Runtime
+    e.steps=T.Engine.Validate({{name="A",spellID=116,matchIDs={116},repeatCount=1}})
+    local now,combat=100,false
+    GetTime=function() return now end
+    InCombatLockdown=function() return combat end
+    assert(r:OpenGateRound(true))
+    receipt("UNIT_SPELLCAST_SENT",116,"hud-gate-only")
+    receipt("UNIT_SPELLCAST_SUCCEEDED",116,"hud-gate-only")
+    eq(e.completed,true)
+    now=101; T.Transport:Pulse()
+    eq(r.gateRound,"opened"); eq(r.intent,true); eq(T.Transport.fields[15],0)
+    combat=true; T.Transport:Pulse()
+    eq(r.gateRound,nil); eq(r.intent,true); eq(r.state,"standby")
+    eq(r:DispatchGateOpen(),false); eq(T.Transport.fields[15],0)
+    r:Stop()
 end)
 test("hud_primary_click_publishes_one_attempt_and_advances_on_exact_success",function()
     deliveryFixture("auto")
@@ -1211,24 +1245,24 @@ test("hud_primary_click_publishes_one_attempt_and_advances_on_exact_success",fun
     CastSpellByID=forbidden; UseAction=forbidden
     IsControlKeyDown=function() return false end
     InCombatLockdown=function() return secret end
-    card.frame.scripts.OnClick(card.frame,"LeftButton")
+    card.frame.scripts.OnClick(card.frame,"RightButton")
     eq(T.Dispatch.pending,nil)
     InCombatLockdown=function() return false end
-    card.frame.scripts.OnClick(card.frame,"LeftButton")
+    card.frame.scripts.OnClick(card.frame,"RightButton")
     eq(r.intent,false); eq(calls,0); eq(T.Transport.fields[15],5); eq(e.index,1)
     local fields=table.concat(T.Transport.fields,","); local serial=r.requestSerial
     now=100.1; T.Transport:Pulse(); eq(table.concat(T.Transport.fields,","),fields)
-    card.frame.scripts.OnClick(card.frame,"LeftButton"); eq(r.requestSerial,serial)
+    card.frame.scripts.OnClick(card.frame,"RightButton"); eq(r.requestSerial,serial)
     receipt("UNIT_SPELLCAST_SENT",116,"hud-single")
     eq(T.Transport.fields[15],0); eq(e.index,1)
     now=102; T.Transport:Pulse(); assert(r.hudShot)
     receipt("UNIT_SPELLCAST_SUCCEEDED",116,"hud-single"); T.Transport:Pulse()
     eq(e.index,2); eq(r.intent,false); eq(e.running,false); eq(T.Transport.fields[15],0)
-    T.HUD:Refresh(); card.frame.scripts.OnClick(card.frame,"LeftButton")
+    T.HUD:Refresh(); card.frame.scripts.OnClick(card.frame,"RightButton")
     eq(T.Dispatch.pending.binding.spellID,205)
     now=103; T.Transport:Pulse(); eq(r.hudShot,nil); eq(T.Transport.fields[15],0)
     assert(r:SetIntent(true,"RUNTIME_AUTO_WORLD")); eq(r.reason,"RUNTIME_AUTO_STANDBY")
-    card.frame.scripts.OnClick(card.frame,"LeftButton"); eq(T.Transport.fields[15],5)
+    card.frame.scripts.OnClick(card.frame,"RightButton"); eq(T.Transport.fields[15],5)
     now=104; T.Transport:Pulse()
     eq(r.hudShot,nil); eq(r.intent,true); eq(r.reason,"RUNTIME_AUTO_STANDBY"); eq(T.Transport.fields[15],0)
     CastSpellByID=nil; UseAction=nil
@@ -1242,12 +1276,12 @@ test("hud_single_click_admits_a_group_and_dispatches_only_its_first_step",functi
     }}
     e.steps=T.Engine.Validate({T.SkillGroups:Row(group)})
     IsControlKeyDown=function() return false end
-    H:Refresh(); H.cards[1].frame.scripts.OnClick(nil,"LeftButton")
+    H:Refresh(); H.cards[1].frame.scripts.OnClick(nil,"RightButton")
     assert(e.groupRun); eq(T.Dispatch.pending.binding.spellID,116); eq(r.intent,false)
     receipt("UNIT_SPELLCAST_SENT",116,"hud-group-first")
     receipt("UNIT_SPELLCAST_SUCCEEDED",116,"hud-group-first")
     T.Transport:Pulse(); eq(e.index,2); eq(T.Dispatch.pending,nil); eq(r.intent,false)
-    H:Refresh(); H.cards[1].frame.scripts.OnClick(nil,"LeftButton")
+    H:Refresh(); H.cards[1].frame.scripts.OnClick(nil,"RightButton")
     eq(T.Dispatch.pending.binding.spellID,205)
 end)
 test("hud_single_click_respects_settings_and_leaves_intent_unchanged",function()
@@ -1255,7 +1289,7 @@ test("hud_single_click_respects_settings_and_leaves_intent_unchanged",function()
     T.UI.studioRun.scripts.OnClick(); eq(T.Runtime.intent,true); eq(T.Runtime.state,"standby")
     eq(T.UI.studioRun.text,"停止意图")
     IsControlKeyDown=function() return false end
-    T.HUD.cards[1].frame.scripts.OnClick(T.HUD.cards[1].frame,"LeftButton")
+    T.HUD.cards[1].frame.scripts.OnClick(T.HUD.cards[1].frame,"RightButton")
     eq(T.Runtime.intent,true); eq(T.Dispatch.pending,nil)
     T.UI.studioRun.scripts.OnClick(); eq(T.UI.studioRun.text,"开启意图")
     T.UI:CloseSettings(); eq(T.Runtime.intent,false)

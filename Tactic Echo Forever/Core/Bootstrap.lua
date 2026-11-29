@@ -58,18 +58,23 @@ local function onEvent(_,event,...)
     end
     if event == "PLAYER_LOGOUT" then TEF.Runtime:Stop("RUNTIME_LOGOUT"); TEF.Transport:SetEnabled(false); return end
     if event == "PLAYER_LOGIN" then TEF.Hotkeys:Apply(); refresh(); return end
-    if event == "PLAYER_ENTERING_WORLD" then TEF.Hotkeys:Apply(); TEF.Profiles:RefreshIdentity(engine); TEF.Runtime:World(); refresh(); return end
+    if event == "PLAYER_ENTERING_WORLD" then TEF.Hotkeys:Apply(); TEF.Profiles:RefreshIdentity(engine); TEF.Runtime:World(); TEF.UI:RefreshStopMacro(); refresh(); return end
     if event == "PLAYER_SPECIALIZATION_CHANGED" or event=="CHARACTER_POINTS_CHANGED" then
         TEF.Profiles:RefreshIdentity(engine); refresh(); return
     end
     if event=="PLAYER_TALENT_UPDATE" or event=="TRAIT_CONFIG_UPDATED" or event=="ACTIVE_TALENT_GROUP_CHANGED" then refresh(); return end
     if event == "SPELLS_CHANGED" then TEF.Presentation.bindings={}; TEF.HUD.metadata={}; TEF.Dispatch:ClearBindingCache(); refresh(); return end
     if event == "UPDATE_MACROS" then
-        TEF.ActionSources:Clear(); TEF.Dispatch:BindingsChanged()
+        TEF.ActionSources:Clear(); TEF.UI:RefreshStopMacro(); TEF.Dispatch:BindingsChanged()
         TEF.Presentation.bindings={}; TEF.Research:Invalidate(); TEF.APL:Invalidate(true); refresh(); return
+    end
+    if event=="COOLDOWN_VIEWER_DATA_LOADED" or event=="COOLDOWN_VIEWER_SPELL_OVERRIDE_UPDATED" then
+        if TEF.Dispatch:PreemptOrigin() then TEF.Transport:Pulse(event) end
+        return
     end
     if event == "SPELL_UPDATE_COOLDOWN" or event == "SPELL_UPDATE_CHARGES" then
         TEF.APL.State:RefreshDefaultCooldown()
+        if TEF.Dispatch:PreemptOrigin() then TEF.Transport:Pulse(event) end
         TEF.HUD:Refresh(event=="SPELL_UPDATE_COOLDOWN"); return
     end
     if event == "PLAYER_REGEN_ENABLED" then
@@ -77,9 +82,9 @@ local function onEvent(_,event,...)
         if engine.db.loopMode=="combat" then TEF.Runtime:ResetCycle("LOOP_COMBAT_RESET") end
         TEF.Hotkeys:Apply(); TEF.Runtime:Tick(); TEF.UI:Layout(); refresh(); return
     end
-    if event == "ACTIONBAR_SLOT_CHANGED" or event == "UPDATE_BINDINGS" then
+    if event == "ACTIONBAR_SLOT_CHANGED" or event == "ACTIONBAR_PAGE_CHANGED" or event == "UPDATE_BINDINGS" then
         if event=="UPDATE_BINDINGS" then TEF.Hotkeys:Apply() end
-        TEF.Dispatch:BindingsChanged(); TEF.Presentation.bindings={}; TEF.Research:Invalidate(); TEF.APL:Invalidate(true); refresh(); return
+        TEF.UI:RefreshStopMacro(); TEF.Dispatch:BindingsChanged(); TEF.Presentation.bindings={}; TEF.Research:Invalidate(); TEF.APL:Invalidate(true); refresh(); return
     end
     if event == "PLAYER_REGEN_DISABLED" then
         TEF.Runtime:UpdateGateCombat(true)
@@ -118,7 +123,7 @@ local function onEvent(_,event,...)
         -- Events invalidate research evidence, never manufacture cast=false.
         local publicUnit=S.Public(unit,"string")
         if publicUnit=="player" then TEF.Research:Invalidate(); TEF.APL:Invalidate(false,event) end
-        if publicUnit=="player" and event=="UNIT_SPELLCAST_CHANNEL_STOP" then TEF.Transport:Pulse("CHANNEL_STOP_RECONCILE") end
+        if publicUnit=="player" and (event=="UNIT_SPELLCAST_CHANNEL_STOP" or TEF.Dispatch.preemptFollowup) then TEF.Transport:Pulse(event) end
         refresh()
     end
 end
@@ -132,7 +137,7 @@ if created then
     end)
     if ok then
         local events={"ADDON_LOADED","PLAYER_DEAD","PLAYER_LOGIN","PLAYER_LOGOUT","PLAYER_ENTERING_WORLD","SPELLS_CHANGED","UPDATE_MACROS",
-            "PLAYER_TARGET_CHANGED","PLAYER_REGEN_ENABLED","PLAYER_REGEN_DISABLED","UI_SCALE_CHANGED","ACTIONBAR_SLOT_CHANGED","UPDATE_BINDINGS","SPELL_UPDATE_COOLDOWN","SPELL_UPDATE_CHARGES","PLAYER_SPECIALIZATION_CHANGED","CHARACTER_POINTS_CHANGED","PLAYER_TALENT_UPDATE","TRAIT_CONFIG_UPDATED","ACTIVE_TALENT_GROUP_CHANGED"}
+            "PLAYER_TARGET_CHANGED","PLAYER_REGEN_ENABLED","PLAYER_REGEN_DISABLED","UI_SCALE_CHANGED","ACTIONBAR_SLOT_CHANGED","ACTIONBAR_PAGE_CHANGED","UPDATE_BINDINGS","SPELL_UPDATE_COOLDOWN","SPELL_UPDATE_CHARGES","PLAYER_SPECIALIZATION_CHANGED","CHARACTER_POINTS_CHANGED","PLAYER_TALENT_UPDATE","TRAIT_CONFIG_UPDATED","ACTIVE_TALENT_GROUP_CHANGED"}
         for event in pairs(TEF.Events) do events[#events+1]=event end
         for _,event in ipairs({"UNIT_POWER_UPDATE","UNIT_MAXPOWER","COOLDOWN_VIEWER_DATA_LOADED","COOLDOWN_VIEWER_SPELL_OVERRIDE_UPDATED"}) do events[#events+1]=event end
         for _,event in ipairs(events) do

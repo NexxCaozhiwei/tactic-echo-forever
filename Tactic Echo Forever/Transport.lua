@@ -66,7 +66,14 @@ function T:Paint()
             return self:Fail("TRANSPORT_PAINT_FAILED")
         end
     end
-    if token and not stopSequence and TEF.Dispatch then TEF.Dispatch:ObservePublishedFrame(sequence,freshness,token) end
+    if token and stopSequence then
+        local stop=TEF.Dispatch.preemption
+        if stop and not stop.published then
+            stop.published=true
+            TEF.Dispatch:TraceQueue("PREEMPT_STOP_PUBLISHED",nil,stop.spellID,stop.origin.guid,nil,
+                {stopSequence=stopSequence,originRemaining=stop.origin.remaining})
+        end
+    elseif token then TEF.Dispatch:ObservePublishedFrame(sequence,freshness,token) end
     return true
 end
 -- 所有调度仍走同一心跳处理函数；事件仅要求提前执行一次相同的实时复核。

@@ -369,6 +369,14 @@ function C:StrategyCondition(state,row,index,c)
  if value==nil then return nil end
  return value==c.value
 end
+function C:UsesArcaneBlastStacks(row)
+ for _,strategy in ipairs(row and row.strategies or {}) do
+  for _,condition in ipairs(strategy.conditions) do
+   if condition.kind=="arcaneBlastStacks" then return true end
+  end
+ end
+ return false
+end
 function C:HasInternalCooldown(row)
  return self:InternalCooldownSeconds(row)~=nil
 end

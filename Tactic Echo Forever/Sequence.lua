@@ -203,7 +203,8 @@ function Engine.New(config, db)
             local value=S.Field(raw,key,"string")
             if value and #value<=128 then row[key]=value end
         end
-        for _,key in ipairs({"aplCandidateID","aplCandidateIndex","aplSnapshotGeneration","aplSnapshotSerial","aplSnapshotRevision","aplRevision","aplSampledAt","aplCheckedAt"}) do
+        for _,key in ipairs({"aplCandidateID","aplCandidateIndex","aplSnapshotGeneration","aplSnapshotSerial","aplSnapshotRevision","aplRevision","aplSampledAt","aplCheckedAt",
+            "stopSequence","originRemaining","originSpellID","candidateConfirmedAt","originEndedAt","publishedSequence","followupPublishedAt"}) do
             row[key]=S.Field(raw,key,"number")
         end
         for _,key in ipairs({"session","generation","cycle","request","time","spellID","index","count","receiptSerial","queueRequest","queueIndex","nextIndex","queueSpellID","queueSerial","lead","retryDelay","clientWindow","remaining","effectiveLead","worldLatency","homeLatency","latencyAllowance","windowSampledAt","windowAge"}) do
@@ -303,7 +304,7 @@ end
 
 function Engine:LoopsParent()
     local runtime=TEF.Runtime
-    return not self.groupRun and (self.db.loop or (runtime and runtime.e==self and runtime.intent and runtime.gateRound~=nil))
+    return not self.groupRun and (self.db.loop or (runtime and runtime.e==self and runtime.intent and runtime.gateRound~=nil and not (runtime.gateBase and runtime.gateBase.hud)))
 end
 
 -- Explicit optional step omission is distinct from a successful cast.

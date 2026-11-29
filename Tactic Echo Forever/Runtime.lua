@@ -72,6 +72,7 @@ function C:Changed(state,reason)
 end
 function C:ClearGateRound()
     self.gateRound,self.gateOpenedAt,self.gateBase=nil,nil,nil
+    self.hudGateStandby=nil
 end
 function C:EngineCall(method)
     local channel=method=="Resume" and TEF.Dispatch:ChannelTailAllowed() and TEF.Dispatch.channelReceipt
@@ -187,7 +188,8 @@ end
 function C:CloseGateRound(reason)
     local base=self.gateBase
     self:ClearGateRound()
-    if not base or not base.intent then self:Stop(reason); return end
+    self.hudGateStandby=base and base.hud or nil
+    if not self.hudGateStandby and (not base or not base.intent) then self:Stop(reason); return end
     self.maintenanceManual=base.maintenanceManual
     self.retryWait=nil; self.targetChangePending=nil; self.e.finishOldTargetReceipt=nil
     TEF.Dispatch.preemption=nil; TEF.Dispatch.handoff=nil
@@ -200,14 +202,15 @@ function C:UpdateGateCombat(combat)
         self:CloseGateRound("GATE_ROUND_PULL_WINDOW_ENDED")
         return true
     end
-    if combat==true then self.gateRound="combat"; self.gateOpenedAt=nil
+    if combat==true then
+        self.gateRound="combat"; self.gateOpenedAt=nil
     elseif combat==false and self.gateRound=="combat" then
         self:CloseGateRound("GATE_ROUND_COMBAT_ENDED")
         return true
     end
     return false
 end
-function C:OpenGateRound()
+function C:OpenGateRound(fromHUD)
     local e=self.e
     if not e or e~=TEF.engine or TEF.UI.settingsOpen or not TEF.Dispatch:InputIdle()
         or not e.db.dispatch.permission or not e.db.dispatch.signal then return false end
@@ -216,12 +219,21 @@ function C:OpenGateRound()
         local now=combat~=true and TEF.APL.State.Time() or nil
         if combat~=true and not now then return false end
         if self.intent and e.completed and not self:ResetCycle("GATE_ROUND_LIST_WRAP") then return false end
-        self.gateBase={intent=self.intent,maintenanceManual=self.maintenanceManual}
+        self.hudGateStandby=nil
+        self.gateBase={intent=self.intent,maintenanceManual=self.maintenanceManual,hud=fromHUD==true}
         self.gateRound=combat==true and "combat" or "opened"; self.gateOpenedAt=now
         self.semiAutoHeld=false; self.semiAutoReleasedAt=nil
         if not self:SetIntent(true,"GATE_ROUND_OPENED") then self:ClearGateRound(); return false end
+    elseif fromHUD then
+        self.gateBase.hud=true
     end
     return TEF.Transport:Pulse()
+end
+function C:CompleteDispatch()
+    if self.gateBase and self.gateBase.hud then
+        if self.gateRound=="opened" then self:Suspend("GATE_ROUND_WAIT_COMBAT","standby")
+        else self:CloseGateRound("GATE_ROUND_PLAN_COMPLETED") end
+    else self:Stop("RUNTIME_COMPLETED","completed") end
 end
 function C:Fault(reason) self:Stop(reason or "RUNTIME_FATAL_ERROR","error") end
 function C:OnDispatchFault(reason)
@@ -517,7 +529,7 @@ function C:TryConfirmAttackEnabled()
     if not ok then self:Fault("ATTACK_CONFIRM_FAILED"); return true end
     if confirmed then
         if e.completed and e.groupRun then TEF.SkillGroups:Refresh(e); self:Changed("blocked","GROUP_STEP_FINISHED")
-        elseif e.completed then self:Stop("RUNTIME_COMPLETED","completed")
+        elseif e.completed then self:CompleteDispatch()
         else self:Changed("running","ATTACK_ENABLE_CONFIRMED") end
     end
     return confirmed
@@ -563,10 +575,12 @@ function C:ReconcileCore()
     self.e:ObserveUsageCombat()
     TEF.APL.Custom:LifecycleContext(self.e)
     local e=self.e
+    local gateCombat
     if self.gateRound then
-        self:UpdateGateCombat(TEF.APL.State.Boolean("InCombatLockdown"))
+        gateCombat=TEF.APL.State.Boolean("InCombatLockdown")
+        self:UpdateGateCombat(gateCombat)
     end
-    if self:UpdateHUDShot() or not self.intent then return end
+    if self:UpdateHUDShot() or not self.intent or self.hudGateStandby then return end
     if self.targetChangePending then
         if TEF.Dispatch:HasCurrentInitiation() or not TEF.Dispatch:CastIdle() then
             TEF.Dispatch:Cancel("TARGET_WAIT_CURRENT_RECEIPT"); self:Changed("blocked","TARGET_WAIT_CURRENT_RECEIPT"); return
@@ -593,7 +607,7 @@ function C:ReconcileCore()
     end
     if e.completed then
         if not self.gateRound and TEF.Maintenance:Enabled(e) and (self.maintenanceManual or TEF.APL.State.Boolean("InCombatLockdown")==true) then self:Suspend("MAINTENANCE_IDLE","standby")
-        else self:Stop("RUNTIME_COMPLETED","completed") end
+        else self:CompleteDispatch() end
         return
     end
     if not e.db.dispatch.permission or not e.db.dispatch.signal then self:Stop("RUNTIME_GATE_OFF"); return end
@@ -682,7 +696,7 @@ function C:ReconcileCore()
                 self:Suspend("SEQUENCE_POLICY_ALL_BLOCKED")
             elseif e.completed then
                 if e.groupRun then TEF.SkillGroups:Refresh(e); self:Changed("blocked","GROUP_STEP_SKIPPED")
-                elseif not self.gateRound and TEF.Maintenance:Enabled(e) and (self.maintenanceManual or combat==true) then self:Suspend("MAINTENANCE_IDLE","standby") else self:Stop("RUNTIME_COMPLETED","completed") end
+                elseif not self.gateRound and TEF.Maintenance:Enabled(e) and (self.maintenanceManual or combat==true) then self:Suspend("MAINTENANCE_IDLE","standby") else self:CompleteDispatch() end
             else self:Changed("blocked","STRATEGY_STEP_SKIPPED") end
             return
         end
@@ -739,7 +753,7 @@ function C:ReconcileCore()
                 if not skippedOK then self:Fault("SKIP_ENGINE_FAILED")
                 elseif not skipped then self:Suspend("SKIP_ALL_UNAVAILABLE")
                 elseif e.completed and e.groupRun then TEF.SkillGroups:Refresh(e); self:Changed("blocked","GROUP_STEP_SKIPPED")
-                elseif e.completed then self:Stop("RUNTIME_COMPLETED","completed")
+                elseif e.completed then self:CompleteDispatch()
                 else self:Changed("blocked","UNAVAILABLE_STEP_SKIPPED") end
                 return
             end
@@ -805,7 +819,7 @@ function C:DisplayBlockDetail(reason)
 end
 function C:DispatchGateOpen()
     local e=self.e
-    if not self.intent or not e or e~=TEF.engine or TEF.UI.settingsOpen or self.state=="error"
+    if not self.intent or self.hudGateStandby or not e or e~=TEF.engine or TEF.UI.settingsOpen or self.state=="error"
         or (e.completed and not e.groupRun) or not e.db.dispatch.permission or not e.db.dispatch.signal
         or not TEF.Dispatch.enabled or not TEF.Transport.enabled or not TEF.Dispatch:InputIdle() then return false end
     if self:RequiresSemiAuto(e) and not self:SemiAutoInputActive() then return false end

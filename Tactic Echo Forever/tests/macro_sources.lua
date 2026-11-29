@@ -77,6 +77,37 @@ test("macro_update_event_revalidates_and_cancels_changed_request",function()
     eq(T.Dispatch.pending,nil); eq(T.Dispatch.continuous,false)
     eq(T.engine.index,1); eq(T.Presentation.bindings[116],false)
 end)
+test("studio_stop_macro_auto_selects_preserves_and_reports_missing",function()
+    F.deliveryFixture()
+    local e=T.engine
+    local body="/stopcasting"
+    local visible={[1]=8,[2]=10}
+    MAX_ACCOUNT_MACROS=120; GetNumMacros=function() return 1,0 end
+    GetMacroInfo=function() return "Stop",123,body end
+    C_ActionBar=nil; GetActionInfo=function(slot) if slot==8 or slot==10 then return "macro",1 end end
+    local old1,old2=ActionButton1,ActionButton2
+    ActionButton1={GetAttribute=function() return visible[1] end}
+    ActionButton2={GetAttribute=function() return visible[2] end}
+    GetBindingKey=function(command)
+        if command=="ACTIONBUTTON1" then return "3" end
+        if command=="ACTIONBUTTON2" then return "4" end
+    end
+    e.db.dispatch.stopMacroSlot=10
+    T.UI:ShowPage("tek")
+    eq(e.db.dispatch.stopMacroSlot,10)
+    assert(T.UI.stopMacroStatus.text:find("10",1,true))
+    local frame=F.frames.TEF_EventFrame
+    assert(frame.events.ACTIONBAR_PAGE_CHANGED)
+    local intent=T.Runtime.intent
+    visible[2]=nil
+    frame.scripts.OnEvent(frame,"ACTIONBAR_PAGE_CHANGED")
+    eq(e.db.dispatch.stopMacroSlot,8); eq(T.Runtime.intent,intent)
+    body="/stopcasting\n/cast spell:116"
+    frame.scripts.OnEvent(frame,"UPDATE_MACROS")
+    eq(e.db.dispatch.stopMacroSlot,nil)
+    assert(T.UI.stopMacroStatus.text:find("未找到",1,true))
+    ActionButton1,ActionButton2=old1,old2
+end)
 test("macro_same_spell_repeats_use_exact_receipts_only",function()
     fixture(); T.Runtime:Stop()
     T.engine.steps=T.Engine.Validate({{name="A",spellID=116,matchIDs={116},repeatCount=2},{name="B",spellID=143,matchIDs={143}}})

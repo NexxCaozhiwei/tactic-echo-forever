@@ -678,8 +678,8 @@ test("preemption_macro_and_two_phase_handoff",function()
  GetTime=function() return clock end
  C_Spell.IsSpellUsable=function(id) return id~=205 or ready,false end
  MAX_ACCOUNT_MACROS=120; GetNumMacros=function() return 1,0 end
- local body="/stopcasting"
- GetMacroInfo=function() return "停止施法",123,body end
+ local name,body="Stop","/stopcasting"
+ GetMacroInfo=function() return name,123,body end
  GetActionInfo=function(slot) if slot==2 then return "macro",1 end; return "spell",slot==3 and 205 or 143 end
  GetBindingKey=function(command) return command=="ACTIONBUTTON2" and "Q" or command=="ACTIONBUTTON3" and "3" or "1" end
  local old1,old2,old3=ActionButton1,ActionButton2,ActionButton3
@@ -687,6 +687,13 @@ test("preemption_macro_and_two_phase_handoff",function()
  ActionButton2={GetAttribute=function() return 2 end}
  ActionButton3={GetAttribute=function() return 3 end}
  T.Dispatch:ClearBindingCache()
+ if mode=="macro" then
+  name="stop"; eq(#T.Dispatch:StopMacroBindings(2),0)
+  name="Stop"; body="#showtooltip\n/stopcasting"; eq(#T.Dispatch:StopMacroBindings(2),0)
+  body="/stopcasting\n/stopcasting"; eq(#T.Dispatch:StopMacroBindings(2),0)
+  body=" /stopcasting\n"; eq(#T.Dispatch:StopMacroBindings(2),1)
+  body="/stopcasting"; eq(#T.Dispatch:StopMacroBindings(2),1)
+ end
  assert(T.Runtime:SetIntent(true)); T.Dispatch:TickContinuous()
  local firstToken=T.Dispatch:Packet(); assert(firstToken)
  T.Dispatch:ObservePublishedFrame(10,10,firstToken)

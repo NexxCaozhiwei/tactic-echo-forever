@@ -14,8 +14,9 @@ function D:ObservePublishedFrame(sequence,freshness,token)
   and now>=followup.at and now-followup.at<.75 and followup.spellID==p.binding.spellID
   and followup.target==TEF.APL:QueueTargetIdentity(e)
   and followup.entry==(e.groupRun and e.groupRun.row or TEF.APL.Custom:CurrentPolicyRow(e)) then
-  self.preemptReceipt={pending=p,at=now,target=followup.target,sequence=sequence,freshness=freshness}
-  e:Log("transport","PREEMPT_FOLLOWUP_PUBLISHED",p.binding.spellID)
+  self.preemptReceipt={pending=p,at=now,target=followup.target,sequence=sequence,freshness=freshness,stopSequence=followup.sequence}
+  self:TraceQueue("PREEMPT_FOLLOWUP_PUBLISHED",nil,p.binding.spellID,followup.origin.guid,nil,
+   {stopSequence=followup.sequence,originEndedAt=followup.at,publishedSequence=sequence})
  end
  if p.castQueue then p.castQueue.published=true end
  local row=p.deliveryRow
@@ -650,6 +651,11 @@ function D:CastQueueWindow()
         self.queueWindowReason="NEXT_INTERNAL_COOLDOWN"
         return nil
     end
+    if e:IsArcaneBlast(initiation.spellID) and e:IsArcaneBlast(nextStep.spellID)
+        and TEF.APL.Custom:UsesArcaneBlastStacks(preparation and preparation.policyRow or nextStep) then
+        self.queueWindowReason="NEXT_ARCANE_STACKS_WAIT_SUCCESS"
+        return nil
+    end
     local eligible,typeReason=self:QueueStepAllowed(nextStep)
     if not eligible then self.queueWindowReason=typeReason; return nil end
     self.queueWindowReason="NEXT_BEHAVIOR_NOT_CONTINUOUS"
@@ -1018,6 +1024,7 @@ end
 function D:Packet()
     self:WaitingPreemptReceipt()
     local shot=self.pending and self.pending.hudShot
+    if TEF.Runtime.hudGateStandby and not shot then return nil end
     if shot then
         local now=TEF.APL.State.Time()
         if shot~=TEF.Runtime.hudShot or not now or now<shot.started or now-shot.started>=.75 then return nil end
@@ -1098,6 +1105,8 @@ function D:Event(event,unit,id,guidRaw)
     if waiting and unitValue=="player" and guid and not e.seen[guid]
         and spellValue==self.preemptReceipt.pending.binding.spellID then
         if event=="UNIT_SPELLCAST_SENT" or event=="UNIT_SPELLCAST_START" then
+            self:TraceQueue("PREEMPT_FOLLOWUP_INITIATED",event,spellValue,guid,nil,
+                {stopSequence=self.preemptReceipt.stopSequence,followupPublishedAt=self.preemptReceipt.at})
             self.preemptReceipt=nil
         elseif failure then
             local p=self.preemptReceipt.pending
@@ -1140,6 +1149,7 @@ function D:Event(event,unit,id,guidRaw)
             self.preemption=nil
             preempt.at=TEF.APL.State.Time() or preempt.at
             self.preemptFollowup=preempt
+            self:TraceQueue("PREEMPT_CHANNEL_ENDED",event,spellValue,preempt.origin.guid,nil,{stopSequence=preempt.sequence})
         end
         self.channelInputLock=nil -- 只撤销事件锁，派发仍复核实时引导接口。
         self.channelStart=nil
@@ -1168,7 +1178,8 @@ function D:Event(event,unit,id,guidRaw)
         local step=e.steps[e.index]
         local nextIndex=(e.stepCasts or 0)+1<step.repeatCount and e.index or e.index+1
         local nextStep=e.steps[nextIndex]
-        if nextStep and not nextStep.group and not step.behavior and not nextStep.behavior and not TEF.APL.Custom:HasInternalCooldown(nextStep) and nextStep.spellID==spellValue and spellValue==self.initiation.spellID then
+        if nextStep and not nextStep.group and not step.behavior and not nextStep.behavior and not TEF.APL.Custom:HasInternalCooldown(nextStep)
+            and not (e:IsArcaneBlast(spellValue) and TEF.APL.Custom:UsesArcaneBlastStacks(nextStep)) and nextStep.spellID==spellValue and spellValue==self.initiation.spellID then
             q={generation=e.generation,index=e.index,receiptSerial=e.receiptSerial or 0,
                 nextIndex=nextIndex,spellID=spellValue,originGUID=self.initiation.guid,
                 request=TEF.Runtime.requestSerial,implicitContinuous=true}
@@ -1273,6 +1284,7 @@ function D:Event(event,unit,id,guidRaw)
                     if intentional and preempt.authorized and runtime.intent then
                         preempt.at=TEF.APL.State.Time() or preempt.at
                         self.preemptFollowup=preempt
+                        self:TraceQueue("PREEMPT_INTERRUPTION_CONFIRMED",event,spell,guid,nil,{stopSequence=preempt.sequence})
                     elseif not intentional then runtime:DeferRetry() end
                     return true
                 else
@@ -1340,13 +1352,23 @@ function D:StopMacroBindings(wanted)
  return out
 end
 function D:DetectStopMacro()
+ local options=TEF.engine.db.dispatch
  local rows=self:StopMacroBindings()
- if #rows==0 then return false,"未找到带有效键位的独立 /stopcasting 宏。" end
- local selected=1
- for i,row in ipairs(rows) do if row.slot==TEF.engine.db.dispatch.stopMacroSlot then selected=i%#rows+1 end end
- TEF.Runtime:Stop("PREEMPT_MACRO_CHANGED")
- TEF.engine.db.dispatch.stopMacroSlot=rows[selected].slot
- return true,"已使用停止宏："..rows[selected].name.."，动作栏槽位 "..rows[selected].slot.."；再次检测可切换。"
+ local counts={}
+ for _,row in ipairs(rows) do counts[row.slot]=(counts[row.slot] or 0)+1 end
+ local selected
+ for _,row in ipairs(rows) do
+  if counts[row.slot]==1 then
+   selected=selected or row
+   if row.slot==options.stopMacroSlot then selected=row; break end
+  end
+ end
+ options.stopMacroSlot=selected and selected.slot or nil
+ if self.preemption and TEF.Transport.enabled then TEF.Transport:Paint() end
+ if not selected then
+  return false,"未找到可用的停止宏。请将名为 Stop、正文仅有 /stopcasting 的宏放到动作栏并绑定可用键位。"
+ end
+ return true,"已自动检测到停止宏 Stop，动作栏槽位 "..selected.slot.."。"
 end
 local function preemptLog(reason,id)
  TEF.engine:Log("transport",reason,id)
@@ -1375,7 +1397,7 @@ function D:PreemptCast(origin)
  start=S.Public(start,"number"); finish=S.Public(finish,"number")
  local matches=name~=nil and id==origin.spellID and now~=nil and start~=nil and finish~=nil
   and now>=start/1000 and now<finish/1000 and (not origin.startMS or start==origin.startMS)
- if matches then origin.startMS=start end
+ if matches then origin.startMS=start; origin.remaining=finish/1000-now end
  return matches
 end
 function D:PreemptCandidate(origin)
@@ -1412,6 +1434,28 @@ function D:PreemptCandidate(origin)
  if not binding or not self:VerifyCurrent(binding) then return end
  return candidate,target,row
 end
+function D:PreemptFollowupCandidate(e,state)
+ local p=self.preemptFollowup
+ if not p then return end
+ local now=state.sampledAt
+ if not now or now<p.at or now-p.at>=.75 or TEF.APL:QueueTargetIdentity(e)~=p.target then
+  self.preemptFollowup=nil; return
+ end
+ for i,row in ipairs(TEF.APL.Custom:Rows(e)) do
+  if row==p.entry and row.spellID==p.spellID and TEF.APL.Custom:Check(state,row,i)==true then
+   local first=row.group and TEF.SkillGroups:FirstEnabled(row.group)
+   if not row.group or (first and self:CheckStepPolicy(e,first,true,false,true)==true
+    and (not first.skipUnavailable or self:Unavailable(first.spellID)==false)) then
+    local action="custom_"..i
+    local a=state.actions[action]
+    return {spellID=p.spellID,action=action,rule="custom:"..i,name=a.name,target=a.target,customIndex=i}
+   end
+   break
+  end
+ end
+ self.preemptFollowup=nil
+ self:TraceQueue("PREEMPT_FOLLOWUP_RECHECK_BLOCKED",nil,p.spellID,p.origin.guid,nil,{stopSequence=p.sequence})
+end
 function D:PreemptTick()
  if TEF.Runtime:RequiresSemiAuto(TEF.engine) and not TEF.Runtime.semiAutoHeld then return false end
  local e=TEF.engine
@@ -1430,6 +1474,14 @@ function D:PreemptTick()
  if not origin or self.preemptedGUID==origin.guid or not e.db.dispatch.stopMacroSlot or not self:PreemptCast(origin) then return false end
  local candidate,target,entry=self:PreemptCandidate(origin)
  if not candidate then return false end
+ if self.preemptEligibleGUID~=origin.guid or self.preemptEligibleEntry~=entry then
+  self.preemptEligibleGUID,self.preemptEligibleEntry=origin.guid,entry
+  self.preemptEligibleAt=TEF.APL.State.Time()
+  self:TraceQueue("PREEMPT_CANDIDATE_CONFIRMED",nil,candidate.spellID,origin.guid,nil,
+   {originRemaining=origin.remaining,originSpellID=origin.spellID})
+ end
+ -- Leave the last 150 ms to the original cast, including the final channel tick.
+ if origin.remaining<=.15 then return false end
  if self.castQueue then
   if self.preemptQueueWait~=origin.guid then
    self.preemptQueueWait=origin.guid
@@ -1461,7 +1513,8 @@ function D:PreemptTick()
   at=now,binding=rows[1],sequence=serial}
  self.preemptedGUID=origin.guid
  preemptLog("PREEMPT_STOP_REQUESTED",candidate.spellID)
- self:TraceQueue("PREEMPT_STOP_REQUESTED",nil,candidate.spellID,origin.guid)
+ self:TraceQueue("PREEMPT_STOP_REQUESTED",nil,candidate.spellID,origin.guid,nil,
+  {stopSequence=serial,originRemaining=origin.remaining,originSpellID=origin.spellID,candidateConfirmedAt=self.preemptEligibleAt})
  return true
 end
 function D:PreemptPacket()
@@ -1472,6 +1525,7 @@ function D:PreemptPacket()
  local rows=self:StopMacroBindings(e.db.dispatch.stopMacroSlot)
  local row=rows[1]
  if not now or now<p.at or now-p.at>=.5 or e.generation~=p.generation or not self:PreemptCast(p.origin)
+  or (not p.published and p.origin.remaining<=.15)
   or not candidate or entry~=p.entry or candidate.spellID~=p.spellID or target~=p.target or #rows~=1
   or row.slot~=p.binding.slot or row.token~=p.binding.token or row.macroID~=p.binding.macroID or row.body~=p.binding.body
   or not TEF.Runtime.intent or not e.running or not self.enabled or TEF.UI.settingsOpen then

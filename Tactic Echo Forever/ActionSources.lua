@@ -63,14 +63,8 @@ function M:StopMacro(index)
  local ok,rawName,_,rawBody=pcall(S.Resolve("GetMacroInfo") or function() end,index)
  local name=ok and S.Public(rawName,"string")
  local body=ok and S.Public(rawBody,"string")
- if not name or not body or #body>4096 then return end
- local stops=0
- for line in body:gmatch("[^\r\n]+") do
-  line=trim(line)
-  if line:lower()=="/stopcasting" then stops=stops+1
-  elseif line~="" and not line:lower():match("^#showtooltip") then return end
- end
- if stops==1 then return {macroID=index,macroName=name,body=body} end
+ if name~="Stop" or not body or #body>4096 or trim(body)~="/stopcasting" then return end
+ return {macroID=index,macroName=name,body=body}
 end
 function M:Clear() self.catalog=nil end
 function M:Catalog(layout)

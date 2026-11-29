@@ -1,10 +1,11 @@
 local T,F=...
 local test,eq,receipt=F.test,F.eq,F.receipt
 local now=12.29
-local function fixture(repeats)
+local function fixture(repeats,id)
+    id=id or 116
     F.runtimeFixture("manual")
     T.engine.steps=T.Engine.Validate({
-        {name="A",spellID=116,matchIDs={116},repeatCount=repeats or 1},
+        {name="A",spellID=id,matchIDs={id},repeatCount=repeats or 1},
         {name="B",spellID=205,matchIDs={205}}})
     T.engine.db.dispatch.castQueue=true
     C_SpellBook={IsSpellKnown=function() return true end}
@@ -13,19 +14,29 @@ local function fixture(repeats)
     GetTime=function() return now end
     UnitCastingInfo=function() return nil end
     UnitChannelInfo=function() return nil end
-    GetActionInfo=function(slot) return "spell",slot==1 and 116 or 205 end
+    GetActionInfo=function(slot) return "spell",slot==1 and id or 205 end
     ActionButton1={action=1,GetAttribute=function(self) return self.action end}
     ActionButton2={action=2,GetAttribute=function(self) return self.action end}
     GetBindingKey=function(command) return command=="ACTIONBUTTON1" and "1" or "2" end
     T.Dispatch:ClearBindingCache()
     T.Runtime:Start(false); T.Dispatch:TickContinuous()
-    receipt("UNIT_SPELLCAST_SENT",116,"queue-A")
+    receipt("UNIT_SPELLCAST_SENT",id,"queue-A")
     assert(T.Dispatch:HasCurrentInitiation(),"fixture running="..tostring(T.engine.running).." continuous="..tostring(T.Dispatch.continuous).." reason="..tostring(T.engine.lastReason).." step="..tostring(T.engine.steps[1].spellID))
-    UnitCastingInfo=function() return "A",nil,nil,10000,12500,nil,nil,false,116 end
+    UnitCastingInfo=function() return "A",nil,nil,10000,12500,nil,nil,false,id end
     now=12.29
 end
 local function tick() T.Runtime:Reconcile(); T.Dispatch:TickContinuous() end
 
+test("arcane_blast_with_stack_policy_waits_for_current_success",function()
+ fixture(2,1239697); now=12.45
+ local e=T.engine
+ e.steps[1].strategies={{mode="use",conditions={{kind="arcaneBlastStacks",min=0,max=1}}}}
+ eq(T.Dispatch:CastQueueWindow(),nil)
+ eq(T.Dispatch.queueWindowReason,"NEXT_ARCANE_STACKS_WAIT_SUCCESS")
+ eq(T.Dispatch:TryCastQueue(),false)
+ eq(T.Dispatch.castQueue,nil)
+ T.Runtime:Stop()
+end)
 test("handoff_prepares_binding_without_request_or_progress_and_wakes_once",function()
  fixture(); now=12
  local e=T.engine; local request=T.Runtime.requestSerial

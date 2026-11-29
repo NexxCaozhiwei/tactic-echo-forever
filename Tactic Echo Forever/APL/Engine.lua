@@ -136,6 +136,8 @@ function A:Refresh(e)
   self.Trace:Record(e,{},reason,nil,nil); return
  end
  local candidate,why,trace=self:Evaluate(state,e.db.apl,e.classToken)
+ local followup=TEF.Dispatch:PreemptFollowupCandidate(e,state)
+ if followup then candidate,why=followup,"PREEMPT_FOLLOWUP_CANDIDATE" end
  local rows=candidate and {{name=candidate.name or self.Abilities[candidate.action].name,
   spellID=candidate.spellID,matchIDs={candidate.spellID},repeatCount=1}} or nil
  local previous=e.steps and e.steps[e.index]
