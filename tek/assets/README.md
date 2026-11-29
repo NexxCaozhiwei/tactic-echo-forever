@@ -11,9 +11,9 @@ TEK_RED.png
 TEK_YELLOW.png
 ```
 
-存在 `tek.ico` 时，`scripts/build-tek-exe.ps1` 将其用作Windows可执行文件图标。托盘程序也优先使用 `tek.ico` 或 `tek.png`，并叠加当前TEK状态颜色。
+托盘和状态窗口使用 `tray-frieren.png`，即 32×32 的透明芙莉莲眨眼头像。托盘右下角圆点表示当前 TEK 状态。
 
-存在状态PNG时，托盘程序直接使用：
+`scripts/build-tek-exe.ps1` 将同一头像的多尺寸文件 `tray-frieren.ico` 嵌入 Windows 可执行文件。更换构建后须从托盘退出旧实例，再打开新文件。缺少托盘头像时，程序按状态使用以下旧图标，并可回退至 `tek.ico` 或 `tek.png`：
 
 - `TEK_GREY.png`：已停止或工作进程未运行。
 - `TEK_BLUE.png`：模拟运行和已就绪；没有专用绿色资源前，已就绪使用蓝色。

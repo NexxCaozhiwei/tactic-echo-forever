@@ -97,24 +97,7 @@ class TrayController:
             return False
 
         def make_image():
-            snapshot = self.worker.snapshot
-            color = status_color(snapshot)
-            state_image = load_state_icon(Image, color)
-            if state_image:
-                return state_image.convert("RGBA").resize((64, 64))
-
-            image = load_base_icon(Image) or Image.new("RGBA", (64, 64), (238, 240, 243, 255))
-            image = image.convert("RGBA").resize((64, 64))
-            draw = ImageDraw.Draw(image)
-            palette = {
-                "gray": (120, 120, 120, 255),
-                "blue": (32, 122, 240, 255),
-                "green": (30, 185, 82, 255),
-                "yellow": (230, 172, 15, 255),
-                "red": (214, 58, 58, 255),
-            }
-            draw.ellipse((40, 40, 61, 61), fill=palette.get(color, palette["blue"]), outline=(255, 255, 255, 255), width=2)
-            return image
+            return render_tray_icon(Image, ImageDraw, status_color(self.worker.snapshot))
 
         def refresh():
             if self._icon:
@@ -189,6 +172,37 @@ class TrayController:
             # Notification support differs by Windows shell; the red tray state
             # remains the source of truth even when a toast cannot be shown.
             pass
+
+
+def render_tray_icon(image_module, draw_module, color: str):
+    portrait = resource_path("tek/assets/tray-frieren.png")
+    if portrait.is_file():
+        with image_module.open(portrait) as source:
+            image = source.convert("RGBA")
+        badge, border_width = (24, 24, 31, 31), 1
+    else:
+        state_image = load_state_icon(image_module, color)
+        if state_image is not None:
+            with state_image:
+                return state_image.convert("RGBA").resize((64, 64))
+
+        base = load_base_icon(image_module)
+        if base is None:
+            image = image_module.new("RGBA", (64, 64), (238, 240, 243, 255))
+        else:
+            with base:
+                image = base.convert("RGBA").resize((64, 64))
+        badge, border_width = (40, 40, 61, 61), 2
+
+    palette = {
+        "gray": (120, 120, 120, 255),
+        "blue": (32, 122, 240, 255),
+        "green": (30, 185, 82, 255),
+        "yellow": (230, 172, 15, 255),
+        "red": (214, 58, 58, 255),
+    }
+    draw_module.Draw(image).ellipse(badge, fill=palette.get(color, palette["blue"]), outline="white", width=border_width)
+    return image
 
 
 def has_asset_icon() -> bool:

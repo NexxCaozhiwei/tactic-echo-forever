@@ -64,7 +64,7 @@ def main(argv: list[str] | None = None) -> int:
             status_store=StatusStore(paths.status_json),
             settings_store=settings_store,
         )
-        logging.info("TEK desktop host started")
+        logging.info("TEK desktop host started: %s", sys.executable)
         TrayController(worker, settings_store, paths).run(show_initial_window=show_initial_window)
         worker.stop()
         logging.info("TEK desktop host stopped")

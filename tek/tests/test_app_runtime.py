@@ -428,6 +428,19 @@ class AppRuntimeTests(unittest.TestCase):
             self.assertEqual(candidates[0].name, filename)
             self.assertTrue(candidates[0].exists())
 
+    def test_tray_portrait_uses_same_transparent_base_across_status_colors(self):
+        from PIL import Image, ImageDraw
+        from tek.app.tray_controller import render_tray_icon
+
+        ready = render_tray_icon(Image, ImageDraw, "green")
+        blocked = render_tray_icon(Image, ImageDraw, "red")
+        self.assertEqual(ready.size, (32, 32))
+        self.assertEqual(ready.getpixel((0, 0))[3], 0)
+        self.assertGreater(ready.getpixel((16, 16))[3], 240)
+        self.assertEqual(ready.crop((0, 0, 32, 24)).tobytes(), blocked.crop((0, 0, 32, 24)).tobytes())
+        self.assertEqual(ready.getpixel((27, 27)), (30, 185, 82, 255))
+        self.assertEqual(blocked.getpixel((27, 27)), (214, 58, 58, 255))
+
     def test_packaging_entry_imports_without_real_tray(self):
         import tek.app.main as main_module
 

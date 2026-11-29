@@ -265,7 +265,7 @@ if ($LASTEXITCODE -ne 0) {
 
 $ProfilePath = Join-Path $RepoRoot "examples\profiles\laptop.json"
 $TekAssetsPath = Join-Path $RepoRoot "tek\assets"
-$TekIconPath = Join-Path $TekAssetsPath "tek.ico"
+$TekIconPath = Join-Path $TekAssetsPath "tray-frieren.ico"
 $RequirementsPath = Join-Path $RepoRoot "requirements-windows.txt"
 
 $required = @("PyInstaller", "pystray", "PIL", "win32api", "pytest")

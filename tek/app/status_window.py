@@ -8,6 +8,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
+from tek.app.app_paths import resource_path
 from tek.app.settings_store import AppSettings, SettingsStore
 from tek.app.worker_controller import WorkerController
 from tek.runtime.status_mapper import status_color
@@ -92,6 +93,13 @@ class StatusWindow:
         root = tk.Tk()
         self.root = root
         root.title("Tactic Echo Forever — TEF TEK")
+        portrait = resource_path("tek/assets/tray-frieren.png")
+        if portrait.is_file():
+            try:
+                root.iconphoto(True, tk.PhotoImage(master=root, file=str(portrait)))
+            except tk.TclError:
+                # 图标加载失败时保留 Tk 默认图标，状态窗口仍可打开。
+                pass
         # The status/diagnostics pages intentionally remain usable on high-DPI
         # displays.  The user may resize the tray host within a bounded range;
         # no layout decision depends on a fixed desktop resolution.
