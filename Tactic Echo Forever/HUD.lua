@@ -376,9 +376,7 @@ function H:Card(x,size,primary)
                 elseif button=="LeftButton" then
                     TEF.Runtime:OpenGateRound(true)
                 else
-                    local id=card.displayStep and card.displayStep.spellID
-                    local sent,reason=TEF.Runtime:RequestHUDSkill(id)
-                    if not sent and reason then self.engine:Log("transport",reason,id) end
+                    self:OperateGateClose()
                 end
             end)
         end)
@@ -616,6 +614,13 @@ function H:Create(e)
         if self.elapsed>=.25 then self.elapsed=self.elapsed%.25; self:VisualTick() end
     end)
     self:Layout(); self:Refresh()
+end
+function H:OperateGateClose()
+    local card=self.cards and self.cards[1]
+    local id=card and card.displayStep and card.displayStep.spellID
+    local ok,reason=TEF.Runtime:OperateGateClose(id)
+    if not ok and reason and self.engine then self.engine:Log("transport",reason,id) end
+    return ok,reason
 end
 function H:Refresh(cooldownEvent)
     local e=self.engine; if not self.frame then return end

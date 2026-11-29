@@ -13,9 +13,13 @@ function C.Clean(raw)
     if S.Field(raw,"semiAutoHotkey","boolean")==true and mode~="semi" then mode="semi" end
     local key=S.Field(raw,"hotkey","string")
     local gate1=TEF.Hotkeys.Normalize(S.Field(raw,"gateKey1","string"),true) or ""
-    local gate2=TEF.Hotkeys.Normalize(S.Field(raw,"gateKey2","string"),true) or ""
-    if gate2==gate1 or gate2==key then gate2="" end
     if gate1==key then gate1="" end
+    local closeKey=TEF.Hotkeys.Normalize(S.Field(raw,"closeGateKey","string"),true)
+    if closeKey==nil and gate1=="" then
+        local oldKey=TEF.Hotkeys.Normalize(S.Field(raw,"gateKey2","string"),true)
+        if oldKey and oldKey~=key then gate1=oldKey end
+    end
+    if closeKey==gate1 or closeKey==key then closeKey="" end
     local lead=S.Field(raw,"castQueueLead","number")
     local retry=S.Field(raw,"retryDelay","number")
     local channelLead=S.Field(raw,"channelTailLead","number")
@@ -37,7 +41,7 @@ function C.Clean(raw)
         permission=S.Field(raw,"permission","boolean")~=false,signal=S.Field(raw,"signal","boolean")~=false,
         takeover=S.Field(raw,"takeover","string")=="pause" and "pause" or "continue",
         hotkey=key and #key<=40 and key:match("^[A-Z0-9%-=]+$") and key or "",
-        gateKey1=gate1,gateKey2=gate2,
+        gateKey1=gate1,closeGateKey=closeKey or "",
         ordinaryContinuous=ordinary==true or ordinaryReason=="NO_DATA",
         castQueue=S.Field(raw,"castQueue","boolean")==true,
         castQueueLead=lead and math.max(0,math.min(.5,lead)) or .2,
@@ -73,6 +77,7 @@ end
 function C:ClearGateRound()
     self.gateRound,self.gateOpenedAt,self.gateBase=nil,nil,nil
     self.hudGateStandby=nil; self.hudGateAwaitExit=nil
+    self.hudGateManualClosed=nil
 end
 function C:EngineCall(method)
     local channel=method=="Resume" and TEF.Dispatch:ChannelTailAllowed() and TEF.Dispatch.channelReceipt
@@ -197,14 +202,15 @@ function C:GateTrace(reason,combat)
         gateOpenedAt=self.gateOpenedAt,gateIntent=self.intent,
         gateHUD=self.gateBase and self.gateBase.hud==true or self.hudGateStandby==true})
 end
-function C:CloseGateRound(reason)
+function C:CloseGateRound(reason,manual)
     self:GateTrace("GATE_ROUND_CLOSING",self:GateCombatState())
     local base=self.gateBase
     self:ClearGateRound()
-    self.hudGateStandby=base and base.hud or nil
+    self.hudGateStandby=manual or (base and base.hud) or nil
+    self.hudGateManualClosed=manual or nil
     self.hudGateAwaitExit=self.hudGateStandby and self:GateCombatState()~=false or nil
     if not self.hudGateStandby and (not base or not base.intent) then self:Stop(reason); return end
-    self.maintenanceManual=base.maintenanceManual
+    self.maintenanceManual=base and base.maintenanceManual or false
     self.retryWait=nil; self.targetChangePending=nil; self.e.finishOldTargetReceipt=nil
     TEF.Dispatch.preemption=nil; TEF.Dispatch.handoff=nil
     TEF.Dispatch.preemptFollowup=nil; TEF.Dispatch.preemptReceipt=nil
@@ -237,7 +243,7 @@ function C:OpenGateRound(fromHUD)
         local now=combat~=true and TEF.APL.State.Time() or nil
         if combat~=true and not now then return false end
         if self.intent and e.completed and not self:ResetCycle("GATE_ROUND_LIST_WRAP") then return false end
-        self.hudGateStandby=nil; self.hudGateAwaitExit=nil
+        self.hudGateStandby=nil; self.hudGateAwaitExit=nil; self.hudGateManualClosed=nil
         self.gateBase={intent=self.intent,maintenanceManual=self.maintenanceManual,hud=fromHUD==true}
         self.gateRound=combat==true and "combat" or "opened"; self.gateOpenedAt=now
         self.semiAutoHeld=false; self.semiAutoReleasedAt=nil
@@ -340,7 +346,8 @@ function C:FinishHUDShot()
     if shot.guid and self.e.seen[shot.guid]==true and self.e.completed and self.e.groupRun then
         TEF.SkillGroups:Refresh(self.e,"progress")
     end
-    if not self.intent and self.e.running then self:EngineCall("Pause") end
+    if self.hudGateManualClosed then self:Suspend("GATE_MANUAL_STANDBY","standby")
+    elseif not self.intent and self.e.running then self:EngineCall("Pause") end
 end
 function C:UpdateHUDShot()
     local shot=self.hudShot
@@ -354,7 +361,7 @@ function C:UpdateHUDShot()
     end
     return true
 end
-function C:RequestHUDSkill(id)
+function C:RequestHUDSkill(id,stayReady)
     local e,d=self.e,TEF.Dispatch
     if not e or e~=TEF.engine or not id then return false,"HUD_SINGLE_NO_SKILL" end
     if TEF.UI.settingsOpen then return false,"TEK_SETTINGS_OPEN" end
@@ -371,11 +378,11 @@ function C:RequestHUDSkill(id)
     local step=e.steps and e.steps[e.index]
     local rule=TEF.APL:IsActive(e) and TEF.APL.Custom:CurrentPolicyRow(e)
     if not step or step.spellID~=id then return false,"HUD_SINGLE_CANDIDATE_CHANGED" end
-    if d.continuous and self:CombatAllowed(e,combat) and (not self:RequiresSemiAuto(e) or self:SemiAutoInputActive()) then
+    if not stayReady and d.continuous and self:CombatAllowed(e,combat) and (not self:RequiresSemiAuto(e) or self:SemiAutoInputActive()) then
         return TEF.Transport:Pulse()
     end
     local now=TEF.APL.State.Time(); if not now then return false,"HUD_SINGLE_CLOCK_UNKNOWN" end
-    -- 左键是显式的单次派发，脱战资格只随当前请求存活。
+    -- 单次派发的脱战资格只随当前请求存活。
     local shot={started=now,generation=e.generation}; self.hudShot=shot
     if d.pending then d:Cancel("HUD_SINGLE_REQUEST_REPLACED") end
     if d.continuous then d:StopContinuous("HUD_SINGLE_REQUEST") end
@@ -393,7 +400,20 @@ function C:RequestHUDSkill(id)
     local requested,why=d:Request()
     if not requested then self:FinishHUDShot(); return false,why or "HUD_SINGLE_REQUEST_BLOCKED" end
     shot.pending=d.pending; d.pending.hudShot=shot
+    if stayReady then
+        self:ClearGateRound()
+        self.hudGateStandby=true; self.hudGateManualClosed=true
+        if not self.intent and not self:SetIntent(true,"GATE_MANUAL_STANDBY") then return false end
+        self:Changed("standby","GATE_MANUAL_STANDBY")
+    end
     return TEF.Transport:Paint()
+end
+function C:OperateGateClose(id)
+    if self:DispatchGateOpen() then
+        self:CloseGateRound("GATE_MANUAL_STANDBY",true)
+        return TEF.Transport:Paint()
+    end
+    return self:RequestHUDSkill(id,true)
 end
 -- 人工操作通过Runtime撤销旧身份；跳过不等于成功，不写成功额度。
 function C:Intervene(action)
@@ -526,7 +546,7 @@ function C:World()
     self.e:ClearUsage()
     self:Stop("RUNTIME_WORLD_INVALIDATED")
     local d=self.e.db.dispatch
-    if first and d.autoStart and (d.gateKey1 or "")=="" and (d.gateKey2 or "")=="" then self:SetIntent(true,"RUNTIME_AUTO_WORLD") end
+    if first and d.autoStart and (d.gateKey1 or "")=="" then self:SetIntent(true,"RUNTIME_AUTO_WORLD") end
 end
 function C:TryConfirmAttackEnabled()
     local policy=TEF.Dispatch:ManualPolicy(self.e,self.e.steps and self.e.steps[self.e.index])
@@ -598,7 +618,7 @@ function C:ReconcileCore()
     if self.hudGateStandby and self.hudGateAwaitExit and self:GateCombatState()==false then
         self.hudGateAwaitExit=nil
     end
-    if self.hudGateStandby and not self.hudGateAwaitExit and self.intent and not TEF.UI.settingsOpen
+    if self.hudGateStandby and not self.hudGateManualClosed and not self.hudGateAwaitExit and self.intent and not TEF.UI.settingsOpen
         and e.db.dispatch.permission and e.db.dispatch.signal and self:GateCombatState()==true then
         if e.completed and not self:ResetCycle("GATE_ROUND_COMBAT_RESTART") then return end
         self.hudGateStandby=nil

@@ -156,8 +156,8 @@ BINDING_HEADER_TEF_TEST="TEF · 开发/测试工具"
 BINDING_NAME_TEF_TOGGLE_PRACTICE="旧练习键：兼容统一派发启停"
 BINDING_NAME_TEF_TOGGLE_CONTINUOUS="旧连续键：兼容统一派发启停"
 BINDING_NAME_TEF_TOGGLE_DISPATCH="TEF：派发启/停"
-BINDING_NAME_TEF_OPEN_DISPATCH_GATE_1="TEF：开门键 1"
-BINDING_NAME_TEF_OPEN_DISPATCH_GATE_2="TEF：开门键 2"
+BINDING_NAME_TEF_OPEN_DISPATCH_GATE_1="TEF：开门键"
+BINDING_NAME_TEF_CLOSE_DISPATCH_GATE="TEF：关门键／单发"
 BINDING_NAME_TEF_TOGGLE_PERMISSION="TEF：TEK请求许可启/停"
 BINDING_NAME_TEF_REQUEST_CURRENT="TEF：派发当前技能"
 BINDING_NAME_TEF_STOP_ALL="TEF：停止练习及TEK请求"
@@ -191,7 +191,10 @@ TEF_DispatchHotkey=function(rawState)
     refresh()
 end
 TEF_OpenDispatchGate=function(index,state)
-    TEF.Hotkeys:GateKey(index,state)
+    if index==1 then TEF.Hotkeys:GateKey(1,state) end
+end
+TEF_CloseDispatchGate=function(state)
+    TEF.Hotkeys:GateKey(2,state)
 end
 TEF_RunToggle=TEF_ToggleDispatchIntent
 TEF_ContinuousToggle=TEF_ToggleDispatchIntent

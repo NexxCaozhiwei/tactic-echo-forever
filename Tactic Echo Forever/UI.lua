@@ -441,7 +441,7 @@ function UI:CreateSettings()
             input.tefDisabledReason=slider.tefDisabledReason
         end,slider)
     end
-    self:CreateHintText(self.pages.hud,"以上几何设置仅用于标准 HUD。主图标左键临时开门，右键派发一次。\nCtrl＋左键启停派发，Ctrl＋右键打开设置。",16,-1312,548)
+    self:CreateHintText(self.pages.hud,"以上几何设置仅用于标准 HUD。主图标左键开门，右键关门或单发。\nCtrl＋左键启停派发，Ctrl＋右键打开设置。",16,-1312,548)
     self:CreateSectionCard(self.pages.hud,"HUD底纹与外框透明度",0,-1372,580,240)
     self.hudOpacityControls={}
     for i,spec in ipairs({{"background","底纹透明度（%）"},{"border","外框透明度（%）"}}) do
@@ -457,13 +457,13 @@ function UI:CreateSettings()
     self.signalToggle=self:CreateToggleRow(self.pages.tek,"TEAP 输出",16,-146,258,function() return e.db.dispatch.signal end,function(v) TEF.Runtime:SetSignal(v) end)
     self.permissionToggle=self:CreateToggleRow(self.pages.tek,"TEK 请求许可",306,-146,258,function() return e.db.dispatch.permission end,function(v) TEF.Runtime:SetPermission(v) end)
     self:CreateSectionCard(self.pages.tek,"本轮派发门禁",0,-210,580,224)
-    self:CreateHintText(self.pages.tek,"按一次临时开门，" .. TEF.Runtime.GatePullWindow .. " 秒未进战或脱战后，恢复原派发意图。\n设置任一开门键后，登录或重载保持关闭。",16,-244,548)
+    self:CreateHintText(self.pages.tek,"开门键临时放行，等待进战最多 " .. TEF.Runtime.GatePullWindow .. " 秒。\n关门键与 HUD 右键相同：绿灯关门，红灯和蓝灯单发，之后保持蓝灯。",16,-244,548)
     self.gateHotkeyRows={}
     for index=1,2 do
         local y=-304-(index-1)*80
-        local label="开门键 " .. index
+        local label=index==1 and "开门键" or "关门键／单发"
         self:CreateHintText(self.pages.tek,label,16,y+20,160)
-        local box,record,save,clear=self:CreateHotkeyRow(self.pages.tek,16,y,548,"gateKey"..index,label)
+        local box,record,save,clear=self:CreateHotkeyRow(self.pages.tek,16,y,548,index==1 and "gateKey1" or "closeGateKey",label)
         self.gateHotkeyRows[index]={box=box,record=record,save=save,clear=clear}
     end
     local timingOffset=244

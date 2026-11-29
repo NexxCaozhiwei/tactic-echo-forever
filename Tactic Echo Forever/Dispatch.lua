@@ -825,7 +825,7 @@ function D.SkillToken(raw)
     -- A control override must never be sent as a spell key. During a deferred
     -- combat edit both the saved key and the still-installed old key are reserved.
     local dispatch=TEF.engine and TEF.engine.db.dispatch
-    if dispatch and (key==dispatch.hotkey or key==dispatch.gateKey1 or key==dispatch.gateKey2) then return nil end
+    if dispatch and (key==dispatch.hotkey or key==dispatch.gateKey1 or key==dispatch.closeGateKey) then return nil end
     local hotkeys=TEF.Hotkeys
     local installed=hotkeys and hotkeys.appliedGateKeys
     if hotkeys and (key==hotkeys.appliedKey or (installed and (key==installed[1] or key==installed[2]))) then return nil end

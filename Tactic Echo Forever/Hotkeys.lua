@@ -4,7 +4,7 @@ TEF.Hotkeys=H
 local bindings={
     {"hotkey","TEF_TOGGLE_DISPATCH"},
     {"gateKey1","TEF_OPEN_DISPATCH_GATE_1"},
-    {"gateKey2","TEF_OPEN_DISPATCH_GATE_2"},
+    {"closeGateKey","TEF_CLOSE_DISPATCH_GATE"},
 }
 function H.Normalize(raw,gate)
     local key=S.Public(raw,"string")
@@ -61,7 +61,7 @@ function H:SetSemiAuto(enabled,key)
     key=key or dispatch.hotkey
     if enabled then
         if not H.IsSemiAutoKey(key) then return self:Result(false,"HOTKEY_SEMI_AUTO_KEY") end
-        if key==dispatch.gateKey1 or key==dispatch.gateKey2 then return self:Result(false,"HOTKEY_DUPLICATE") end
+        if key==dispatch.gateKey1 or key==dispatch.closeGateKey then return self:Result(false,"HOTKEY_DUPLICATE") end
         local eligible,reason=self:Check(key)
         if not eligible then return self:Result(false,reason) end
     end
@@ -106,7 +106,7 @@ function H:ApplyCurrent()
             eligible,reason,actual=self:Check(key)
             if not eligible then conflict=reason end
         elseif key~="" then
-            -- 开门键只核对临时覆盖，原动作条命令不参与校验。
+            -- 门禁快捷键只核对临时覆盖，原动作条命令不参与校验。
             local found,raw=S.Call("GetBindingAction",key,true)
             actual=found and S.Public(raw,"string")
             eligible=actual~=nil and actual~=false
@@ -151,7 +151,7 @@ end
 function H:Set(raw,field)
     if self.applying then return false,"HOTKEY_REENTRANT" end
     field=field or "hotkey"
-    if field~="hotkey" and field~="gateKey1" and field~="gateKey2" then return self:Result(false,"HOTKEY_INVALID") end
+    if field~="hotkey" and field~="gateKey1" and field~="closeGateKey" then return self:Result(false,"HOTKEY_INVALID") end
     local key=H.Normalize(raw,field~="hotkey")
     if not key then return self:Result(false,"HOTKEY_INVALID") end
     local dispatch=TEF.engine.db.dispatch
@@ -184,9 +184,10 @@ function H:GateKey(index,rawState)
     if state=="up" then self.gateHeld[index]=nil; return end
     if state~="down" or self.gateHeld[index] then return end
     local key=self.appliedGateKeys and self.appliedGateKeys[index]
-    if not key or key=="" or not TEF.engine or TEF.engine.db.dispatch["gateKey"..index]~=key then return end
+    local field=bindings[index+1][1]
+    if not key or key=="" or not TEF.engine or TEF.engine.db.dispatch[field]~=key then return end
     self.gateHeld[index]=true
-    TEF.Runtime:OpenGateRound()
+    if index==1 then TEF.Runtime:OpenGateRound() else TEF.HUD:OperateGateClose() end
 end
 function H:Capture(editor,rawKey,gate)
     local key=S.Public(rawKey,"string")

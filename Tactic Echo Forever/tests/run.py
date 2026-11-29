@@ -36,10 +36,13 @@ def main():
             assert len(public)==1 and public[0].attrib["name"]=="TEF_TOGGLE_DISPATCH"
             assert public[0].attrib.get("runOnUp") == "true"
             assert "TEF_DispatchHotkey(keystate)" in public[0].text
-            for index in (1, 2):
-                gate = tree.find(f"Binding[@name='TEF_OPEN_DISPATCH_GATE_{index}']")
+            for command, callback in (
+                ("TEF_OPEN_DISPATCH_GATE_1", "TEF_OpenDispatchGate(1, keystate)"),
+                ("TEF_CLOSE_DISPATCH_GATE", "TEF_CloseDispatchGate(keystate)"),
+            ):
+                gate = tree.find(f"Binding[@name='{command}']")
                 assert gate is not None and gate.attrib.get("runOnUp") == "true"
-                assert f"TEF_OpenDispatchGate({index}, keystate)" in gate.text
+                assert callback in gate.text
             continue
         lua.execute("assert(loadfile(...))", str(ROOT / entry))
         code = (ROOT / entry).read_text(encoding="utf-8")
