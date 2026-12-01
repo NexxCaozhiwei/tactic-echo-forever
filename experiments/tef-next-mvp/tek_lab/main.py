@@ -1,0 +1,413 @@
+"""Windows 只读观察控制台和文字叠加层。"""
+import argparse
+import ctypes
+from ctypes import wintypes
+import json
+import os
+import platform
+import statistics
+import time
+import tkinter as tk
+from pathlib import Path
+import win32api
+import win32con
+import win32gui
+import win32process
+from PIL import ImageGrab, ImageTk
+from protocol import decode, describe
+from state_store import StateStore
+from diagnostics import SessionLog
+from aura_catalog import AURAS
+from visual_colors import decode_colors, describe_colors
+
+try:
+    ctypes.windll.shcore.SetProcessDpiAwareness(2)
+except (AttributeError, OSError):
+    pass
+
+query_process_path = ctypes.windll.kernel32.QueryFullProcessImageNameW
+query_process_path.argtypes = (wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD))
+query_process_path.restype = wintypes.BOOL
+
+
+def game_window():
+    """只接纳前台 WoW 可执行程序的顶层窗口。"""
+    hwnd = win32gui.GetForegroundWindow()
+    if not hwnd or not win32gui.IsWindowVisible(hwnd) or win32gui.IsIconic(hwnd):
+        return None
+    try:
+        _, pid = win32process.GetWindowThreadProcessId(hwnd)
+        process = win32api.OpenProcess(win32con.PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        try:
+            buf = ctypes.create_unicode_buffer(32768)
+            length = wintypes.DWORD(len(buf))
+            if not query_process_path(int(process), 0, buf, ctypes.byref(length)):
+                return None
+            if Path(buf.value).name.lower() not in ("wow.exe", "wowb.exe", "wowclassic.exe", "wowclassicb.exe"):
+                return None
+        finally:
+            process.Close()
+        left, top = win32gui.ClientToScreen(hwnd, (0, 0))
+        rect = win32gui.GetClientRect(hwnd)
+        if rect[2] <= 0 or rect[3] <= 0:
+            return None
+        return left, top, left + rect[2], top + rect[3]
+    except Exception:
+        return None
+
+
+def overlaps(a, b):
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+class Freshness:
+    def __init__(self):
+        self.identity = None
+        self.changed = 0.0
+        self.confirmed = False
+
+    def update(self, obs, now):
+        identity = obs.session, obs.tick
+        if self.identity is None or self.identity[0] != obs.session:
+            self.identity, self.changed, self.confirmed = identity, now, False
+        elif identity != self.identity:
+            self.identity, self.changed, self.confirmed = identity, now, True
+        if now - self.changed >= 1.5:
+            self.confirmed = False
+            return "STALE"
+        return "有效" if self.confirmed else "等待新心跳"
+
+    def reset(self):
+        self.identity, self.changed, self.confirmed = None, 0.0, False
+
+
+class Monitor:
+    def __init__(self, args):
+        self.args = args
+        self.root = tk.Tk()
+        self.root.title("TEF 状态实验控制台")
+        self.root.geometry("500x270")
+        self.root.configure(bg="#102030")
+        self.root.protocol("WM_DELETE_WINDOW", self.close)
+        self.hud = tk.Toplevel(self.root)
+        self.hud.withdraw()
+        self.hud.overrideredirect(True)
+        self.hud.attributes("-topmost", True)
+        self.hud.attributes("-alpha", 0.9)
+        self.hud.configure(bg="#102030")
+        self.label = tk.Label(self.hud, text="等待观察", justify="left", anchor="nw", font=("Microsoft YaHei", 12),
+                              fg="white", bg="#102030", padx=12, pady=10)
+        self.label.pack(fill="both", expand=True)
+        self.visual_label = tk.Label(self.hud, text="", bg="#102030", fg="#ffe28a", anchor="w")
+        self.visual_label.pack(fill="x", padx=12, pady=(0, 8))
+        self.visual_photo = None
+        self.label.bind("<ButtonPress-1>", self.drag_start)
+        self.label.bind("<B1-Motion>", self.drag_move)
+        self.label.bind("<ButtonPress-3>", self.resize_start)
+        self.label.bind("<B3-Motion>", self.resize_move)
+        self.status = tk.StringVar(value="等待游戏窗口")
+        self.position = (160, 60)
+        self.dimensions = (800, 700 if args.visual_x is not None or args.color_x is not None else 540)
+        self.editing = False
+        self.visible = False
+        self.last_game_rect = None
+        self.latest = "等待观察"
+        self.shown_text = ""
+        self.fresh = Freshness()
+        self.store = StateStore()
+        self.samples = {"capture": [], "decode": [], "render": []}
+        self.good = self.invalid = self.errors = 0
+        self.capture_attempts = 0
+        self.log = SessionLog(Path(__file__).resolve().parents[1] / "logs")
+        self.log_state = None
+        self.log_snapshot = None
+        self.color_snapshot = None
+        self.log_time = time.monotonic()
+        self.root.report_callback_exception = self.callback_error
+        self.started = time.monotonic()
+        self.cpu_started = time.process_time()
+        self.x = tk.StringVar(value=str(args.x))
+        self.y = tk.StringVar(value=str(args.y))
+        self.size = tk.StringVar(value=str(args.size))
+        tk.Label(self.root, text="观察区相对游戏客户区的物理坐标及格子大小", bg="#102030", fg="white",
+                 font=("Microsoft YaHei", 11)).pack(anchor="w", padx=16, pady=(12, 4))
+        row = tk.Frame(self.root, bg="#102030"); row.pack(anchor="w", padx=16)
+        for name, var in (("横坐标", self.x), ("纵坐标", self.y), ("每格像素", self.size)):
+            tk.Label(row, text=name, bg="#102030", fg="white").pack(side="left")
+            tk.Entry(row, width=6, textvariable=var).pack(side="left", padx=(4, 12))
+        buttons = tk.Frame(self.root, bg="#102030"); buttons.pack(anchor="w", padx=16, pady=10)
+        tk.Button(buttons, text="应用坐标", command=self.apply).pack(side="left", padx=(0, 8))
+        self.edit_button = tk.Button(buttons, text="编辑 HUD", command=self.toggle_edit)
+        self.edit_button.pack(side="left", padx=(0, 8))
+        tk.Button(buttons, text="关闭实验", command=self.close).pack(side="left")
+        tk.Label(self.root, textvariable=self.status, bg="#102030", fg="#ffe28a", anchor="w").pack(fill="x", padx=16)
+        self.log_status = tk.StringVar(value="日志：" + (self.log.path.name if self.log.path else "创建失败"))
+        tk.Label(self.root, textvariable=self.log_status, bg="#102030", fg="white", anchor="w").pack(fill="x", padx=16)
+        tk.Label(self.root, text="编辑时左键拖动，右键调整大小；完成后点击锁定。\n默认仅游戏在前台时采集与显示。", justify="left",
+                 bg="#102030", fg="white", anchor="w").pack(fill="x", padx=16, pady=8)
+        if args.debug:
+            self.status.set("调试常显：不代表游戏在线")
+        self.log.write("start", protocol=4, debug=args.debug, cell_size=args.size, x=args.x, y=args.y,
+                       system=platform.system(), release=platform.release(), python=platform.python_version())
+        self.root.after(0, self.sample)
+        self.root.after(100, self.render)
+
+    def apply(self):
+        try:
+            x, y, size = int(self.x.get()), int(self.y.get()), int(self.size.get())
+            if size not in (1, 2, 3, 4): raise ValueError()
+            self.args.x, self.args.y, self.args.size = x, y, size
+            self.fresh.reset()
+            self.store.invalidate("DISCONNECTED", "坐标改变")
+            self.note("DISCONNECTED", "坐标改变")
+            self.status.set("坐标已应用，等待新心跳")
+        except ValueError:
+            self.status.set("坐标必须是整数，格子大小必须为 1～4")
+
+    def callback_error(self, exc_type, exc_value, tb):
+        self.errors += 1
+        self.store.invalidate("INVALID", "界面回调异常")
+        self.visible = False
+        self.log.write("callback_error", error_type=exc_type.__name__)
+        self.status.set("界面回调异常：" + exc_type.__name__)
+
+    def note(self, status, reason=""):
+        if status != "VALID": self.log_snapshot = None; self.color_snapshot = None
+        state = (status, reason)
+        if state != self.log_state:
+            self.log.write("frame_state", status=status, reason=reason)
+            self.log_state = state
+        if self.log.error:
+            self.log_status.set("日志写入停止：" + self.log.error)
+
+    def record_observation(self, obs):
+        summary = {"mode": obs.mode, "session": obs.session, "values": obs.values,
+                   "resource_reasons": obs.resource_reasons, "skill_ids": obs.spells,
+                   "skills": obs.skill_details, "auras": tuple((item[0], *v) for item, v in zip(AURAS, obs.auras))}
+        if summary != self.log_snapshot:
+            self.log.write("observation", **summary)
+            self.log_snapshot = summary
+
+    def native_style(self):
+        self.hud.update_idletasks()
+        hwnd = win32gui.GetParent(self.hud.winfo_id()) or self.hud.winfo_id()
+        style = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
+        if self.editing:
+            style &= ~(win32con.WS_EX_TRANSPARENT | 0x08000000)
+        else:
+            style |= win32con.WS_EX_TRANSPARENT | 0x08000000 | win32con.WS_EX_TOOLWINDOW
+        win32gui.SetWindowLong(hwnd, win32con.GWL_EXSTYLE, style)
+        win32gui.SetWindowPos(hwnd, win32con.HWND_TOPMOST, 0, 0, 0, 0,
+                              win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_NOACTIVATE | win32con.SWP_FRAMECHANGED)
+
+    def toggle_edit(self):
+        if not self.editing and self.last_game_rect is None and not self.args.debug:
+            self.status.set("请先切换到游戏，检测到窗口后再编辑 HUD")
+            return
+        self.editing = not self.editing
+        self.edit_button.config(text="锁定 HUD" if self.editing else "编辑 HUD")
+        self.native_style()
+
+    def drag_start(self, event):
+        if self.editing: self.anchor = (event.x_root, event.y_root, *self.position)
+
+    def drag_move(self, event):
+        if self.editing and hasattr(self, "anchor"):
+            x, y, ox, oy = self.anchor
+            self.position = (ox + event.x_root-x, oy + event.y_root-y)
+
+    def resize_start(self, event):
+        if self.editing: self.anchor = (event.x_root, event.y_root, *self.dimensions)
+
+    def resize_move(self, event):
+        if self.editing and hasattr(self, "anchor"):
+            x, y, w, h = self.anchor
+            self.dimensions = (max(300, w+event.x_root-x), max(140, h+event.y_root-y))
+
+    def sample(self):
+        try:
+            rect = game_window()
+            if rect is not None:
+                self.last_game_rect = rect
+            if rect is None and self.editing and self.last_game_rect is not None:
+                rect = self.last_game_rect
+                self.fresh.reset()
+                self.store.invalidate("DISCONNECTED", "编辑时暂停观察")
+                self.note("DISCONNECTED", "编辑时暂停观察")
+                self.visual_label.config(image="", text=""); self.visual_photo = None
+                self.latest = "编辑 HUD：观察已暂停"
+                x, y = rect[0] + self.position[0], rect[1] + self.position[1]
+                self.hud_rect = (x, y, x+self.dimensions[0], y+self.dimensions[1])
+                self.visible = True
+                self.status.set(self.latest)
+                self.root.after(200, self.sample)
+                return
+            if rect is None and not self.args.debug:
+                self.fresh.reset(); self.store.invalidate("DISCONNECTED", "游戏未处于前台"); self.visual_label.config(image="", text=""); self.visual_photo = None; self.latest = "DISCONNECTED：游戏未处于前台"; self.visible = False
+                self.note("DISCONNECTED", "游戏未处于前台")
+                self.status.set(self.latest)
+            else:
+                if rect is None:
+                    rect = (0, 0, win32api.GetSystemMetrics(0), win32api.GetSystemMetrics(1))
+                x, y = rect[0] + self.args.x, rect[1] + self.args.y
+                s = self.args.size
+                area = (x, y, x+32*s, y+4*s)
+                hx, hy = rect[0] + self.position[0], rect[1] + self.position[1]
+                hudrect = (hx, hy, hx+self.dimensions[0], hy+self.dimensions[1])
+                if x < rect[0] or y < rect[1] or area[2] > rect[2] or area[3] > rect[3]:
+                    raise ValueError("观察区越界")
+                if overlaps(area, hudrect):
+                    self.fresh.reset(); self.store.invalidate("DISCONNECTED", "HUD 与观察区重叠"); self.visible = False
+                    self.note("DISCONNECTED", "HUD 与观察区重叠")
+                    self.status.set("HUD 与观察区重叠，请进入编辑模式并移动 HUD")
+                    self.root.after(200, self.sample)
+                    return
+                visual = None
+                if self.args.visual_x is not None:
+                    vx, vy = rect[0] + self.args.visual_x, rect[1] + self.args.visual_y
+                    visual = (vx, vy, vx+self.args.visual_width, vy+self.args.visual_height)
+                    if vx < rect[0] or vy < rect[1] or visual[2] > rect[2] or visual[3] > rect[3] or overlaps(visual, hudrect):
+                        raise ValueError("原生显示观察区越界或与 HUD 重叠")
+                color_area, color_error = None, None
+                if self.args.color_x is not None:
+                    cx, cy, cs = rect[0] + self.args.color_x, rect[1] + self.args.color_y, self.args.color_size
+                    candidate = (cx, cy, cx + 12*cs, cy + cs)
+                    if cx < rect[0] or cy < rect[1] or candidate[2] > rect[2] or candidate[3] > rect[3] or overlaps(candidate, hudrect):
+                        color_error = "颜色区越界或与 HUD 重叠"
+                    else:
+                        color_area = candidate
+                regions = [area] + ([visual] if visual else []) + ([color_area] if color_area else [])
+                bounds = (min(r[0] for r in regions), min(r[1] for r in regions),
+                          max(r[2] for r in regions), max(r[3] for r in regions))
+                start = time.perf_counter()
+                self.capture_attempts += 1
+                image = ImageGrab.grab(bbox=bounds, all_screens=True)
+                middle = time.perf_counter()
+                cropped = image.crop((area[0]-bounds[0], area[1]-bounds[1], area[2]-bounds[0], area[3]-bounds[1]))
+                obs = decode(cropped, s)
+                end = time.perf_counter()
+                self.samples["capture"].append((middle-start)*1000)
+                self.samples["decode"].append((end-middle)*1000)
+                quality = self.store.accept(obs, time.monotonic())
+                self.note(quality)
+                if quality == "VALID": self.record_observation(obs)
+                self.latest = ("调试常显\n" if self.args.debug else "") + (describe(self.store.observation) if quality == "VALID" else ("等待新心跳" if quality == "WAITING" else quality))
+                if quality == "VALID" and self.args.color_x is not None:
+                    if color_area:
+                        try:
+                            sample = image.crop((color_area[0]-bounds[0], color_area[1]-bounds[1],
+                                                 color_area[2]-bounds[0], color_area[3]-bounds[1]))
+                            colors = decode_colors(sample, self.args.color_size)
+                            self.latest += "\n" + describe_colors(colors)
+                            self.store.visual_colors = colors
+                            if colors != self.color_snapshot:
+                                self.log.write("visual_colors", source="native_aura_container",
+                                               colors=tuple((item[0], color) for item, color in zip(AURAS, colors)))
+                                self.color_snapshot = colors
+                        except ValueError as exc:
+                            color_error = str(exc)
+                    if color_error:
+                        self.latest += "\n原生颜色：未知（" + color_error + "）"
+                        self.store.visual_colors = None
+                        if self.color_snapshot != ("ERROR", color_error):
+                            self.log.write("visual_colors_unavailable", reason=color_error)
+                            self.color_snapshot = ("ERROR", color_error)
+                if quality == "VALID" and visual:
+                    preview = image.crop((visual[0]-bounds[0], visual[1]-bounds[1], visual[2]-bounds[0], visual[3]-bounds[1]))
+                    preview.thumbnail((400, 140))
+                    self.visual_photo = ImageTk.PhotoImage(preview)
+                    self.visual_label.config(image=self.visual_photo, text="原生显示画面（未校准）", compound="top")
+                    self.store.visual = {"quality": "DISPLAY_ONLY", "source": "屏幕截图", "observed_at": time.monotonic()}
+                else:
+                    self.visual_label.config(image="", text="")
+                    self.visual_photo = None
+                    self.store.visual = None
+                self.good += quality == "VALID"
+                self.visible = True
+                self.hud_rect = hudrect
+                self.status.set(quality + ("（调试）" if self.args.debug else ""))
+        except Exception as exc:
+            self.invalid += 1
+            if not isinstance(exc, ValueError): self.errors += 1
+            self.fresh.reset()
+            self.store.invalidate("INVALID", type(exc).__name__)
+            self.note("INVALID", str(exc) if isinstance(exc, ValueError) else type(exc).__name__)
+            self.visual_label.config(image="", text=""); self.visual_photo = None
+            self.latest = "UNKNOWN / DISCONNECTED：" + (str(exc) if isinstance(exc, ValueError) else type(exc).__name__)
+            self.status.set(self.latest)
+            self.visible = self.args.debug or game_window() is not None
+            if self.visible and not hasattr(self, "hud_rect"): self.hud_rect = (120, 40, 640, 270)
+        self.root.after(200, self.sample)
+
+    def render(self):
+        start = time.perf_counter()
+        if time.monotonic() - self.log_time >= 60:
+            self.log.write("heartbeat", attempts=self.capture_attempts, decoded=self.store.frames,
+                           valid=self.good, invalid=self.invalid, expired=self.store.expired)
+            self.log_time = time.monotonic()
+            if self.log.error: self.log_status.set("日志写入停止：" + self.log.error)
+        if self.visible:
+            x, y, _, _ = self.hud_rect
+            w, h = self.dimensions
+            self.hud.geometry(f"{w}x{h}{x:+d}{y:+d}")
+            if self.latest != self.shown_text:
+                self.label.config(text=self.latest); self.shown_text = self.latest
+            if self.hud.state() == "withdrawn":
+                self.native_style()
+                self.hud.deiconify()
+                self.native_style()
+        else:
+            self.hud.withdraw()
+        self.samples["render"].append((time.perf_counter()-start)*1000)
+        for values in self.samples.values():
+            if len(values) > 10000: del values[:5000]
+        self.root.after(100, self.render)
+
+    def close(self):
+        def stats(values):
+            if not values: return None
+            values = sorted(values)
+            return {"count": len(values), "p50_ms": round(statistics.median(values), 3),
+                    "p95_ms": round(values[int((len(values)-1)*.95)], 3), "max_ms": round(values[-1], 3)}
+        self.log.write("stop", attempts=self.capture_attempts, decoded=self.store.frames, valid=self.good,
+                       invalid=self.invalid, expired=self.store.expired, exceptions=self.errors,
+                       log_dropped=self.log.dropped)
+        try:
+            memory = win32process.GetProcessMemoryInfo(win32api.GetCurrentProcess()).get("WorkingSetSize")
+            try:
+                dpi = ctypes.windll.user32.GetDpiForSystem()
+            except (OSError, AttributeError):
+                dpi = None
+            result = {"elapsed_seconds": round(time.monotonic()-self.started, 2), "cpu_seconds": round(time.process_time()-self.cpu_started, 2),
+                      "working_set_bytes": memory, "valid": self.good, "invalid": self.invalid, "exceptions": self.errors,
+                      "capture_attempts": self.capture_attempts, "decoded_frames": self.store.frames,
+                      "decode_rate": self.store.frames / self.capture_attempts if self.capture_attempts else None,
+                      "expired": self.store.expired,
+                      "timings": {key: stats(value) for key, value in self.samples.items()}, "debug": self.args.debug,
+                      "environment": {"system": platform.system(), "release": platform.release(), "python": platform.python_version(),
+                                      "primary_screen": [win32api.GetSystemMetrics(0), win32api.GetSystemMetrics(1)],
+                                      "dpi": dpi, "capture": "Pillow ImageGrab"}}
+            Path(__file__).with_name("diagnostics.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+        self.root.destroy()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="TEF 只读观察实验")
+    parser.add_argument("--x", type=int, default=40)
+    parser.add_argument("--y", type=int, default=40)
+    parser.add_argument("--size", type=int, choices=(1, 2, 3, 4), default=3)
+    parser.add_argument("--debug", action="store_true", help="调试常显，不代表游戏在线")
+    parser.add_argument("--visual-x", type=int, help="可选原生画面区域相对客户区的横坐标")
+    parser.add_argument("--visual-y", type=int, default=0)
+    parser.add_argument("--visual-width", type=int, default=300, choices=range(1, 801))
+    parser.add_argument("--visual-height", type=int, default=128, choices=range(1, 601))
+    parser.add_argument("--color-x", type=int, help="原生颜色区相对客户区的横坐标")
+    parser.add_argument("--color-y", type=int, default=100)
+    parser.add_argument("--color-size", type=int, default=8, choices=range(1, 33))
+    Monitor(parser.parse_args()).root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

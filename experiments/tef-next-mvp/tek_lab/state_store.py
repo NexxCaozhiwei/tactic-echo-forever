@@ -1,0 +1,92 @@
+"""独立观察状态仓库：帧状态与字段质量分离。"""
+from dataclasses import dataclass
+from aura_catalog import AURAS
+
+
+@dataclass(frozen=True)
+class Field:
+    value: object
+    quality: str
+    source: str
+    reason: str
+    observed_at: float
+
+
+class StateStore:
+    def __init__(self):
+        self.frame_status = "DISCONNECTED"
+        self.observation = None
+        self.fields = {}
+        self.modules = {}
+        self.session = None
+        self.protocol_version = 4
+        self.last_identity = None
+        self.changed_at = 0.0
+        self.confirmed = False
+        self.frames = self.valid = self.invalid = self.expired = 0
+        self.last_error = None
+        self.visual = None
+        self.visual_colors = None
+
+    def accept(self, obs, now):
+        self.frames += 1
+        identity = (obs.session, obs.tick)
+        if self.last_identity is None or self.last_identity[0] != obs.session:
+            self.confirmed = False
+            self.last_identity, self.changed_at = identity, now
+            self.fields = {}
+        elif self.last_identity != identity:
+            self.confirmed = True
+            self.last_identity, self.changed_at = identity, now
+        if now - self.changed_at >= 1.5:
+            self.invalidate("STALE", "心跳未更新", keep_identity=True)
+            return self.frame_status
+        if not self.confirmed:
+            self.invalidate("WAITING", "等待新心跳", keep_identity=True)
+            return self.frame_status
+        self.session, self.observation, self.frame_status = obs.session, obs, "VALID"
+        self.valid += 1
+        source = "模拟" if obs.mode == 0 else "游戏公开接口"
+        names = ("职业", "等级", "玩家存活", "战斗", "移动", "目标存在", "目标敌对", "目标存活", "施法", "生命", "资源", "事件", "世界", "检测器", "技能1", "技能2", "技能3")
+        self.fields = {name: Field(None if value == 255 else value,
+                         "UNKNOWN" if value == 255 else ("UNCONFIGURED" if i >= 14 and value == 2 else ("SIMULATED" if obs.mode == 0 else "PUBLIC")),
+                         source, "字段未知" if value == 255 else "", now)
+                       for i, (name, value) in enumerate(zip(names, obs.values))}
+        reasons = ("PUBLIC", "API_MISSING", "CALL_FAILED", "SECRET", "TYPE_ERROR", "NO_DATA", "DETECTOR_UNKNOWN", "INVALID_RANGE_OR_ID", "PENDING")
+        for name, code in zip(("生命当前诊断", "生命上限诊断", "资源当前诊断", "资源上限诊断"), obs.resource_reasons):
+            self.fields[name] = Field(code, "PUBLIC" if code == 0 else "UNKNOWN", source, reasons[code], now)
+        for i, detail in enumerate(obs.skill_details):
+            usable, cooldown, ur, cr, event, kr, identity, ir = detail
+            for name, value, reason in (("可用", usable, ur), ("冷却0/0", cooldown, cr)):
+                self.fields[f"技能{i+1}{name}"] = Field(None if value in (2, 255) else value,
+                    "UNCONFIGURED" if value == 2 else ("UNKNOWN" if value == 255 else ("SIMULATED" if obs.mode == 0 else "PUBLIC")),
+                    source, reasons[reason], now)
+            self.fields[f"技能{i+1}事件"] = Field(event, "SIMULATED" if obs.mode == 0 else "PUBLIC", "游戏事件", "", now)
+            self.fields[f"技能{i+1}身份"] = Field(None if identity in (2, 255) else identity,
+                "UNCONFIGURED" if identity == 2 else ("UNKNOWN" if identity == 255 else ("SIMULATED" if obs.mode == 0 else "PUBLIC")),
+                source, reasons[ir], now)
+        for (id_, _), (value, reason) in zip(AURAS, obs.auras):
+            self.fields[f"光环{id_}"] = Field(None if value == 255 else value,
+                "UNKNOWN" if value == 255 else ("SIMULATED" if obs.mode == 0 else "PUBLIC"),
+                "C_UnitAuras.GetPlayerAuraBySpellID", reasons[reason], now)
+        groups = {"玩家": ("职业", "等级", "玩家存活", "战斗", "移动"),
+                  "目标": ("目标存在", "目标敌对", "目标存活"), "资源": ("生命", "资源"),
+                  "施法": ("施法", "事件"), "技能": ("技能1", "技能2", "技能3"), "光环": tuple(f"光环{id_}" for id_, _ in AURAS)}
+        self.modules = {name: {quality: sum(self.fields[key].quality == quality for key in keys)
+                               for quality in ("PUBLIC", "SIMULATED", "UNKNOWN", "UNCONFIGURED", "UNSUPPORTED")}
+                        for name, keys in groups.items()}
+        self.last_error = None
+        return self.frame_status
+
+    def invalidate(self, status, reason, keep_identity=False):
+        if status == "STALE" and self.frame_status != "STALE": self.expired += 1
+        if status in ("INVALID", "DISCONNECTED"): self.invalid += 1
+        self.frame_status, self.last_error = status, reason
+        self.visual = None
+        self.visual_colors = None
+        self.observation = None
+        self.fields = {}
+        self.modules = {}
+        self.session = None
+        if not keep_identity:
+            self.last_identity, self.confirmed, self.changed_at = None, False, 0.0

@@ -1,0 +1,11 @@
+## Interface: 16001
+## Title: TEF State Lab
+## Notes: 独立只读观察实验
+## Version: 0.3
+## SavedVariables: TEF_StateLabDB
+## OptionalDeps: Blizzard_AuraContainer
+Aura.lua
+Core.lua
+Visual.lua
+ColorSignal.xml
+ColorSignal.lua

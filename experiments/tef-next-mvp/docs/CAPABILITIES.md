@@ -1,0 +1,47 @@
+# 公开能力目录与证据边界
+
+本轮代码为已实现、离线测试范围见[报告](FIELD_TEST_REPORT.md)；0.3 版目标客户端实机验证尚未进行。历史正样本按来源、客户端、场景及技能保留，不扩展为当前 0.3 的通过结果。`PUBLIC` 指指定样本的 Lua 可读值；`DISPLAY_ONLY` 指原生 UI 可以消费但 Lua 不能据此运算；`UNKNOWN` 指无证据或受限；`UNSUPPORTED` 指本实验未实现或未纳入结构化状态。
+
+## 资源
+
+| 来源 | 客户端与证据 | 状态及限制 |
+|---|---|---|
+| `UnitHealth`／`UnitHealthMax` | TEFProbe 无限版 1.60.1 build 70235 / 法师 S1–S2；圣骑士 S28；本机 `TEProbe/TEFProbe/KNOWN_CAPABILITIES.md` | 历史当前生命存在 Secret，上限公开；不代表每个场景或本次截图相同。0.3 分别显示各接口原因；当前实机待测。 |
+| `UnitPower`／`UnitPowerMax` | 同上；TEF 0.14.1 build70338 [S72](../../../Tactic%20Echo%20Forever/docs/FIELD_REPORT_2026-10-11_TEF_0141_S72.md) | 历史当前 Mana 为 Secret、上限可公开；不能据上限或其他显示恢复当前值。本次截图的具体原因仍待 0.3 诊断。 |
+| 能量与连击点 | TEProbe 无限版 build70374 / 潜行者 S149，`TEProbe/TEProbe/docs/FIELD_REPORT_2026-10-14_ROGUE_S149_COMBO_POINTS.md` | 所测连击点有公开数值，当前能量为 Secret；不推及其他职业与资源。 |
+
+## 技能
+
+三个槽位是人工指定的精确 ID，不扫描技能书。`C_Spell.GetSpellInfo` 只检查公开返回的 `spellID` 是否匹配；`IsPlayerSpell` 检查已学；`C_Spell.IsSpellUsable` 单独检查可用布尔；`C_Spell.GetSpellCooldown` 的 `startTime`、`duration` 仅在两项公开时分别读取，显示公开 `0/0` 或非 `0/0`，不推断剩余时间或完整就绪。每项的缺接口、调用失败、Secret、类型和无数据保持未知。玩家施法事件仅在 `unit` 与精确 `spellID` 公开匹配时记录最近事件，不保存 castGUID，不从结束推断成功。
+
+TEFProbe 无限版 build70235 法师 S15–S17 对 133、116、6603 的可用性有公开样本，但冷却 `IsZero` 战斗样本为 Secret；S23 的 116 可用与缺资源均有真／假样本。这不验证 0.3 的接口路径、用户三个具体技能或完整冷却语义。普通读条、瞬发冷却和引导三个槽位在 0.3 中均待用户实机验证。
+
+## 光环
+
+| 观察路径 | 分类 | 证据与边界 |
+|---|---|---|
+| `C_UnitAuras.GetPlayerAuraBySpellID` 对 168、1459 | `PUBLIC` 历史脱战正样本 | 无限版法师 build70235，168 的 S1–S4、1459 的 S4；战斗查询 nil，不能解释为光环不存在。0.3 尚未接入结构化查询，不等于当前已验证。 |
+| 11426、400647、400624、400588 的定点查询 | `UNKNOWN` | 上述法师样本无正样本；nil 不是不存在，不能外推。 |
+| 20154 按名称光环查询 | `PUBLIC` 历史有限样本 | 无限版圣骑士 build70235 S31 脱战 27 次公开字段，但不能确认返回 Aura 的精确 ID；定点查询仍 nil。 |
+| 原生 UI 消费 Secret Boolean | `DISPLAY_ONLY` | 无限版法师 S6 可传给支持的原生显示接口，结果仍受限；不回读显示，不转为结构化真值。 |
+| CDM 活动框架 | `UNKNOWN` | 无限版法师 S1／S3／S4 目录可命中但 frame 缺失；正式服 12.1.0 build69933 的 CDM 样本不能外推到无限版，更不能将 frame 状态等同光环真值。 |
+| 十个指定光环观察 | `UNKNOWN`／公开命中 | 已接入定点查询及精确 ID 检查；仅公开命中时显示命中，其余保留具体未知原因。新增实现尚待本客户端逐项实机验证，nil 不证明未激活。 |
+
+来源另见 `G:/Desktop/CODES/TEProbe/TEProbe/docs/KNOWN_CAPABILITIES.md`、`BUFF_PROBE_2026-09-21.md`、`CDM_FINDINGS_AND_TE_INTEGRATION.md`。其中正式服和无限版证据分别保留，不读取任何其他插件的 SavedVariables。
+
+## 本轮十项
+
+| 精确 ID | 桌面参考名称 | 实机状态 |
+|---|---|---|
+| 10157 | 奥术智慧 | 待验证 |
+| 10220 | 冰甲术 | 待验证 |
+| 22783 | 魔甲术 | 待验证 |
+| 460939 | 暴风城之力（参考） | 待验证 |
+| 10937 | 真言术：韧 | 待验证 |
+| 14818 | 神圣之灵 | 待验证 |
+| 400670 | 寒冰指（参考） | 待验证 |
+| 400589 | 飞弹连射（参考） | 待验证；按用户更正的精确 ID 观察 |
+| 12536 | 节能施法 | 待验证 |
+| 400573 | 奥术冲击（参考） | 待验证 |
+
+法师前三项来自本仓库职业静态目录；其余参考资料包括 [10937](https://zephras.com/forever/enUS/spell/10937/)、[14818](https://zephras.com/forever/enUS/spell/14818/)、[12536](https://zephras.com/forever/enUS/spell/12536/)、[400573](https://zephras.com/forever/enUS/spell/400573/)、[460939](https://wofwforever.com/en/guides/wow-forever-world-buffs/)、[400670](https://www.curseforge.com/wow/addons/forever-frost-alert)及[400589](https://wow-forever.gg/db/spells/400588-missile-barrage/)。名称只是显示参考，不用名称、职业、邻近 ID 或目录推断光环活动；客户端精确 ID 的公开名称可在游戏内输入 `/tefstatelab auras` 查看。
