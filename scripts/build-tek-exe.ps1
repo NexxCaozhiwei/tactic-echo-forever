@@ -312,17 +312,18 @@ if (-not $SkipTests) {
     }
 }
 
-$DistRoot = Join-Path $RepoRoot "dist"
+$ReleaseRoot = Join-Path $RepoRoot "dist"
+$DistRoot = Join-Path $ReleaseRoot "tek"
 if ($OutputDirectory) {
     $requestedOutput = [System.IO.Path]::GetFullPath((Join-Path $RepoRoot $OutputDirectory))
-    $allowedOutput = [System.IO.Path]::GetFullPath($DistRoot).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+    $allowedOutput = [System.IO.Path]::GetFullPath($ReleaseRoot).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
     if (-not $requestedOutput.StartsWith($allowedOutput, [System.StringComparison]::OrdinalIgnoreCase)) {
         throw "Release output must be a subdirectory of this repository's dist directory."
     }
     $DistRoot = $requestedOutput
 }
 $FinalExe = if ($OneDir) { Join-Path $DistRoot "TEK-TEF\TEK-TEF.exe" } else { Join-Path $DistRoot "TEK-TEF.exe" }
-if ((Test-Path -LiteralPath $FinalExe) -and -not (Stop-ExactTargetTekProcess -TargetExe $FinalExe -WaitSeconds $UnlockWaitSeconds)) {
+if ((Test-Path -LiteralPath $FinalExe) -and -not (Test-FileExclusiveAccess -Path $FinalExe)) {
     Write-Warning "dist target remains locked. PyInstaller will build in an isolated staging directory; the new executable will be retained under dist as TEK.new.exe (or a timestamped variant) if it cannot replace the primary target."
 }
 

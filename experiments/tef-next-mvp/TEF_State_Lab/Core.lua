@@ -3,19 +3,11 @@ local U = 255
 local state = { mode = 0, tick = 0, session = math.random(1, 255), event = 0,
     samples = 0, draws = 0, errors = 0, dirty = true, world = false, observations = {}, spellEvents = {0,0,0} }
 local frame = CreateFrame("Frame", nil, UIParent)
+lab.SignalFrame = frame
 frame:SetFrameStrata("TOOLTIP")
-frame:SetMovable(true)
+frame:SetMovable(false)
 frame:SetClampedToScreen(true)
-frame:EnableMouse(true)
-frame:RegisterForDrag("LeftButton")
-frame:SetScript("OnDragStart", function(self) self:StartMoving() end)
-frame:SetScript("OnDragStop", function(self)
-    self:StopMovingOrSizing()
-    local x, y = self:GetLeft(), self:GetTop()
-    if x and y then
-        TEF_StateLabDB.x, TEF_StateLabDB.y = x, y - UIParent:GetTop()
-    end
-end)
+frame:EnableMouse(false)
 local cells, previous = {}, {}
 for i = 0, 511 do
     local t = frame:CreateTexture(nil, "ARTWORK")
@@ -159,8 +151,9 @@ local function collect()
 end
 local function draw()
     local start = read("debugprofilestop", "number")
-    local b = {84,83,76,4,state.session,state.tick,state.mode}
+    local b = {84,83,76,5,state.session,state.tick,state.mode}
     for i = 8, 126 do b[i] = 0 end
+    b[20],b[21],b[22] = lab.Native and lab.Native.status or 0,11,1
     local values = collect()
     local collected = read("debugprofilestop", "number")
     if start and collected then state.lastCollectMs = collected - start end
@@ -177,7 +170,7 @@ local function draw()
             quality = values[i] == U and "UNKNOWN" or (i >= 15 and values[i] == 2 and "UNCONFIGURED" or (state.mode == 0 and "SIMULATED" or "PUBLIC")),
             source = state.mode == 0 and "simulation" or sources[i], updated = now}
     end
-    observations["光环"] = {quality = "UNSUPPORTED", valueType = "unknown", source = "unsupported", updated = now}
+    observations["光环"] = {quality = "VISUAL_ONLY", valueType = "visual", source = "AP_MATRIX", updated = now}
     state.observations = observations
     for i = 1, 9 do b[7+i] = values[i] end
     b[17], b[18], b[19] = values[12], values[13], values[14]
@@ -219,6 +212,7 @@ local function draw()
     if collected and finish then state.lastDrawMs = finish - collected end
 end
 local function refresh()
+    if not state.layoutReady then frame:Hide(); return false end
     if state.pattern then
         local edges = {0, 1, 15, 16, 127, 128, 254, 255}
         for i = 1, 512 do
@@ -247,7 +241,8 @@ local function configure()
     if type(db) ~= "table" then db = {}; TEF_StateLabDB = db end
     if type(db.visible) ~= "boolean" then db.visible = false end
     if db.mode ~= 1 then db.mode = 0 end
-    if type(db.scale) ~= "number" or db.scale < 1 or db.scale > 4 or db.scale % 1 ~= 0 then db.scale = 3 end
+    local layout = lab.PixelGeometry.Layout
+    db.scale, db.x, db.y = layout.matrixCell, layout.matrixX, -layout.matrixY
     if type(db.interval) ~= "number" or db.interval < 0.1 or db.interval > 1 then db.interval = 0.2 end
     if type(db.spells) ~= "table" then db.spells = {} end
     for i = 1, 3 do
@@ -255,11 +250,22 @@ local function configure()
         if type(id) ~= "number" or id < 0 or id > 16777215 or id % 1 ~= 0 then db.spells[i] = 0 end
     end
     state.mode = db.mode
+    local units = lab.PixelGeometry.UIUnitsPerPixel()
+    if not units then state.layoutReady = false; frame:Hide(); return end
+    state.layoutReady = true
+    -- 设置和桌面采样均以物理像素为单位，不继承UI缩放后的分数格宽。
+    local cell = db.scale * units
+    frame:SetScale(1)
     frame:ClearAllPoints()
-    if type(db.x) == "number" and type(db.y) == "number" then frame:SetPoint("TOPLEFT", UIParent, "TOPLEFT", db.x, db.y)
-    else frame:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 40, -40) end
-    frame:SetSize(96, 48)
-    frame:SetScale(db.scale / 3)
+    if type(db.x) == "number" and type(db.y) == "number" then frame:SetPoint("TOPLEFT", UIParent, "TOPLEFT", db.x*units, db.y*units)
+    else frame:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 40*units, -40*units) end
+    frame:SetSize(cell*32, cell*16)
+    for i, texture in ipairs(cells) do
+        texture:ClearAllPoints()
+        texture:SetPoint("TOPLEFT", frame, "TOPLEFT", ((i-1)%32)*cell, -math.floor((i-1)/32)*cell)
+        texture:SetSize(cell, cell)
+    end
+    if lab.Native then lab.Native.layout(units) end
 end
 local events = { PLAYER_REGEN_DISABLED=1, PLAYER_REGEN_ENABLED=2, PLAYER_TARGET_CHANGED=3,
     UNIT_SPELLCAST_START=4, UNIT_SPELLCAST_STOP=5, UNIT_SPELLCAST_CHANNEL_START=6,
@@ -309,8 +315,8 @@ SlashCmdList.TEFSTATELAB = function(msg)
     elseif cmd == "live" or cmd == "sim" then
         state.mode = cmd == "live" and 1 or 0; TEF_StateLabDB.mode = state.mode
         state.event = 0; lab.Auras.reset(); state.spellEvents = {0,0,0}; state.observations = {}; state.session = state.session % 255 + 1; if frame:IsShown() then refresh() end
-    elseif cmd == "scale" and tonumber(arg) and tonumber(arg) >= 1 and tonumber(arg) <= 4 and tonumber(arg) % 1 == 0 then
-        TEF_StateLabDB.scale = tonumber(arg); configure()
+    elseif cmd == "scale" then
+        print("TEF 状态实验：固定3×3物理像素，位置为客户区16、128，不再接受手动布局。")
     elseif cmd == "interval" and tonumber(arg) and tonumber(arg) >= 0.1 and tonumber(arg) <= 1 then TEF_StateLabDB.interval = tonumber(arg)
     elseif cmd == "pattern" and tonumber(arg) and tonumber(arg) >= 0 and tonumber(arg) <= 5 and tonumber(arg) % 1 == 0 then
         state.pattern = tonumber(arg) ~= 0 and tonumber(arg) or nil
@@ -325,7 +331,7 @@ SlashCmdList.TEFSTATELAB = function(msg)
     elseif cmd == "auras" then lab.Auras.printNames()
     elseif cmd == "status" then
         print("TEF 状态实验：采集", state.samples, "绘制", state.draws, "调用错误", state.errors, "采集毫秒", state.lastCollectMs or "未知", "绘制毫秒", state.lastDrawMs or "未知")
-        print("受限值检测器：", type(issecretvalue) == "function" and "存在" or "缺失", "；光环：未支持")
+        print("受限值检测器：", type(issecretvalue) == "function" and "存在" or "缺失", "；光环状态统一在AP矩阵第5行，初始化阶段见 /tefcolors status")
         local r = state.resourceReasons
         if r then print("资源诊断代码 当前生命/生命上限/当前资源/资源上限：", r[1], r[2], r[3], r[4], "（0公开 1缺接口 2失败 3受限 4类型 5无数据 6检测器 7范围）") end
         print("采集或编码异常：", state.encodingError and "是" or "否")
@@ -336,6 +342,6 @@ SlashCmdList.TEFSTATELAB = function(msg)
         local scaleOK, scaleRaw = pcall(UIParent.GetEffectiveScale, UIParent)
         local scale = scaleOK and safe(scaleRaw, "number") or nil
         print("UI有效缩放：", scale or "未知", "；CPU统计需确认客户端分析已开启")
-    else print("TEF 状态实验：show / hide / sim / live / scale 1-4 / interval 0.1-1 / pattern 0-5 / spell 槽位 ID / auras / status") end
+    else print("TEF 状态实验：show / hide / sim / live / scale 3（固定） / interval 0.1-1 / pattern 0-5 / spell 槽位 ID / auras / status") end
 end
 frame:Hide()

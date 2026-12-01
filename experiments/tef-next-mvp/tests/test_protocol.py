@@ -6,18 +6,20 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tek_lab"))
 from protocol import checksum, decode, describe
+from display_colors import decode_pixels, display_color, palette
 
 
 def packet():
-    data = [84, 83, 76, 4, 1, 2, 0, 8, 60, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1] + [0] * 45 + [100, 72, 2, 2, 2] + [0] * 57
+    data = [84, 83, 76, 5, 1, 2, 0, 8, 60, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1] + [0] * 45 + [100, 72, 2, 2, 2] + [0] * 57
     for i in range(3): data[82+i*6:88+i*6] = [2,2,5,5,0,5]
     for i in range(3): data[100+i*2:102+i*2] = [2,5]
     for i in range(10): data[106+i*2:108+i*2] = [255,8]
+    data[19:22]=[0,11,1]
     return data + list(checksum(data))
 
 
 def image_for(values, size=3):
-    image = Image.new("RGB", (32*size, 4*size))
+    image = Image.new("RGB", (32*size, 16*size))
     for i, value in enumerate(values):
         for x in range(size):
             for y in range(size):
@@ -55,3 +57,22 @@ def test_color_corruption():
     image = image_for(packet())
     image.putpixel((1, 1), (84, 1, 1))
     with pytest.raises(ValueError): decode(image)
+
+
+@pytest.mark.parametrize("size", [1, 2, 3, 4])
+@pytest.mark.parametrize("gamma", [1.0, 1.2])
+def test_display_gamma_keeps_full_packet_validation(size, gamma):
+    original = image_for(packet(), size)
+    transformed = Image.new("RGB", original.size)
+    transformed.putdata([display_color(original.getpixel((x, y)), gamma)
+                         for y in range(original.height) for x in range(original.width)])
+    assert decode(transformed, size) == decode(original, size)
+    # 换成另一个合法编码色仍必须因校验失败而被拒绝。
+    transformed.putpixel((16*size+size//2, size//2), palette(gamma)[17])
+    with pytest.raises(ValueError):
+        decode(transformed, size)
+
+
+def test_gamma_recovers_all_public_bytes_without_ambiguity():
+    values = [84, 83, 76, 5] + list(range(256))
+    assert decode_pixels([palette(1.2)[v] for v in values]) == values

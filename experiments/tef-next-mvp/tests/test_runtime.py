@@ -18,19 +18,23 @@ def runtime():
     lua.execute('''
         secret = {}; colors = {}; frames = {}
         function issecretvalue(v) return v == secret end
-        UIParent = {GetTop=function() return 1000 end}
+        parentScale=1; pixelFactor=1
+        PixelUtil={GetPixelToUIUnitFactor=function() return pixelFactor end}
+        UIParent = {GetTop=function() return 1000 end, GetEffectiveScale=function() return parentScale end}
         SlashCmdList = {}
         function CreateFrame()
           local f = {scripts={},shown=false}
           function f:SetFrameStrata() end; function f:SetMovable() end; function f:SetClampedToScreen() end
-          function f:EnableMouse() end; function f:RegisterForDrag() end; function f:SetSize() end
-          function f:SetPoint() end; function f:ClearAllPoints() end; function f:SetScale() end
+          function f:EnableMouse() end; function f:RegisterForDrag() end
+          function f:SetSize(w,h) self.size={w,h} end
+          function f:SetPoint(...) self.point={...} end
+          function f:ClearAllPoints() end; function f:SetScale(v) self.scale=v end
           function f:RegisterEvent() end; function f:SetScript(k,v) self.scripts[k]=v end
           function f:Show() self.shown=true end; function f:Hide() self.shown=false end
           function f:IsShown() return self.shown end
           function f:CreateTexture()
             local n = #colors+1; colors[n] = 0
-            return {SetPoint=function() end, SetSize=function() end,
+            return {SetPoint=function() end, SetSize=function() end, ClearAllPoints=function() end,
               SetColorTexture=function(_,r,g,b) colors[n]=math.floor(r*255+0.5) end}
           end
           table.insert(frames,f); return f
@@ -49,17 +53,37 @@ def runtime():
         function IsPlayerSpell(id) return id == 133 end
     ''')
     lua.execute('lab = {}; assert(loadstring(...))("TEF_State_Lab", lab)', AURA.read_text(encoding="utf-8"))
+    lua.execute('assert(loadstring(...))("TEF_State_Lab", lab)', CORE.with_name("PixelGeometry.lua").read_text(encoding="utf-8"))
     lua.execute('assert(loadstring(...))("TEF_State_Lab", lab)', CORE.read_text(encoding="utf-8"))
     lua.execute('frames[1].scripts.OnEvent(frames[1], "ADDON_LOADED", "TEF_State_Lab"); frames[1].scripts.OnEvent(frames[1], "PLAYER_ENTERING_WORLD"); SlashCmdList.TEFSTATELAB("live"); SlashCmdList.TEFSTATELAB("show")')
     return lua
 
 
 def snapshot(lua):
-    im = Image.new("RGB", (32, 4))
+    im = Image.new("RGB", (32, 16))
     for i in range(128):
         value = lua.globals().colors[i+1]
         im.putpixel((i % 32, i // 32), (value, 255-value, value % 16 * 17))
     return decode(im, 1)
+
+
+def test_matrix_uses_physical_pixels_with_ui_scale():
+    lua = runtime()
+    lua.execute('parentScale=0.71; pixelFactor=768/2160; SlashCmdList.TEFSTATELAB("scale 3")')
+    f = lua.globals().frames[1]
+    factor = 768/2160
+    assert abs(f.size[1] * 0.71 / factor - 96) < 1e-9
+    assert abs(f.point[4] * 0.71 / factor - 16) < 1e-9
+    assert abs(f.point[5] * 0.71 / factor + 128) < 1e-9
+    lua.execute('SlashCmdList.TEFSTATELAB("scale 1")')
+    assert abs(f.size[1] * 0.71 / factor - 96) < 1e-9
+    assert abs(f.point[4] * 0.71 / factor - 16) < 1e-9
+
+
+def test_unknown_ui_scale_hides_unverifiable_matrix():
+    lua = runtime()
+    lua.execute('UIParent.GetEffectiveScale=function() return secret end; SlashCmdList.TEFSTATELAB("show")')
+    assert not lua.globals().frames[1].shown
 
 
 def test_lua_to_python_public_secret_and_lifecycle():

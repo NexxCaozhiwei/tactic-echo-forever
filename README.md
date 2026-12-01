@@ -16,6 +16,8 @@ HUD 左键开门后，脱战时最多等待15秒进战；进入战斗后持续�
 
 ## 项目介绍
 
+旧[AP2实验](experiments/AP2MVP/README.md)已停用并归档，正式插件与TEK仅使用原有TEAP信号链。独立只读[tef-next-mvp实验](experiments/tef-next-mvp/README.md)保留，与正式派发隔离。
+
 Tactic Echo Forever（TEF）在游戏内编排技能、检查条件并显示推荐，通过独立的 TEF TEK 桌面程序联动现有动作栏按键。插件、桌面工具和构建脚本均位于本仓库，可独立安装和构建。
 
 **当前基线：2.5.0。** 面向 Forever / Infinite 的职业、天赋与已学技能模型，目标客户端为公开版本 `1.60.1 / Interface 16001`，构建号用于诊断。全职业自定义主动技能可通过公开身份与施放类型接入；这不代表所有职业、技能等级和客户端接口已经逐项实测。
@@ -82,7 +84,7 @@ Tactic Echo Forever（TEF）在游戏内编排技能、检查条件并显示推�
 python -m pip install -r requirements-dev.txt
 ```
 
-双击根目录 `TEKEXEBUILD.CMD` 进行检查与构建，成功后运行 `dist/standalone-build/TEK-TEF.exe`。桌面工具需要游戏位于前台，并保留手动输入、信号新鲜度、校验和频率等门禁。构建或启动成功不代表真实输入验收通过。
+双击根目录 `TEKEXEBUILD.CMD` 进行检查与构建，成功后运行 `dist/tek/TEK-TEF.exe`。TEK 构建统一使用此固定目录，便于保留桌面快捷方式。桌面工具需要游戏位于前台，并保留手动输入、信号新鲜度、校验和频率等门禁。构建或启动成功不代表真实输入验收通过。
 
 ## 技能组
 

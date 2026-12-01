@@ -1,6 +1,8 @@
 """独立观察状态仓库：帧状态与字段质量分离。"""
 from dataclasses import dataclass
 from aura_catalog import AURAS
+from protocol import effective_auras
+from visual_colors import condition_states
 
 
 @dataclass(frozen=True)
@@ -19,7 +21,7 @@ class StateStore:
         self.fields = {}
         self.modules = {}
         self.session = None
-        self.protocol_version = 4
+        self.protocol_version = 5
         self.last_identity = None
         self.changed_at = 0.0
         self.confirmed = False
@@ -27,6 +29,7 @@ class StateStore:
         self.last_error = None
         self.visual = None
         self.visual_colors = None
+        self.native_conditions = {}
 
     def accept(self, obs, now):
         self.frames += 1
@@ -69,14 +72,29 @@ class StateStore:
             self.fields[f"光环{id_}"] = Field(None if value == 255 else value,
                 "UNKNOWN" if value == 255 else ("SIMULATED" if obs.mode == 0 else "PUBLIC"),
                 "C_UnitAuras.GetPlayerAuraBySpellID", reasons[reason], now)
+        for r in effective_auras(obs):
+            key=f"光环{r['spell_id']}" if r["condition"]=="presence" else f"光环{r['spell_id']}>=3"
+            self.fields[key]=Field(r["value"],r["quality"],"AP_MATRIX",r["condition"],now)
         groups = {"玩家": ("职业", "等级", "玩家存活", "战斗", "移动"),
                   "目标": ("目标存在", "目标敌对", "目标存活"), "资源": ("生命", "资源"),
-                  "施法": ("施法", "事件"), "技能": ("技能1", "技能2", "技能3"), "光环": tuple(f"光环{id_}" for id_, _ in AURAS)}
+                  "施法": ("施法", "事件"), "技能": ("技能1", "技能2", "技能3"), "光环": tuple(f"光环{id_}" for id_, _ in AURAS)+("光环400625>=3",)}
         self.modules = {name: {quality: sum(self.fields[key].quality == quality for key in keys)
-                               for quality in ("PUBLIC", "SIMULATED", "UNKNOWN", "UNCONFIGURED", "UNSUPPORTED")}
+                               for quality in ("PUBLIC", "SIMULATED", "UNKNOWN", "UNCONFIGURED", "UNSUPPORTED", "NATIVE_VISUAL")}
                         for name, keys in groups.items()}
         self.last_error = None
+        self.accept_native(condition_states(obs.native_states),now)
         return self.frame_status
+
+    def accept_native(self, records, now):
+        if self.frame_status != "VALID":
+            self.native_conditions = {}
+            return
+        self.native_conditions = {
+            (r["spell_id"],r["condition"],r["minimum"]): Field(
+                None if r["state"]=="UNKNOWN" else r["state"]=="MATCHED",
+                r["quality"], "NativeAuraContainer", r["state"], now)
+            for r in records
+        }
 
     def invalidate(self, status, reason, keep_identity=False):
         if status == "STALE" and self.frame_status != "STALE": self.expired += 1
@@ -84,6 +102,7 @@ class StateStore:
         self.frame_status, self.last_error = status, reason
         self.visual = None
         self.visual_colors = None
+        self.native_conditions = {}
         self.observation = None
         self.fields = {}
         self.modules = {}

@@ -5,3 +5,8 @@ AURAS = (
     (400670, "寒冰指（参考）"), (400589, "飞弹连射（参考）"),
     (12536, "节能施法"), (400573, "奥术冲击（参考）"),
 )
+
+# 同一矩阵保留公开查询诊断，光环存在性及三层条件由内嵌单元传输。
+NATIVE_CONDITIONS = tuple((id_, name, "presence", None) for id_, name in AURAS) + (
+    (400625, "热力迸发", "applications_at_least", 3),
+)

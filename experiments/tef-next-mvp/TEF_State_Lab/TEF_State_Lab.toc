@@ -5,7 +5,6 @@
 ## SavedVariables: TEF_StateLabDB
 ## OptionalDeps: Blizzard_AuraContainer
 Aura.lua
+PixelGeometry.lua
 Core.lua
-Visual.lua
-ColorSignal.xml
 ColorSignal.lua

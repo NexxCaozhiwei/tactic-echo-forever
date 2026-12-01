@@ -1,0 +1,9 @@
+$ErrorActionPreference = "Stop"
+$active = Get-Process -Name "TEK-TEF" -ErrorAction SilentlyContinue
+if ($active) {
+    Write-Host "请先从托盘退出当前 TEK，再打开本启动器。"
+    Read-Host "按 Enter 关闭"
+    exit 1
+}
+$env:TEF_AP2_MVP = "1"
+Start-Process -FilePath (Join-Path $PSScriptRoot "TEK-TEF.exe") -WindowStyle Hidden

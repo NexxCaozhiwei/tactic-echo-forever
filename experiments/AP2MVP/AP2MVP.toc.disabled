@@ -1,0 +1,5 @@
+## Interface: 16001
+## Title: TEF 第二排 AP 小模型
+## Notes: 四个固定条件的独立测试，默认关闭。
+## Dependencies: Tactic Echo Forever
+AP2MVP.lua

@@ -6,6 +6,7 @@ import json
 import os
 import platform
 import statistics
+import sys
 import time
 import tkinter as tk
 from pathlib import Path
@@ -13,12 +14,56 @@ import win32api
 import win32con
 import win32gui
 import win32process
-from PIL import ImageGrab, ImageTk
-from protocol import decode, describe
+from PIL import ImageGrab
+from protocol import decode, describe, effective_auras
 from state_store import StateStore
 from diagnostics import SessionLog
-from aura_catalog import AURAS
-from visual_colors import decode_colors, describe_colors
+from aura_catalog import AURAS, NATIVE_CONDITIONS
+from visual_colors import condition_states
+from locator import locate_matrix
+from layout import apply_fixed_layout
+
+
+def create_hud_text(parent):
+    """使用物理像素字号，窗口缩小时仍可滚动查看全部状态。"""
+    container = tk.Frame(parent, bg="#102030")
+    container.pack(fill="both", expand=True)
+    scrollbar = tk.Scrollbar(container, orient="vertical")
+    scrollbar.pack(side="right", fill="y")
+    text = tk.Text(container, font=("Microsoft YaHei", -16), wrap="word",
+                   fg="white", bg="#102030", padx=12, pady=10,
+                   borderwidth=0, highlightthickness=0, cursor="arrow",
+                   yscrollcommand=scrollbar.set, state="disabled", takefocus=False)
+    text.pack(side="left", fill="both", expand=True)
+    scrollbar.config(command=text.yview)
+    return text
+
+
+def set_hud_text(widget, content):
+    """刷新时保留滚动位置，避免每次采样把用户带回顶部。"""
+    position = widget.index("@0,0")
+    at_bottom = widget.yview()[0] > 0 and widget.yview()[1] >= 0.999
+    widget.config(state="normal")
+    widget.delete("1.0", "end")
+    widget.insert("1.0", content)
+    widget.config(state="disabled")
+    widget.update_idletasks()
+    if at_bottom:
+        widget.see("end")
+    else:
+        widget.yview(position)
+
+
+def log_directory():
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent / "tef-next-mvp-data" / "logs"
+    return Path(__file__).resolve().parents[1] / "logs"
+
+
+def diagnostics_path():
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent / "tef-next-mvp-data" / "diagnostics.json"
+    return Path(__file__).with_name("diagnostics.json")
 
 try:
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
@@ -83,10 +128,12 @@ class Freshness:
 
 class Monitor:
     def __init__(self, args):
+        apply_fixed_layout(args)
         self.args = args
         self.root = tk.Tk()
         self.root.title("TEF 状态实验控制台")
-        self.root.geometry("500x270")
+        self.root.geometry("720x400")
+        self.root.minsize(660,360)
         self.root.configure(bg="#102030")
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self.hud = tk.Toplevel(self.root)
@@ -95,9 +142,8 @@ class Monitor:
         self.hud.attributes("-topmost", True)
         self.hud.attributes("-alpha", 0.9)
         self.hud.configure(bg="#102030")
-        self.label = tk.Label(self.hud, text="等待观察", justify="left", anchor="nw", font=("Microsoft YaHei", 12),
-                              fg="white", bg="#102030", padx=12, pady=10)
-        self.label.pack(fill="both", expand=True)
+        self.label = create_hud_text(self.hud)
+        set_hud_text(self.label, "等待观察")
         self.visual_label = tk.Label(self.hud, text="", bg="#102030", fg="#ffe28a", anchor="w")
         self.visual_label.pack(fill="x", padx=12, pady=(0, 8))
         self.visual_photo = None
@@ -106,8 +152,9 @@ class Monitor:
         self.label.bind("<ButtonPress-3>", self.resize_start)
         self.label.bind("<B3-Motion>", self.resize_move)
         self.status = tk.StringVar(value="等待游戏窗口")
+        self.location_status = tk.StringVar(value="固定读取：同一AP矩阵(16,128)，32×16格，每格3×3像素")
         self.position = (160, 60)
-        self.dimensions = (800, 700 if args.visual_x is not None or args.color_x is not None else 540)
+        self.dimensions = (800, 620)
         self.editing = False
         self.visible = False
         self.last_game_rect = None
@@ -118,10 +165,12 @@ class Monitor:
         self.samples = {"capture": [], "decode": [], "render": []}
         self.good = self.invalid = self.errors = 0
         self.capture_attempts = 0
-        self.log = SessionLog(Path(__file__).resolve().parents[1] / "logs")
+        self.log = SessionLog(log_directory())
         self.log_state = None
         self.log_snapshot = None
         self.color_snapshot = None
+        self.locate_requested = False
+        self.next_locate_at = 0.0
         self.log_time = time.monotonic()
         self.root.report_callback_exception = self.callback_error
         self.started = time.monotonic()
@@ -129,40 +178,44 @@ class Monitor:
         self.x = tk.StringVar(value=str(args.x))
         self.y = tk.StringVar(value=str(args.y))
         self.size = tk.StringVar(value=str(args.size))
-        tk.Label(self.root, text="观察区相对游戏客户区的物理坐标及格子大小", bg="#102030", fg="white",
+        tk.Label(self.root, text="固定采样区域，插件与桌面端统一；不需要输入坐标", bg="#102030", fg="white",
                  font=("Microsoft YaHei", 11)).pack(anchor="w", padx=16, pady=(12, 4))
         row = tk.Frame(self.root, bg="#102030"); row.pack(anchor="w", padx=16)
         for name, var in (("横坐标", self.x), ("纵坐标", self.y), ("每格像素", self.size)):
             tk.Label(row, text=name, bg="#102030", fg="white").pack(side="left")
-            tk.Entry(row, width=6, textvariable=var).pack(side="left", padx=(4, 12))
+            tk.Entry(row, width=6, textvariable=var, state="readonly").pack(side="left", padx=(4, 12))
         buttons = tk.Frame(self.root, bg="#102030"); buttons.pack(anchor="w", padx=16, pady=10)
-        tk.Button(buttons, text="应用坐标", command=self.apply).pack(side="left", padx=(0, 8))
+        tk.Button(buttons, text="定位诊断", command=self.request_location).pack(side="left", padx=(0, 8))
         self.edit_button = tk.Button(buttons, text="编辑 HUD", command=self.toggle_edit)
         self.edit_button.pack(side="left", padx=(0, 8))
         tk.Button(buttons, text="关闭实验", command=self.close).pack(side="left")
-        tk.Label(self.root, textvariable=self.status, bg="#102030", fg="#ffe28a", anchor="w").pack(fill="x", padx=16)
+        tk.Label(self.root, textvariable=self.location_status, bg="#102030", fg="#7de3ce", anchor="w",
+                 justify="left", wraplength=660).pack(fill="x", padx=16, pady=(0,8))
+        tk.Label(self.root, textvariable=self.status, bg="#102030", fg="#ffe28a", anchor="w",
+                 justify="left", wraplength=660).pack(fill="x", padx=16)
         self.log_status = tk.StringVar(value="日志：" + (self.log.path.name if self.log.path else "创建失败"))
-        tk.Label(self.root, textvariable=self.log_status, bg="#102030", fg="white", anchor="w").pack(fill="x", padx=16)
+        tk.Label(self.root, textvariable=self.log_status, bg="#102030", fg="white", anchor="w",
+                 justify="left", wraplength=660).pack(fill="x", padx=16)
         tk.Label(self.root, text="编辑时左键拖动，右键调整大小；完成后点击锁定。\n默认仅游戏在前台时采集与显示。", justify="left",
-                 bg="#102030", fg="white", anchor="w").pack(fill="x", padx=16, pady=8)
+                 bg="#102030", fg="white", anchor="w", wraplength=660).pack(fill="x", padx=16, pady=8)
         if args.debug:
             self.status.set("调试常显：不代表游戏在线")
-        self.log.write("start", protocol=4, debug=args.debug, cell_size=args.size, x=args.x, y=args.y,
+        self.log.write("start", protocol=5, debug=args.debug, cell_size=args.size, x=args.x, y=args.y,
                        system=platform.system(), release=platform.release(), python=platform.python_version())
         self.root.after(0, self.sample)
         self.root.after(100, self.render)
 
-    def apply(self):
-        try:
-            x, y, size = int(self.x.get()), int(self.y.get()), int(self.size.get())
-            if size not in (1, 2, 3, 4): raise ValueError()
-            self.args.x, self.args.y, self.args.size = x, y, size
-            self.fresh.reset()
-            self.store.invalidate("DISCONNECTED", "坐标改变")
-            self.note("DISCONNECTED", "坐标改变")
-            self.status.set("坐标已应用，等待新心跳")
-        except ValueError:
-            self.status.set("坐标必须是整数，格子大小必须为 1～4")
+    def request_location(self):
+        if self.editing:
+            self.editing = False
+            self.edit_button.config(text="编辑 HUD")
+            self.native_style()
+        self.locate_requested = True
+        self.next_locate_at = 0.0
+        self.fresh.reset()
+        self.store.invalidate("DISCONNECTED", "请求自动定位")
+        self.location_status.set("定位诊断已排队，切回游戏后检查；正常读取始终使用固定位置")
+        self.log.write("matrix_search_requested", source="button")
 
     def callback_error(self, exc_type, exc_value, tb):
         self.errors += 1
@@ -183,7 +236,8 @@ class Monitor:
     def record_observation(self, obs):
         summary = {"mode": obs.mode, "session": obs.session, "values": obs.values,
                    "resource_reasons": obs.resource_reasons, "skill_ids": obs.spells,
-                   "skills": obs.skill_details, "auras": tuple((item[0], *v) for item, v in zip(AURAS, obs.auras))}
+                   "skills": obs.skill_details, "public_aura_diagnostics": tuple((item[0], *v) for item, v in zip(AURAS, obs.auras)),
+                   "native_status":obs.native_status, "aura_states":effective_auras(obs)}
         if summary != self.log_snapshot:
             self.log.write("observation", **summary)
             self.log_snapshot = summary
@@ -225,6 +279,7 @@ class Monitor:
             self.dimensions = (max(300, w+event.x_root-x), max(140, h+event.y_root-y))
 
     def sample(self):
+        searching = False
         try:
             rect = game_window()
             if rect is not None:
@@ -251,40 +306,43 @@ class Monitor:
                     rect = (0, 0, win32api.GetSystemMetrics(0), win32api.GetSystemMetrics(1))
                 x, y = rect[0] + self.args.x, rect[1] + self.args.y
                 s = self.args.size
-                area = (x, y, x+32*s, y+4*s)
+                area = (x, y, x+32*s, y+16*s)
+                searching = self.locate_requested and time.monotonic() >= self.next_locate_at
+                if searching:
+                    self.visible = False
+                    self.hud.withdraw()
+                    self.location_status.set("自动定位：正在扫描游戏客户区…")
                 hx, hy = rect[0] + self.position[0], rect[1] + self.position[1]
                 hudrect = (hx, hy, hx+self.dimensions[0], hy+self.dimensions[1])
-                if x < rect[0] or y < rect[1] or area[2] > rect[2] or area[3] > rect[3]:
+                if not searching and (x < rect[0] or y < rect[1] or area[2] > rect[2] or area[3] > rect[3]):
                     raise ValueError("观察区越界")
-                if overlaps(area, hudrect):
+                if not searching and overlaps(area, hudrect):
                     self.fresh.reset(); self.store.invalidate("DISCONNECTED", "HUD 与观察区重叠"); self.visible = False
                     self.note("DISCONNECTED", "HUD 与观察区重叠")
                     self.status.set("HUD 与观察区重叠，请进入编辑模式并移动 HUD")
                     self.root.after(200, self.sample)
                     return
-                visual = None
-                if self.args.visual_x is not None:
-                    vx, vy = rect[0] + self.args.visual_x, rect[1] + self.args.visual_y
-                    visual = (vx, vy, vx+self.args.visual_width, vy+self.args.visual_height)
-                    if vx < rect[0] or vy < rect[1] or visual[2] > rect[2] or visual[3] > rect[3] or overlaps(visual, hudrect):
-                        raise ValueError("原生显示观察区越界或与 HUD 重叠")
-                color_area, color_error = None, None
-                if self.args.color_x is not None:
-                    cx, cy, cs = rect[0] + self.args.color_x, rect[1] + self.args.color_y, self.args.color_size
-                    candidate = (cx, cy, cx + 12*cs, cy + cs)
-                    if cx < rect[0] or cy < rect[1] or candidate[2] > rect[2] or candidate[3] > rect[3] or overlaps(candidate, hudrect):
-                        color_error = "颜色区越界或与 HUD 重叠"
-                    else:
-                        color_area = candidate
-                regions = [area] + ([visual] if visual else []) + ([color_area] if color_area else [])
-                bounds = (min(r[0] for r in regions), min(r[1] for r in regions),
-                          max(r[2] for r in regions), max(r[3] for r in regions))
+                bounds = rect if searching else area
                 start = time.perf_counter()
                 self.capture_attempts += 1
                 image = ImageGrab.grab(bbox=bounds, all_screens=True)
                 middle = time.perf_counter()
-                cropped = image.crop((area[0]-bounds[0], area[1]-bounds[1], area[2]-bounds[0], area[3]-bounds[1]))
-                obs = decode(cropped, s)
+                if searching:
+                    self.next_locate_at = time.monotonic()+2.0
+                    ax, ay, s, obs = locate_matrix(image)
+                    if (ax,ay,s) != (self.args.x,self.args.y,self.args.size):
+                        raise ValueError(f"发现旧位置({ax},{ay})、格宽{s}；请重载新版插件，固定位置应为(16,128)、3像素")
+                    area = (rect[0]+ax,rect[1]+ay,rect[0]+ax+32*s,rect[1]+ay+16*s)
+                    if overlaps(area,hudrect):
+                        raise ValueError("实验矩阵被HUD覆盖，请移动HUD后重试")
+                    self.args.x,self.args.y,self.args.size = ax,ay,s
+                    self.x.set(str(ax)); self.y.set(str(ay)); self.size.set(str(s))
+                    self.locate_requested = False
+                    self.log.write("matrix_located",x=ax,y=ay,cell_size=s,session=obs.session)
+                    self.location_status.set(f"最近定位：横坐标 {ax}，纵坐标 {ay}，每格 {s} 像素")
+                else:
+                    cropped = image.crop((area[0]-bounds[0], area[1]-bounds[1], area[2]-bounds[0], area[3]-bounds[1]))
+                    obs = decode(cropped, s)
                 end = time.perf_counter()
                 self.samples["capture"].append((middle-start)*1000)
                 self.samples["decode"].append((end-middle)*1000)
@@ -292,36 +350,6 @@ class Monitor:
                 self.note(quality)
                 if quality == "VALID": self.record_observation(obs)
                 self.latest = ("调试常显\n" if self.args.debug else "") + (describe(self.store.observation) if quality == "VALID" else ("等待新心跳" if quality == "WAITING" else quality))
-                if quality == "VALID" and self.args.color_x is not None:
-                    if color_area:
-                        try:
-                            sample = image.crop((color_area[0]-bounds[0], color_area[1]-bounds[1],
-                                                 color_area[2]-bounds[0], color_area[3]-bounds[1]))
-                            colors = decode_colors(sample, self.args.color_size)
-                            self.latest += "\n" + describe_colors(colors)
-                            self.store.visual_colors = colors
-                            if colors != self.color_snapshot:
-                                self.log.write("visual_colors", source="native_aura_container",
-                                               colors=tuple((item[0], color) for item, color in zip(AURAS, colors)))
-                                self.color_snapshot = colors
-                        except ValueError as exc:
-                            color_error = str(exc)
-                    if color_error:
-                        self.latest += "\n原生颜色：未知（" + color_error + "）"
-                        self.store.visual_colors = None
-                        if self.color_snapshot != ("ERROR", color_error):
-                            self.log.write("visual_colors_unavailable", reason=color_error)
-                            self.color_snapshot = ("ERROR", color_error)
-                if quality == "VALID" and visual:
-                    preview = image.crop((visual[0]-bounds[0], visual[1]-bounds[1], visual[2]-bounds[0], visual[3]-bounds[1]))
-                    preview.thumbnail((400, 140))
-                    self.visual_photo = ImageTk.PhotoImage(preview)
-                    self.visual_label.config(image=self.visual_photo, text="原生显示画面（未校准）", compound="top")
-                    self.store.visual = {"quality": "DISPLAY_ONLY", "source": "屏幕截图", "observed_at": time.monotonic()}
-                else:
-                    self.visual_label.config(image="", text="")
-                    self.visual_photo = None
-                    self.store.visual = None
                 self.good += quality == "VALID"
                 self.visible = True
                 self.hud_rect = hudrect
@@ -335,7 +363,10 @@ class Monitor:
             self.visual_label.config(image="", text=""); self.visual_photo = None
             self.latest = "UNKNOWN / DISCONNECTED：" + (str(exc) if isinstance(exc, ValueError) else type(exc).__name__)
             self.status.set(self.latest)
-            self.visible = self.args.debug or game_window() is not None
+            if searching:
+                self.location_status.set("定位诊断失败：" + str(exc))
+                self.locate_requested = False
+            self.visible = not self.locate_requested and (self.args.debug or game_window() is not None)
             if self.visible and not hasattr(self, "hud_rect"): self.hud_rect = (120, 40, 640, 270)
         self.root.after(200, self.sample)
 
@@ -351,7 +382,7 @@ class Monitor:
             w, h = self.dimensions
             self.hud.geometry(f"{w}x{h}{x:+d}{y:+d}")
             if self.latest != self.shown_text:
-                self.label.config(text=self.latest); self.shown_text = self.latest
+                set_hud_text(self.label, self.latest); self.shown_text = self.latest
             if self.hud.state() == "withdrawn":
                 self.native_style()
                 self.hud.deiconify()
@@ -387,7 +418,9 @@ class Monitor:
                       "environment": {"system": platform.system(), "release": platform.release(), "python": platform.python_version(),
                                       "primary_screen": [win32api.GetSystemMetrics(0), win32api.GetSystemMetrics(1)],
                                       "dpi": dpi, "capture": "Pillow ImageGrab"}}
-            Path(__file__).with_name("diagnostics.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+            path = diagnostics_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
         except Exception:
             pass
         self.root.destroy()
@@ -395,18 +428,24 @@ class Monitor:
 
 def main():
     parser = argparse.ArgumentParser(description="TEF 只读观察实验")
-    parser.add_argument("--x", type=int, default=40)
-    parser.add_argument("--y", type=int, default=40)
+    parser.add_argument("--x", type=int, default=16, help=argparse.SUPPRESS)
+    parser.add_argument("--y", type=int, default=128, help=argparse.SUPPRESS)
     parser.add_argument("--size", type=int, choices=(1, 2, 3, 4), default=3)
     parser.add_argument("--debug", action="store_true", help="调试常显，不代表游戏在线")
-    parser.add_argument("--visual-x", type=int, help="可选原生画面区域相对客户区的横坐标")
+    parser.add_argument("--visual-x", type=int, help=argparse.SUPPRESS)
     parser.add_argument("--visual-y", type=int, default=0)
     parser.add_argument("--visual-width", type=int, default=300, choices=range(1, 801))
     parser.add_argument("--visual-height", type=int, default=128, choices=range(1, 601))
-    parser.add_argument("--color-x", type=int, help="原生颜色区相对客户区的横坐标")
-    parser.add_argument("--color-y", type=int, default=100)
+    parser.add_argument("--color-x", type=int, default=16, help=argparse.SUPPRESS)
+    parser.add_argument("--color-y", type=int, default=192)
     parser.add_argument("--color-size", type=int, default=8, choices=range(1, 33))
-    Monitor(parser.parse_args()).root.mainloop()
+    parser.add_argument("--smoke-test", action="store_true", help="创建界面后自动退出，仅供构建检查")
+    args = parser.parse_args()
+    monitor = Monitor(args)
+    if args.smoke_test:
+        monitor.root.withdraw()
+        monitor.root.after(150, monitor.close)
+    monitor.root.mainloop()
 
 
 if __name__ == "__main__":

@@ -43,13 +43,13 @@ echo [TEK] Python executable: %PYTHON_EXE%
 echo [TEK] Starting guarded TEK-TEF.exe build...
 echo.
 
-pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%ROOT%scripts\build-tek-exe.ps1" -OutputDirectory dist\standalone-build -SkipSmokeTest -InstallDependencies -PythonExe "%PYTHON_EXE%"
+pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%ROOT%scripts\build-tek-exe.ps1" -OutputDirectory dist\tek -SkipSmokeTest -InstallDependencies -PythonExe "%PYTHON_EXE%"
 set "BUILD_EXIT=%ERRORLEVEL%"
 
 if not "%BUILD_EXIT%"=="0" (
   echo.
   echo [TEK] BUILD FAILED. Exit code: %BUILD_EXIT%
-  echo [TEK] Review the error above. Existing dist\TEK-TEF.exe was preserved when replacement was unsafe.
+  echo [TEK] Review the error above. Existing dist\tek\TEK-TEF.exe was preserved when replacement was unsafe.
   popd
   pause
   exit /b %BUILD_EXIT%
@@ -57,7 +57,7 @@ if not "%BUILD_EXIT%"=="0" (
 
 echo.
 echo [TEK] BUILD SUCCEEDED.
-echo [TEK] Output: %ROOT%dist\standalone-build\TEK-TEF.exe
+echo [TEK] Output: %ROOT%dist\tek\TEK-TEF.exe
 popd
 pause
 exit /b 0

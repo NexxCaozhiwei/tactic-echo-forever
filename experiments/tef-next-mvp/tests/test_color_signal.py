@@ -1,59 +1,151 @@
 from pathlib import Path
-from xml.etree import ElementTree
-from lupa.lua51 import LuaRuntime
 import sys
-
+from lupa.lua51 import LuaRuntime
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tek_lab"))
 from visual_colors import PALETTE
-
 ROOT = Path(__file__).resolve().parents[1] / "TEF_State_Lab"
+IDS = (10157,10220,22783,460939,10937,14818,400670,400589,12536,400573,400625)
 
-
-def test_native_container_receives_exact_ids_and_fixed_colors():
-    lua = LuaRuntime(unpack_returned_tuples=True)
-    lua.execute('''
-      UIParent={}; SlashCmdList={}; frames={}; slots={}; swatches={}; highlights={}; combat=false
+def runtime(setup=""):
+    lua=LuaRuntime(unpack_returned_tuples=True)
+    lua.execute("""
+      UIParent={GetEffectiveScale=function() return 0.71 end}; SlashCmdList={}; frames={}; slots={}; swatches={}; combat=false
+      PixelUtil={GetPixelToUIUnitFactor=function() return 768/2160 end}
+      Enum={StatusBarFillStyle={StandardNoRangeFill=1}}
+      C_UnitAuras={GetPlayerAuraBySpellID=function() error('MUST_NOT_READ_PUBLIC_AURA') end}
       AuraContainerSortMethod={ExpirationOnly=1}; AuraContainerSortDirection={Reverse=1}
       C_AddOns={LoadAddOn=function() return true end}
       function InCombatLockdown() return combat end
       function issecretvalue() return false end
-      function CreateFrame(kind)
-        local f={scripts={},shown=true}
-        function f:SetSize() end; function f:SetPoint() end; function f:ClearAllPoints() end
-        function f:SetFrameStrata() end; function f:SetMovable() end; function f:SetClampedToScreen() end
-        function f:EnableMouse() end; function f:RegisterForDrag() end
-        function f:SetScript(k,v) self.scripts[k]=v end; function f:RegisterEvent() end
-        function f:Show() self.shown=true end; function f:Hide() self.shown=false end
-        function f:SetAllPoints() end; function f:SetUnit() end; function f:SetEnabled() end
-        function f:UpdateAllAuras() end
-        function f:CreateTexture()
-          local t={SetSize=function() end,SetPoint=function() end,
-            SetColorTexture=function(_,r,g,b) table.insert(swatches,{r,g,b}) end}
-          return t
+      local methods={}
+      function methods:SetSize(w,h) self.size={w,h} end
+      function methods:SetStatusBarTexture(v) self.statusTexture=v end
+      function methods:SetStatusBarColor(r,g,b) self.statusColor={r,g,b} end
+      function methods:SetFillStyle(v) self.fillStyle=v end
+      function methods:SetScale(v) self.scale=v end
+      function methods:SetPoint(...) self.point={...} end
+      function methods:ClearAllPoints() end
+      function methods:SetFrameStrata() end; function methods:SetMovable() end
+      function methods:SetClampedToScreen() end; function methods:EnableMouse() end
+      function methods:RegisterForDrag() end; function methods:RegisterEvent() end
+      function methods:SetScript(k,v) self.scripts[k]=v end
+      function methods:Show() self.shown=true end; function methods:Hide() self.shown=false end
+      function methods:SetAllPoints(parent) self.allPoints=parent end
+      function methods:SetUnit(unit) assert(unit=='player') end
+      function methods:UpdateAllAuras() end
+      function methods:CreateTexture(_,layer)
+        local t={layer=layer,SetSize=function() end,SetPoint=function() end,ClearAllPoints=function() end,
+          SetAllPoints=function(self,parent) self.parent=parent end,
+          SetColorTexture=function(self,r,g,b) self.color={r,g,b}; table.insert(swatches,self) end}
+        self.texture=t; return t
+      end
+      function methods:AddAuraSlot(key,filter,opt)
+        assert(not self.opt and not self.enabled)
+        assert(filter=='HELPFUL' and not opt.templateNames)
+        local id
+        for spellID in pairs(opt.candidateFilters.includeSpellIDs) do assert(not id); id=spellID end
+        self.opt=opt; self.id=id; table.insert(slots,self)
+        -- 没有光环时不返回按钮，随后由客户端延迟创建。
+      end
+      function methods:SetEnabled(value)
+        self.enabled=value; if value then assert(self.opt) end
+      end
+      function methods:Activate()
+        if not self.button then
+          local item=setmetatable({scripts={},shown=true},{__index=methods})
+          item.icon={Hide=function(self) self.hidden=true end}
+          function item:GetIcon() return self.icon end
+          local id=self.id
+          function item:SetApplicationBar(bar,range) assert(id==400625); self.bar=bar; self.range=range end
+          self.opt.initializeFrame(item); self.button=item
         end
-        function f:AddAuraSlot(key,filter,opt)
-          local id
-          for spellID in pairs(opt.candidateFilters.includeSpellIDs) do id=spellID end
-          local item={colorBar={colorTexture={SetColorTexture=function(_,r,g,b) table.insert(highlights,{r,g,b}) end}},
-            EnableMouse=function() end,SetSize=function() end,ClearAllPoints=function() end,SetPoint=function() end,
-            SetApplicationBar=function(_,bar,range) assert(range.minApplications==0 and range.maxApplications==1) end}
-          opt.initializeFrame(item); table.insert(slots,id); return item
-        end
+        self.button:Show()
+      end
+      function CreateFrame(kind,_,parent)
+        if failAt and kind=='AuraContainer' and #slots==failAt-1 then error('INJECTED') end
+        local f=setmetatable({kind=kind,parent=parent,scripts={},shown=true},{__index=methods})
         table.insert(frames,f); return f
       end
-    ''')
-    lua.execute('assert(loadstring(...))("TEF_State_Lab", {})', (ROOT / "ColorSignal.lua").read_text(encoding="utf-8"))
-    lua.execute('frames[2].scripts.OnEvent(frames[2],"PLAYER_ENTERING_WORLD"); SlashCmdList.TEFCOLORS("on")')
-    assert tuple(lua.globals().slots[i] for i in range(1, 11)) == (10157, 10220, 22783, 460939, 10937, 14818, 400670, 400589, 12536, 400573)
-    color = lambda table: tuple(round(table[i]*255) for i in range(1, 4))
-    assert color(lua.globals().swatches[1]) == PALETTE["header"]
-    assert color(lua.globals().swatches[2]) == PALETTE["background"]
-    assert color(lua.globals().swatches[12]) == PALETTE["footer"]
-    assert all(color(lua.globals().highlights[i]) == PALETTE["green"] for i in range(1, 11))
-    assert lua.globals().frames[1].shown
-    lua.execute('SlashCmdList.TEFCOLORS("off")')
-    assert not lua.globals().frames[1].shown
+    """)
+    lua.execute('lab={SignalFrame=UIParent}; assert(loadstring(...))("TEF_State_Lab", lab)',(ROOT/"PixelGeometry.lua").read_text(encoding="utf-8"))
+    lua.execute('assert(loadstring(...))("TEF_State_Lab", lab)',(ROOT/"ColorSignal.lua").read_text(encoding="utf-8"))
+    lua.execute(setup)
+    lua.execute('frames[2].scripts.OnEvent(frames[2],"PLAYER_ENTERING_WORLD")')
+    return lua
 
+def rgb(table):
+    return tuple(round(table[i]*255) for i in range(1,4))
 
-def test_color_template_xml_is_well_formed():
-    ElementTree.parse(ROOT / "ColorSignal.xml")
+def test_auto_initialization_uses_exact_ids_and_presence_buttons():
+    lua=runtime();g=lua.globals()
+    assert tuple(g.slots[i].id for i in range(1,12))==IDS
+    assert all(g.slots[i].enabled for i in range(1,12))
+    assert all(rgb(g.swatches[i].color)==PALETTE["unmatched"] for i in range(1,12))
+    assert g.lab.Native.status==1
+    assert lua.eval("frames[1].parent==lab.SignalFrame")
+    lua.execute('for _,slot in ipairs(slots) do slot:Activate() end')
+    for i in range(1,11):
+        item=g.slots[i].button
+        assert item.icon.hidden and item.texture.layer=="OVERLAY"
+        assert rgb(item.texture.color)==PALETTE["green"]
+        assert abs(item.point[4]-(i-1)*3*(768/2160)/0.71)<1e-9
+        assert abs(item.point[5]+4*3*(768/2160)/0.71)<1e-9
+    assert g.frames[1].shown
+
+def test_hot_streak_uses_verified_native_three_stack_threshold():
+    lua=runtime();lua.execute('slots[11]:Activate()')
+    button=lua.globals().slots[11].button
+    assert button.range.minApplications==3 and button.range.maxApplications==3
+    assert button.bar.fillStyle==1
+    assert rgb(button.bar.statusColor)==PALETTE["threshold"]
+    assert rgb(button.texture.color)==PALETTE["unmatched"]
+
+def test_initialized_controls_stay_available_in_combat_without_public_aura():
+    lua=runtime()
+    lua.execute("""
+      combat=true
+      slots[1]:Activate(); slots[3]:Activate(); slots[11]:Activate()
+      assert(lab.Native.status==1)
+      assert(frames[1].shown and #slots==11)
+      assert(slots[1].button.shown and slots[3].button.shown)
+      slots[3].button:Hide()
+      assert(not slots[3].button.shown and slots[1].button.shown)
+    """)
+
+def test_waits_for_combat_end_when_loaded_during_combat():
+    lua=runtime("combat=true")
+    lua.execute("""
+      assert(#slots==0 and lab.Native.status==0)
+      combat=false
+      frames[2].scripts.OnEvent(frames[2],"PLAYER_REGEN_ENABLED")
+      assert(#slots==11 and frames[1].shown)
+    """)
+
+def test_world_switch_resets_readiness_then_restores_same_matrix():
+    lua=runtime()
+    lua.execute("""
+      frames[2].scripts.OnEvent(frames[2],"PLAYER_LEAVING_WORLD")
+      assert(lab.Native.status==0 and not frames[1].shown)
+      frames[2].scripts.OnEvent(frames[2],"PLAYER_ENTERING_WORLD")
+      assert(lab.Native.status==1 and frames[1].shown and #slots==11)
+    """)
+
+def test_partial_failure_hides_markers_and_disables_created_containers():
+    lua=runtime("failAt=4")
+    lua.execute("""
+      assert(lab.Native.status==3 and #slots==3)
+      for _,slot in ipairs(slots) do assert(not slot.enabled and not slot.shown) end
+    """)
+
+def test_unknown_combat_waits_without_guessing():
+    lua=runtime("function issecretvalue() return true end")
+    lua.execute("""
+      assert(#slots==0 and lab.Native.status==0)
+      function issecretvalue() return false end
+      frames[2].scripts.OnEvent(frames[2],"PLAYER_REGEN_ENABLED")
+      assert(#slots==11 and frames[1].shown)
+    """)
+
+def test_missing_loader_hides_entire_signal():
+    lua=runtime("C_AddOns=nil")
+    lua.execute('assert(#slots==0 and lab.Native.status==3)')

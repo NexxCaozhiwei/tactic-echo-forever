@@ -1,30 +1,49 @@
-"""原生实验色块分类；只报告颜色，不将背景解释为光环不存在。"""
-from aura_catalog import AURAS
+"""读取同一AP矩阵第5行的光环状态，不增加其他屏幕区域。"""
+from aura_catalog import NATIVE_CONDITIONS
+from display_colors import GAMMAS,display_color
 
-PALETTE = {"header": (255, 40, 40), "footer": (40, 100, 255),
-           "background": (32, 32, 32), "green": (40, 255, 40)}
-
-
-def close_color(actual, expected, tolerance=18):
-    return all(abs(a-b) <= tolerance for a, b in zip(actual, expected))
+PALETTE={"green":(40,255,40),"threshold":(40,255,40),
+         "unmatched":(255,40,40),"unknown":(128,128,128)}
 
 
-def decode_colors(image, size):
-    if not 1 <= size <= 32 or image.width < 12*size or image.height < size:
-        raise ValueError("颜色观察区尺寸无效")
-    rgb = image.convert("RGB")
-    colors = [rgb.getpixel((i*size+size//2, size//2)) for i in range(12)]
-    if not close_color(colors[0], PALETTE["header"]) or not close_color(colors[-1], PALETTE["footer"]):
-        raise ValueError("颜色区域标记无效")
-    states = []
-    for value in colors[1:-1]:
-        if close_color(value, PALETTE["green"]): states.append("GREEN")
-        elif close_color(value, PALETTE["background"]): states.append("BACKGROUND")
-        else: states.append("UNKNOWN")
-    return tuple(states)
+def close_color(actual,expected,tolerance=18):
+    return all(abs(a-b)<=tolerance for a,b in zip(actual,expected))
+
+
+def decode_colors(image,size,ready=True):
+    if image.width<32*size or image.height<16*size:
+        raise ValueError("AP矩阵不完整：需要32列×16行")
+    if not ready:
+        return ("UNKNOWN",)*len(NATIVE_CONDITIONS)
+    rgb=image.convert("RGB")
+    # 公开头负责选择显示变换，不能逐格选择不同模型。
+    header=(84,83,76,5)
+    from display_colors import palette
+    gamma=next((g for g in GAMMAS if all(
+        all(abs(a-b)<=2 for a,b in zip(rgb.getpixel((i*size+size//2,size//2)),palette(g)[v]))
+        for i,v in enumerate(header))),None)
+    if gamma is None: raise ValueError("AP显示变换无法确认")
+    expected={k:display_color(v,gamma) for k,v in PALETTE.items()}
+    result=[]
+    for i in range(len(NATIVE_CONDITIONS)):
+        value=rgb.getpixel((i*size+size//2,4*size+size//2))
+        if close_color(value,expected["green"]):result.append("MATCHED")
+        elif close_color(value,expected["unmatched"]):result.append("UNMATCHED")
+        else:result.append("UNKNOWN")
+    return tuple(result)
+
+
+def condition_states(states):
+    if len(states)!=len(NATIVE_CONDITIONS):raise ValueError("AP光环状态数量无效")
+    return tuple({"spell_id":id_,"condition":kind,"minimum":minimum,"state":state,
+                  "quality":"NATIVE_VISUAL" if state!="UNKNOWN" else "UNKNOWN"}
+                 for (id_,_,kind,minimum),state in zip(NATIVE_CONDITIONS,states))
 
 
 def describe_colors(states):
-    labels = {"GREEN": "绿色", "BACKGROUND": "底色", "UNKNOWN": "未知"}
-    items = [f"{name} {id_}:{labels[value]}" for (id_, name), value in zip(AURAS, states)]
-    return "原生颜色（底色不表示不存在）：\n" + "\n".join("　".join(items[i:i+2]) for i in range(0, 10, 2))
+    items=[]
+    for (_,name,kind,minimum),state in zip(NATIVE_CONDITIONS,states):
+        labels={"MATCHED":"存在","UNMATCHED":"不存在","UNKNOWN":"未知"} if kind=="presence" else {
+            "MATCHED":f"达到{minimum}层","UNMATCHED":f"未达到{minimum}层","UNKNOWN":"未知"}
+        items.append(f"{name}：{labels[state]}")
+    return "光环状态：\n"+"\n".join("　".join(items[i:i+2]) for i in range(0,len(items),2))

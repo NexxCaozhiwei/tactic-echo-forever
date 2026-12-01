@@ -45,3 +45,8 @@ TEFProbe 无限版 build70235 法师 S15–S17 对 133、116、6603 的可用性
 | 400573 | 奥术冲击（参考） | 待验证 |
 
 法师前三项来自本仓库职业静态目录；其余参考资料包括 [10937](https://zephras.com/forever/enUS/spell/10937/)、[14818](https://zephras.com/forever/enUS/spell/14818/)、[12536](https://zephras.com/forever/enUS/spell/12536/)、[400573](https://zephras.com/forever/enUS/spell/400573/)、[460939](https://wofwforever.com/en/guides/wow-forever-world-buffs/)、[400670](https://www.curseforge.com/wow/addons/forever-frost-alert)及[400589](https://wow-forever.gg/db/spells/400588-missile-barrage/)。名称只是显示参考，不用名称、职业、邻近 ID 或目录推断光环活动；客户端精确 ID 的公开名称可在游戏内输入 `/tefstatelab auras` 查看。
+
+
+## 原生颜色条第2版
+
+公开矩阵仍按原十项保留命中或未知；另外使用11项原生视觉条件。智慧10157、魔甲22783沿用旧AP2默认按钮显隐，热力400625新增三层原生应用条。桌面记录NATIVE_VISUAL质量，与公开Aura查询分开。初始化后可在战斗中由原生控件更新；战斗中首次载入等待脱战，不将未初始化当作未匹配。新版颜色条14格，新增版本标记；本轮75项离线测试通过，真实战斗表现尚待复核。

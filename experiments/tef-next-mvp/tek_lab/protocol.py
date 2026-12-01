@@ -1,6 +1,8 @@
 """TEAP State Lab 0.1 的只读实验编码。"""
 from dataclasses import dataclass
-from aura_catalog import AURAS
+from aura_catalog import AURAS, NATIVE_CONDITIONS
+from display_colors import decode_pixels
+from visual_colors import decode_colors
 
 CLASSES = {1: "战士", 2: "圣骑士", 3: "猎人", 4: "潜行者", 5: "牧师", 6: "死亡骑士",
            7: "萨满祭司", 8: "法师", 9: "术士", 10: "武僧", 11: "德鲁伊", 12: "恶魔猎手", 13: "唤魔师"}
@@ -18,6 +20,8 @@ class Observation:
     resource_reasons: tuple
     skill_details: tuple
     auras: tuple
+    native_status: int = 0
+    native_states: tuple = ()
 
 
 def checksum(data):
@@ -29,18 +33,18 @@ def checksum(data):
 
 
 def decode(image, size=3):
-    if size not in (1, 2, 3, 4) or image.width < 32 * size or image.height < 4 * size:
+    if size not in (1, 2, 3, 4) or image.width < 32 * size or image.height < 16 * size:
         raise ValueError("观察区域尺寸无效")
     image = image.convert("RGB")
-    data = []
+    pixels = []
     for i in range(128):
         x, y = (i % 32) * size + size // 2, (i // 32) * size + size // 2
-        r, g, b = image.getpixel((x, y))
-        if abs(g - (255 - r)) > 2 or abs(b - (r % 16) * 17) > 2:
-            raise ValueError("颜色校验失败")
-        data.append(r)
-    if data[:4] != [84, 83, 76, 4] or tuple(data[126:128]) != checksum(data[:126]):
+        pixels.append(image.getpixel((x, y)))
+    data = decode_pixels(pixels)
+    if data[:4] != [84, 83, 76, 5] or tuple(data[126:128]) != checksum(data[:126]):
         raise ValueError("协议身份或校验值无效")
+    if data[19] not in (0,1,3) or data[20:22] != [11,1]:
+        raise ValueError("AP光环元数据无效")
     session, tick, mode = data[4:7]
     v = tuple(data[7:16] + data[64:66] + data[16:19] + data[66:69])
     ids = tuple(data[i] * 65536 + data[i+1] * 256 + data[i+2] for i in (69, 72, 75))
@@ -62,7 +66,21 @@ def decode(image, size=3):
             raise ValueError("技能诊断编码无效")
     if any(value not in (1, 255) or reason not in range(9) or (value == 1 and reason != 0) or (value == 255 and reason == 0) for value, reason in auras):
         raise ValueError("光环诊断编码无效")
-    return Observation(session, tick, mode, v, ids, resource_reasons, skill_details, auras)
+    native = decode_colors(image,size,ready=data[19]==1)
+    return Observation(session, tick, mode, v, ids, resource_reasons, skill_details, auras,data[19],native)
+
+
+def effective_auras(obs):
+    records=[]
+    for i,(id_,name,kind,minimum) in enumerate(NATIVE_CONDITIONS):
+        state=obs.native_states[i] if i<len(obs.native_states) else "UNKNOWN"
+        value=None if state=="UNKNOWN" else state=="MATCHED"
+        quality="UNKNOWN" if value is None else "NATIVE_VISUAL"
+        if value is None and i<len(obs.auras) and obs.auras[i][0]==1:
+            value,quality=True,"PUBLIC"
+        records.append({"spell_id":id_,"name":name,"condition":kind,"minimum":minimum,
+                        "value":value,"quality":quality})
+    return tuple(records)
 
 
 def describe(obs):
@@ -83,9 +101,13 @@ def describe(obs):
             identity_text = {0:"不匹配", 1:"匹配"}.get(identity, "未知/" + reasons[ir])
             skills.append(f"{id_} 身份:{identity_text} {known_text} 可用:{usable_text} CD:{cooldown_text} 事件:{EVENTS[event]}")
     unknown = sum(x == 255 for x in v)
-    aura_items = [f"{name} {id_}：" + ("公开命中" if value == 1 else "未知/" + reasons[reason])
-                  for (id_, name), (value, reason) in zip(AURAS, obs.auras)]
-    aura_text = "\n".join("　".join(aura_items[i:i+2]) for i in range(0, 10, 2))
+    aura_items=[]
+    for r in effective_auras(obs):
+        text="未知" if r["value"] is None else ("存在" if r["value"] else "不存在")
+        if r["condition"]=="applications_at_least" and r["value"] is not None:
+            text="达到3层" if r["value"] else "未达到3层"
+        aura_items.append(f"{r['name']} {r['spell_id']}：{text}")
+    aura_text = "\n".join("　".join(aura_items[i:i+2]) for i in range(0, len(aura_items), 2))
     return (f"TEF 状态观察 | {'模拟' if obs.mode == 0 else '实机'}\n"
             f"连接：有效　未知字段：{unknown}\n"
             f"职业／等级：{CLASSES.get(v[0], '未知')}／{num(v[1])}\n"
@@ -96,4 +118,4 @@ def describe(obs):
             f"生命当前/上限：{reasons[obs.resource_reasons[0]]}/{reasons[obs.resource_reasons[1]]}\n"
             f"资源当前/上限：{reasons[obs.resource_reasons[2]]}/{reasons[obs.resource_reasons[3]]}\n"
             f"最近事件：{EVENTS[v[11]]}\n技能观察：\n" + "\n".join(skills) + "\n"
-            f"受限值检测：{'可用' if v[13] else '不可用'}\n光环（玩家）：\n" + aura_text)
+            f"受限值检测：{'可用' if v[13] else '不可用'}\n光环状态：\n" + aura_text)

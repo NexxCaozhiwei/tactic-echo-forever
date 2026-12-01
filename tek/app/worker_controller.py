@@ -545,7 +545,7 @@ class WorkerController:
             physical_input_monitor = monitor
             self._physical_input_guard = physical_input_guard
             self._physical_input_monitor = monitor
-            limiter = DispatchRateLimiter(
+        limiter = DispatchRateLimiter(
             max_per_second=settings.max_dispatch_per_second,
             max_wheel_per_second=settings.max_wheel_dispatch_per_second,
         )

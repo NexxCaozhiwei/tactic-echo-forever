@@ -1,0 +1,83 @@
+from PIL import Image
+import pytest
+
+from tek.src.ap2_mvp import AP2MVPSource, TOKENS, read_candidates
+from tek.src.action_catalog import RETRIBUTION_V2
+from tek.src.screen_sampler import SignalLayout
+from tek.src.teap import decode_fields, encode_fields_v3
+from tek.src.visual_decoder import protocol_colour
+
+
+def image(values, freshness=2, state="armed", gate=True):
+    im = Image.new("RGB", (160,16))
+    fields = encode_fields_v3(state=state, session_epoch=4, sequence=freshness,
+                             frame_freshness_counter=freshness, binding_token=1 if state=="armed" else 0,
+                             catalog_version=2 if state=="armed" else 0,
+                             catalog_fingerprint=RETRIBUTION_V2.fingerprint16 if state=="armed" else 0)
+    for i, value in enumerate(fields):
+        rgb = protocol_colour(value)
+        im.paste((rgb.red,rgb.green,rgb.blue),(i*8,0,(i+1)*8,8))
+    for i in range(20):
+        value = values[i] if i<4 else 223 if i==19 else 211 if i==18 and gate else freshness%256 if i==17 else 0
+        rgb = (128,128,128) if value is None else (value,255-value,17)
+        im.paste(rgb,(i*8,8,(i+1)*8,16))
+    return im
+
+
+def test_four_slots_priority_and_first_row_fallback(monkeypatch):
+    clock=iter(i*.4 for i in range(100))
+    monkeypatch.setattr("tek.src.ap2_mvp.time.monotonic",lambda: next(clock))
+    class Source:
+        _last_verified_layout = SignalLayout(0,0,8,0)
+        def read(self):
+            return decode_fields(encode_fields_v3())
+    class Sampler:
+        def capture_region(self, bounds):
+            return self.image,0,0
+    source=AP2MVPSource(Source())
+    sampler=source.sampler=Sampler()
+    counter=2
+    for values, token in [(TOKENS,69),((0,6,17,18),6),((0,0,17,18),17),((0,0,0,18),18),((None,0,0,0),1),((0,0,0,0),1)]:
+        sampler.image=image(values,counter)
+        with pytest.raises(ValueError,match="two fresh"):
+            source.read()
+        counter+=1
+        sampler.image=image(values,counter)
+        result=source.read()
+        assert result.binding_token==token
+        counter+=1
+    # 普通推荐暂停但门禁放行时，第二排可独立产生请求。
+    sampler.image=image((0,0,17,0),counter,state="paused")
+    with pytest.raises(ValueError,match="two fresh"):
+        source.read()
+    counter+=1
+    sampler.image=image((0,0,17,0),counter,state="paused")
+    result=source.read()
+    assert result.state=="armed" and result.binding_token==17
+    assert result.catalog_fingerprint==RETRIBUTION_V2.fingerprint16
+    assert not result.observation_only
+    assert source.diagnostics()["ap2_mvp"]["selected_binding"]=="F2"
+    sampler.image=image((0,0,17,0),counter+1,gate=False)
+    result=source.read()
+    assert result.state=="paused" and result.binding_token==0
+
+
+def test_bad_marker_unknown_slot_and_paused_frame():
+    im=image(TOKENS)
+    im.putpixel((156,12),(0,0,0))
+    with pytest.raises(ValueError,match="marker"):
+        read_candidates(im,8)
+    im=image(TOKENS)
+    im.putpixel((4,12),(128,128,128))
+    assert read_candidates(im,8)[0] is None
+    im.putpixel((4,12),(255,0,255))
+    with pytest.raises(ValueError,match="invalid"):
+        read_candidates(im,8)
+
+
+@pytest.mark.parametrize("slot", [0,1,2,3])
+def test_each_slot_rejects_wrong_binding(slot):
+    values=list(TOKENS)
+    values[slot]=30
+    with pytest.raises(ValueError,match="invalid"):
+        read_candidates(image(values),8)
