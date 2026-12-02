@@ -41,10 +41,10 @@ def runtime(setup=""):
       end
       function methods:AddAuraSlot(key,filter,opt)
         assert(not self.opt and not self.enabled)
-        assert(filter=='HELPFUL' and not opt.templateNames)
+        assert(not opt.templateNames)
         local id
         for spellID in pairs(opt.candidateFilters.includeSpellIDs) do assert(not id); id=spellID end
-        self.opt=opt; self.id=id; table.insert(slots,self)
+        self.opt=opt; self.id=id; self.filter=filter; table.insert(slots,self)
         -- 没有光环时不返回按钮，随后由客户端延迟创建。
       end
       function methods:SetEnabled(value)
@@ -56,7 +56,7 @@ def runtime(setup=""):
           item.icon={Hide=function(self) self.hidden=true end}
           function item:GetIcon() return self.icon end
           local id=self.id
-          function item:SetApplicationBar(bar,range) assert(id==400625); self.bar=bar; self.range=range end
+          function item:SetApplicationBar(bar,range) assert(id==400625 or id==400573); self.bar=bar; self.range=range end
           self.opt.initializeFrame(item); self.button=item
         end
         self.button:Show()
@@ -79,11 +79,12 @@ def rgb(table):
 def test_auto_initialization_uses_exact_ids_and_presence_buttons():
     lua=runtime();g=lua.globals()
     assert tuple(g.slots[i].id for i in range(1,12))==IDS
+    assert tuple(g.slots[i].filter for i in range(1,12)) == tuple("HARMFUL" if id == 400573 else "HELPFUL" for id in IDS)
     assert all(g.slots[i].enabled for i in range(1,12))
-    assert all(rgb(g.swatches[i].color)==PALETTE["unmatched"] for i in range(1,12))
+    assert all(rgb(g.swatches[i].color)==PALETTE["unknown"] for i in range(11,15))
     assert g.lab.Native.status==1
     assert lua.eval("frames[1].parent==lab.SignalFrame")
-    lua.execute('for _,slot in ipairs(slots) do slot:Activate() end')
+    lua.execute('for i=1,11 do slots[i]:Activate() end')
     for i in range(1,11):
         item=g.slots[i].button
         assert item.icon.hidden and item.texture.layer=="OVERLAY"
@@ -100,13 +101,27 @@ def test_hot_streak_uses_verified_native_three_stack_threshold():
     assert rgb(button.bar.statusColor)==PALETTE["threshold"]
     assert rgb(button.texture.color)==PALETTE["unmatched"]
 
+def test_arcane_probe_filters_and_thresholds_are_independent():
+    lua=runtime(); g=lua.globals()
+    for i in range(12,22):
+        slot=g.slots[i]
+        assert slot.id==400573
+        assert slot.filter==("HELPFUL" if i<=16 else "HARMFUL")
+        slot.Activate(slot)
+        threshold=(i-12)%5
+        if threshold:
+            assert slot.button.range.minApplications==threshold
+            assert slot.button.range.maxApplications==threshold
+        else:
+            assert rgb(slot.button.texture.color)==PALETTE["green"]
+
 def test_initialized_controls_stay_available_in_combat_without_public_aura():
     lua=runtime()
     lua.execute("""
       combat=true
       slots[1]:Activate(); slots[3]:Activate(); slots[11]:Activate()
       assert(lab.Native.status==1)
-      assert(frames[1].shown and #slots==11)
+      assert(frames[1].shown and #slots==21)
       assert(slots[1].button.shown and slots[3].button.shown)
       slots[3].button:Hide()
       assert(not slots[3].button.shown and slots[1].button.shown)
@@ -118,7 +133,7 @@ def test_waits_for_combat_end_when_loaded_during_combat():
       assert(#slots==0 and lab.Native.status==0)
       combat=false
       frames[2].scripts.OnEvent(frames[2],"PLAYER_REGEN_ENABLED")
-      assert(#slots==11 and frames[1].shown)
+      assert(#slots==21 and frames[1].shown)
     """)
 
 def test_world_switch_resets_readiness_then_restores_same_matrix():
@@ -127,7 +142,7 @@ def test_world_switch_resets_readiness_then_restores_same_matrix():
       frames[2].scripts.OnEvent(frames[2],"PLAYER_LEAVING_WORLD")
       assert(lab.Native.status==0 and not frames[1].shown)
       frames[2].scripts.OnEvent(frames[2],"PLAYER_ENTERING_WORLD")
-      assert(lab.Native.status==1 and frames[1].shown and #slots==11)
+      assert(lab.Native.status==1 and frames[1].shown and #slots==21)
     """)
 
 def test_partial_failure_hides_markers_and_disables_created_containers():
@@ -143,7 +158,7 @@ def test_unknown_combat_waits_without_guessing():
       assert(#slots==0 and lab.Native.status==0)
       function issecretvalue() return false end
       frames[2].scripts.OnEvent(frames[2],"PLAYER_REGEN_ENABLED")
-      assert(#slots==11 and frames[1].shown)
+      assert(#slots==21 and frames[1].shown)
     """)
 
 def test_missing_loader_hides_entire_signal():

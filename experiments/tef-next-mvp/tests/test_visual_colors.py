@@ -70,3 +70,14 @@ def test_full_matrix_required_and_old_version_rejected():
     with pytest.raises(ValueError):decode(im.crop((0,0,96,12)),3)
     values=packet();values[3]=4;values[126:]=checksum(values[:126])
     with pytest.raises(ValueError):decode(image_for(values),3)
+def test_arcane_probe_decodes_reserved_cells_without_assuming_unknown_is_false():
+    from visual_colors import decode_arcane_probe
+    from test_protocol import packet, image_for
+    image=image_for(packet(),3)
+    colors=[(40,255,40),(255,40,40),(128,128,128)]*3+[(40,255,40)]
+    for i,color in enumerate(colors):
+        index=880+i
+        for x in range(3):
+            for y in range(3): image.putpixel(((index%32)*3+x,(index//32)*3+y),color)
+    assert decode_arcane_probe(image,3)==("MATCHED","UNMATCHED","UNKNOWN")*3+("MATCHED",)
+    assert decode_arcane_probe(image,3,False)==("UNKNOWN",)*10

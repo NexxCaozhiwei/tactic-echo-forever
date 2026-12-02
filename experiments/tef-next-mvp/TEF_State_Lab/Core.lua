@@ -261,10 +261,12 @@ local function draw()
 end
 local function refresh()
     if not state.layoutReady then frame:Hide(); return false end
+    if lab.Native and lab.Native.updateCDMProbe then pcall(lab.Native.updateCDMProbe) end
     if lab.ActionCatalog.dirty and lab.ActionCatalog.refresh() then
         state.batchPage=0; state.batchRound=0; state.eventBySpell={}; state.session=state.session%255+1
     end
     if state.pattern then
+        if lab.Casts then lab.Casts.clear() end
         lab.Resources.visible(false)
         lab.Cooldowns.visible(false)
         local edges = {0, 1, 15, 16, 127, 128, 254, 255}
@@ -283,6 +285,7 @@ local function refresh()
     state.tick = (state.tick + 1) % 256
     lab.Resources.visible(true)
     lab.Cooldowns.visible(true)
+    if lab.Casts then pcall(lab.Casts.update,state.mode) end
     local ok = pcall(draw)
     if not ok then
         state.errors = state.errors + 1; state.encodingError = true
@@ -323,6 +326,7 @@ local function configure()
     if lab.Native then lab.Native.layout(units) end
     if lab.Resources then lab.Resources.layout(units) end
     if lab.Cooldowns then lab.Cooldowns.layout(units) end
+    if lab.Casts then lab.Casts.layout(units) end
 end
 local events = { PLAYER_REGEN_DISABLED=1, PLAYER_REGEN_ENABLED=2, PLAYER_TARGET_CHANGED=3,
     UNIT_SPELLCAST_START=4, UNIT_SPELLCAST_STOP=5, UNIT_SPELLCAST_CHANNEL_START=6,
@@ -352,6 +356,8 @@ frame:SetScript("OnEvent", function(_, event, unit, castGUID, spellID)
         if not known or who == nil or who == "player" then lab.Auras.reset() end
     elseif events[event] then
         if event=="PLAYER_TARGET_CHANGED" then
+            if lab.Resources.clearTarget then lab.Resources.clearTarget() end
+            if lab.Casts then lab.Casts.clear() end
             state.targetRevision=(state.targetRevision+1)%128
             if state.targetRevision==0 then state.session=state.session%255+1 end
         end
@@ -367,7 +373,18 @@ frame:SetScript("OnEvent", function(_, event, unit, castGUID, spellID)
     end
 end)
 local elapsed = 0
+local arcaneElapsed = 0
 frame:SetScript("OnUpdate", function(_, dt)
+    arcaneElapsed=arcaneElapsed+dt
+    if arcaneElapsed>=2 then
+        arcaneElapsed=0
+        if state.world and type(InCombatLockdown)=="function" then
+            local ok,raw=pcall(InCombatLockdown)
+            local combat,known
+            if ok then combat,known=safe(raw,"boolean") end
+            if known and combat then pcall(lab.Auras.probeArcane,true) end
+        end
+    end
     elapsed = elapsed + dt
     if elapsed >= TEF_StateLabDB.interval then
         elapsed = 0
@@ -399,6 +416,14 @@ SlashCmdList.TEFSTATELAB = function(msg)
             TEF_StateLabDB.spells[slot] = id; state.spellEvents[slot] = 0; state.session = state.session % 255 + 1; print("TEF 状态实验：技能观察已更新")
         else print("用法：/tefstatelab spell 槽位1至3 技能ID；ID为0时清除") end
     elseif cmd == "auras" then lab.Auras.printNames()
+    elseif cmd == "castcal" then
+        if arg=="off" then lab.Casts.calibration=nil; lab.Casts.clear(); print("读条校准已关闭")
+        else
+            local value=tonumber(arg)
+            if value and value>=0 and value<=6 then lab.Casts.calibration=value; print("读条校准：",value,"秒；使用 /tefstatelab castcal off 关闭")
+            else print("读条校准请输入0～6秒，或使用 castcal off") end
+        end
+    elseif cmd == "arcaneprobe" then lab.Auras.probeArcane()
     elseif cmd == "bar" then
         lab.ActionCatalog.refresh()
         print("TEF 动作栏目录：技能",#lab.ActionCatalog.rows,"宏未解析",lab.ActionCatalog.macros,"身份未知",lab.ActionCatalog.unknown,"；尚未传输至桌面")

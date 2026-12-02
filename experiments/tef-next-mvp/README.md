@@ -6,6 +6,12 @@
 
 已验证的战斗光环、实现原理、日志证据和奥术冲击未命中原因见[战斗光环链路技术文档](docs/VERIFIED_AURA_PIPELINE.md)。
 
+技能染色与读取链路、用户实测反馈和复用边界见[技能状态观察链路](docs/VERIFIED_SKILL_PIPELINE.md)。
+
+目标血量十档染色及实测记录见[目标生命技术路线](docs/TARGET_HEALTH_PIPELINE.md)。
+
+自身及目标读条、时间区间和可打断观察见[施法信号技术路线](docs/CAST_SIGNAL_PIPELINE.md)。
+
 后续工作、实机证据边界及建议顺序见[未尽事项](docs/REMAINING_WORK.md)。
 
 客户区固定坐标16、128，32列×32行，每格3×3物理像素，总96×96。所有已实现状态在同一矩阵中传输，不再生成或读取外部颜色条，旧原生预览也不再加载。
@@ -45,7 +51,7 @@ python -m pytest -q experiments/tef-next-mvp/tests
 pwsh.exe -NoLogo -NoProfile -File scripts/build-tef-next-mvp.ps1
 ```
 
-固定输出dist/tek/TEF-Next-MVP.exe。用户运行无需另装Python，源码运行需Windows、Python3.11以上、Pillow和pywin32；本机构建Python3.14.5。日志在EXE同目录tef-next-mvp-data，按会话增量记录，单会话8MB，不保存截图或秘密原值。
+固定输出dist/tek/TEF-Next-MVP.exe。用户运行无需另装Python，源码运行需Windows、Python3.11以上、Pillow和pywin32；本机构建Python3.14.5。日志在EXE同目录tef-next-mvp-data，按会话增量记录，运行时每5秒清理最近5分钟以前的记录，不保存截图或秘密原值。
 
 其余命令仍支持interval、spell、pattern、status、auras。布局固定，不能拖动信号或改格宽。失焦、过期或校验失败清空旧状态。实验、启动及截图验证不能替代游戏实测。
 

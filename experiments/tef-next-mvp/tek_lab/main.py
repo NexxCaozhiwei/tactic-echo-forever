@@ -15,7 +15,7 @@ import win32con
 import win32gui
 import win32process
 from PIL import ImageGrab
-from protocol import decode, describe, effective_auras
+from protocol import decode, describe_cast_only, effective_auras
 from state_store import StateStore
 from diagnostics import SessionLog
 from aura_catalog import AURAS, NATIVE_CONDITIONS
@@ -252,6 +252,7 @@ class Monitor:
         tk.Button(buttons, text="定位诊断", command=self.request_location).pack(side="left", padx=(0, 8))
         self.edit_button = tk.Button(buttons, text="查看／编辑 HUD", command=self.toggle_edit)
         self.edit_button.pack(side="left", padx=(0, 8))
+        tk.Button(buttons, text="查看奥冲对照", command=self.show_arcane_probe).pack(side="left", padx=(0, 8))
         tk.Button(buttons, text="关闭实验", command=self.close).pack(side="left")
         font_row = tk.Frame(self.root, bg="#102030"); font_row.pack(anchor="w", padx=16, pady=(0, 8))
         tk.Label(font_row, text="HUD 字号（像素，10～24）", bg="#102030", fg="white").pack(side="left")
@@ -331,8 +332,8 @@ class Monitor:
         summary = {"mode": obs.mode, "session": obs.session, "values": obs.values,
                    "resource_reasons": obs.resource_reasons, "skill_ids": obs.spells,
                    "skills": obs.skill_details, "public_aura_diagnostics": tuple((item[0], *v) for item, v in zip(AURAS, obs.auras)),
-                   "native_status":obs.native_status, "aura_states":effective_auras(obs),
-                   "resource_color_status":obs.resource_status, "resource_bands":obs.resource_bands, "power_type":obs.power_type,
+                   "native_status":obs.native_status, "aura_states":effective_auras(obs), "arcane_probe":obs.arcane_probe, "arcane_cdm":obs.arcane_cdm,
+                   "resource_color_status":obs.resource_status, "resource_bands":obs.resource_bands, "power_type":obs.power_type, "target_health_band":obs.target_health_band, "cast_signals":obs.cast_signals,
                    "skill_context":obs.skill_context, "cooldown_visual_status":obs.cooldown_visual_status,
                    "cooldown_visual":obs.cooldown_visual,
                    "action_batch":obs.batch[:6]+obs.batch[7:] if obs.batch else None,
@@ -362,12 +363,32 @@ class Monitor:
         self.native_style()
 
     def drag_start(self, event):
-        if self.editing: self.anchor = (event.x_root, event.y_root, *self.position)
+        if self.editing:
+            self.anchor = (event.x_root, event.y_root, *self.position)
+            return "break"
 
     def drag_move(self, event):
         if self.editing and hasattr(self, "anchor"):
             x, y, ox, oy = self.anchor
             self.position = (ox + event.x_root-x, oy + event.y_root-y)
+            if self.last_game_rect is not None:
+                left=self.last_game_rect[0]+self.position[0]
+                top=self.last_game_rect[1]+self.position[1]
+                self.hud_rect=(left,top,left+self.dimensions[0],top+self.dimensions[1])
+            return "break"
+
+    def show_arcane_probe(self):
+        if not self.editing:
+            self.toggle_edit()
+        if not self.editing:
+            return
+        self.latest=edit_preview_text(self.last_valid_text)
+        set_hud_text(self.label,self.latest); self.shown_text=self.latest
+        index=self.label.search("奥冲对照", "1.0", stopindex="end")
+        if index:
+            self.label.see(index)
+        else:
+            self.status.set("上次有效快照中没有奥冲对照，请先将游戏切到前台。")
 
     def resize_start(self, event):
         if self.editing: self.anchor = (event.x_root, event.y_root, *self.dimensions)
@@ -450,7 +471,7 @@ class Monitor:
                 if quality == "VALID":
                     self.batch_catalog.accept(obs,time.monotonic())
                     self.record_observation(obs)
-                self.latest = ("调试常显\n" if self.args.debug else "") + (describe(self.store.observation, self.batch_catalog if obs.batch else None, time.monotonic()) if quality == "VALID" else ("等待新心跳" if quality == "WAITING" else quality))
+                self.latest = ("调试常显\n" if self.args.debug else "") + (describe_cast_only(self.store.observation) if quality == "VALID" else ("等待新心跳" if quality == "WAITING" else quality))
                 if quality == "VALID": self.last_valid_text = self.latest
                 self.good += quality == "VALID"
                 self.visible = True
@@ -474,6 +495,7 @@ class Monitor:
 
     def render(self):
         start = time.perf_counter()
+        self.log.maintain()
         if time.monotonic() - self.log_time >= 60:
             self.log.write("heartbeat", attempts=self.capture_attempts, decoded=self.store.frames,
                            valid=self.good, invalid=self.invalid, expired=self.store.expired)

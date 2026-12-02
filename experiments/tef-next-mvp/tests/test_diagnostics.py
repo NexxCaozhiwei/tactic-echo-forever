@@ -1,6 +1,8 @@
 import json
 import sys
 from pathlib import Path
+from datetime import datetime, timezone, timedelta
+import os
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tek_lab"))
 from diagnostics import SessionLog
@@ -22,3 +24,20 @@ def test_log_cap_stops_and_reports(tmp_path):
     assert not log.write("oversize", value="文本")
     assert log.error == "LOG_CAPACITY_REACHED" and log.dropped == 1
     assert not log.write("again") and log.dropped == 2
+
+
+def test_prune_retains_five_minutes_across_sessions_and_preserves_other_files(tmp_path):
+    now=datetime.now(timezone.utc)
+    log=SessionLog(tmp_path)
+    old=now-timedelta(seconds=301)
+    recent=now-timedelta(seconds=299)
+    log.path.write_text(''.join(json.dumps({'time_utc':t.isoformat(),'event':'test'})+'\n' for t in (old,recent)),encoding='utf8')
+    previous=tmp_path/'tef-lab-20260101-120000-1234abcd.jsonl'
+    previous.write_text(json.dumps({'time_utc':old.isoformat()})+'\n',encoding='utf8')
+    os.utime(previous,(old.timestamp(),old.timestamp()))
+    unrelated=tmp_path/'other.jsonl'; unrelated.write_text('保留',encoding='utf8')
+    log.prune(now)
+    records=[json.loads(line) for line in log.path.read_text(encoding='utf8').splitlines()]
+    assert len(records)==1 and records[0]['time_utc']==recent.isoformat()
+    assert not previous.exists() and unrelated.read_text(encoding='utf8')=='保留'
+    assert log.write('after_prune')

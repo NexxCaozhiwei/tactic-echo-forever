@@ -2,8 +2,8 @@
 from dataclasses import dataclass
 from aura_catalog import AURAS, NATIVE_CONDITIONS
 from display_colors import decode_pixels
-from visual_colors import decode_colors, decode_cooldowns, decode_fixed_skills
-from resource_colors import decode_resources, LABELS
+from visual_colors import decode_colors, decode_cooldowns, decode_fixed_skills, decode_arcane_probe, decode_cast_signals
+from resource_colors import decode_resources, decode_target_health, LABELS
 
 CLASSES = {1: "战士", 2: "圣骑士", 3: "猎人", 4: "潜行者", 5: "牧师", 6: "死亡骑士",
            7: "萨满祭司", 8: "法师", 9: "术士", 10: "武僧", 11: "德鲁伊", 12: "恶魔猎手", 13: "唤魔师"}
@@ -33,6 +33,10 @@ class Observation:
     batch: tuple = ()
     fixed_skills: tuple = ()
     target_revision: int = 0
+    arcane_probe: tuple = ()
+    arcane_cdm: tuple = ()
+    target_health_band: int | None = None
+    cast_signals: tuple = ()
 
 
 def checksum(data):
@@ -107,7 +111,45 @@ def decode(image, size=3):
     cd_status=tuple(data[39:42]) if data[42]==1 else (0,0,0)
     cd_visual=decode_cooldowns(image,size,cd_status)
     fixed=decode_fixed_skills(image,size,batch[1]) if batch else ()
-    return Observation(session, tick, mode, v, ids, resource_reasons, skill_details, auras,data[19],native,tuple(data[22:25]),bands,data[25],contexts,cd_status,cd_visual,batch,fixed,target_revision)
+    return Observation(session, tick, mode, v, ids, resource_reasons, skill_details, auras,data[19],native,tuple(data[22:25]),bands,data[25],contexts,cd_status,cd_visual,batch,fixed,target_revision,decode_arcane_probe(image,size,ready=data[19]==1),decode_arcane_probe(image,size,ready=data[19]==1,start=890,count=4),decode_target_health(image,size,v[5]) if mode==1 else None,decode_cast_signals(image,size,valid=mode==1))
+
+def describe_cast_only(obs):
+    states=obs.cast_signals if len(obs.cast_signals)==126 else ("UNKNOWN",)*126
+    names={"YES":"普通读条","NO":"空闲","CHANNEL":"引导","UNKNOWN":"未知"}
+    def interval(items):
+        if any(x not in ("YES","NO") for x in items): return "未知"
+        if any(items[i]=="NO" and items[i+1]=="YES" for i in range(len(items)-1)): return "未知"
+        count=items.count("YES")
+        return ("≥6.0秒" if count==30 else f"{count*0.2:.1f}～{(count+1)*0.2:.1f}秒")
+    target=names.get(states[1],"未知") if obs.values[5]==1 else ("无目标" if obs.values[5]==0 else "未知")
+    active=states[1] in ("YES","CHANNEL") or (states[1]=="UNKNOWN" and states[124] in ("YES","CHANNEL"))
+    can={"YES":"可打断","NO":"不可打断"}.get(states[2],"未知") if active and obs.values[5]==1 else "不适用" if states[1]=="NO" and obs.values[5]==1 else "未知"
+    total=interval(states[3:33]); remaining=interval(states[33:63])
+    target_total=interval(states[64:94]); target_remaining=interval(states[94:124])
+    event_target=names.get(states[124],"未知") if obs.values[5]==1 else "未知"
+    event_interrupt={"YES":"可打断","NO":"不可打断"}.get(states[125],"未知") if obs.values[5]==1 else "未知"
+    title="TEF 状态观察｜校准数值（非真实读条）" if states[63]=="YES" else "TEF 状态观察｜施法"
+    return f"{title}\n自身：{names.get(states[0],'未知')}\n总时长：{total}\n剩余时间：{remaining}\n目标：{target}\n目标总时长：{target_total}\n目标剩余时间：{target_remaining}\n目标可打断：{can}\n目标事件：{event_target}｜打断事件：{event_interrupt}"
+
+
+def describe_aura_only(obs):
+    lines=["TEF 状态观察｜光环与奥冲", "连接：有效"]
+    band=obs.target_health_band
+    lines.append("目标生命："+("未知" if band is None else f"约{band*10}～{(band+1)*10}%"))
+    for record in effective_auras(obs):
+        value=record["value"]
+        if record["condition"]=="applications_at_least":
+            state="未知" if value is None else ("达到3层" if value else "未达到3层")
+        else:
+            state="未知" if value is None else ("存在" if value else "不存在")
+        lines.append(f"{record['name']} {record['spell_id']}：{state}")
+    labels={"MATCHED":"亮","UNMATCHED":"灭","UNKNOWN":"未知"}
+    states=obs.arcane_probe or ("UNKNOWN",)*10
+    lines.append("奥冲对照（匹配/≥1/≥2/≥3/≥4）：")
+    for name,start in (("有益",0),("有害",5)):
+        lines.append(name+"："+" / ".join(labels.get(x,"未知") for x in states[start:start+5]))
+    lines.append("CDM层数（≥1/≥2/≥3/≥4）："+" / ".join(labels.get(x,"未知") for x in (obs.arcane_cdm or ("UNKNOWN",)*4)))
+    return "\n".join(lines)
 
 
 def effective_auras(obs):
@@ -199,6 +241,11 @@ def describe(obs, batch=None, now=None):
             text="达到3层" if r["value"] else "未达到3层"
         kind="层数条件" if r["condition"]=="applications_at_least" else "存在状态"
         aura_items.append(f"【光环】{r['name']}｜ID {r['spell_id']}｜{kind}：{text}")
+    labels={"MATCHED":"亮","UNMATCHED":"灭","UNKNOWN":"未知"}
+    probe=obs.arcane_probe or ("UNKNOWN",)*10
+    aura_items.append("奥冲对照（匹配/≥1/≥2/≥3/≥4）：")
+    for name,start in (("有益",0),("有害",5)):
+        aura_items.append(name+"："+" / ".join(labels.get(x,"未知") for x in probe[start:start+5]))
     aura_text = "\n".join(aura_items)
     return (f"TEF 状态观察 | {'模拟' if obs.mode == 0 else '实机'}\n"
             f"连接：有效　未知字段：{unknown}\n"

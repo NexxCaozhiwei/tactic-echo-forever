@@ -5,9 +5,40 @@ from display_colors import GAMMAS,display_color
 PALETTE={"green":(40,255,40),"threshold":(40,255,40),
          "unmatched":(255,40,40),"unknown":(128,128,128)}
 
+def decode_cast_signals(image,size,valid=True):
+    if not valid: return ("UNKNOWN",)*126
+    from display_colors import palette
+    rgb=image.convert("RGB")
+    gamma=next((g for g in GAMMAS if all(
+        all(abs(a-b)<=2 for a,b in zip(rgb.getpixel((i*size+size//2,size//2)),palette(g)[v]))
+        for i,v in enumerate((84,83,76,9)))),None)
+    if gamma is None: return ("UNKNOWN",)*126
+    colors={"YES":display_color((40,255,40),gamma),"NO":display_color((255,40,40),gamma),"CHANNEL":display_color((40,100,255),gamma)}
+    result=[]
+    for index in range(895,1021):
+        pixel=rgb.getpixel(((index%32)*size+size//2,(index//32)*size+size//2))
+        matches=[k for k,v in colors.items() if close_color(pixel,v)]
+        result.append(matches[0] if len(matches)==1 else "UNKNOWN")
+    return tuple(result)
+
 
 def close_color(actual,expected,tolerance=18):
     return all(abs(a-b)<=tolerance for a,b in zip(actual,expected))
+
+def decode_arcane_probe(image,size,ready=True,start=880,count=10):
+    if not ready: return ("UNKNOWN",)*count
+    from display_colors import palette
+    rgb=image.convert("RGB")
+    gamma=next((g for g in GAMMAS if all(
+        all(abs(a-b)<=2 for a,b in zip(rgb.getpixel((i*size+size//2,size//2)),palette(g)[v]))
+        for i,v in enumerate((84,83,76,9)))),None)
+    if gamma is None: return ("UNKNOWN",)*count
+    green=display_color(PALETTE["green"],gamma); red=display_color(PALETTE["unmatched"],gamma)
+    result=[]
+    for index in range(start,start+count):
+        color=rgb.getpixel(((index%32)*size+size//2,(index//32)*size+size//2))
+        result.append("MATCHED" if close_color(color,green) else "UNMATCHED" if close_color(color,red) else "UNKNOWN")
+    return tuple(result)
 
 
 def decode_colors(image,size,ready=True):
