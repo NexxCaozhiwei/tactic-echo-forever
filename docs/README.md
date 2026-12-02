@@ -24,3 +24,7 @@
 - [策略生命周期说明](../Tactic%20Echo%20Forever/docs/STRATEGY_LIFECYCLE.md)。
 
 - [1.3.1基线](baselines/tef/BASELINE_1.3.1.md)：策略条件滚动区边框修复。
+
+## 第三方技术参考
+
+- [JAC技能与增益推荐资料](technical/jac-reference/README.md)：完整来源归档、数据快照、分析结论与后续接入设计；尚未接入运行时。

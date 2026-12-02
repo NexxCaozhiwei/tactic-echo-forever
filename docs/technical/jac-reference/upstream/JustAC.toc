@@ -1,0 +1,125 @@
+## Interface: 120105, 16001
+## Title: JustAC
+## Title-zhCN: JustAC 简易辅助战斗
+## Notes: Displays a queue of assisted highlight abilities with hotkeys
+## Notes-zhCN: 显示带有快捷键的辅助高亮技能队列
+## Author: wealdly, M.O.S.S
+## Version: 6.0.0
+## License: GPL-3.0-or-later
+## IconTexture: Interface/Icons/Ability_DualWield
+## SavedVariables: JustACDB JustACGlobal
+## OptionalDeps: Ace3, Masque, LibSharedMedia-3.0
+
+## X-Category: Combat
+## X-Curse-Project-ID: 1289544
+
+# Embedded Library Fallback
+Libs\\LibStub\\LibStub.lua
+Libs\\CallbackHandler-1.0\\CallbackHandler-1.0.xml
+Libs\\AceAddon-3.0\\AceAddon-3.0.xml
+Libs\\AceConsole-3.0\\AceConsole-3.0.xml
+Libs\\AceEvent-3.0\\AceEvent-3.0.xml
+Libs\\AceTimer-3.0\\AceTimer-3.0.xml
+Libs\\AceDB-3.0\\AceDB-3.0.xml
+Libs\\AceDBOptions-3.0\\AceDBOptions-3.0.xml
+Libs\\AceGUI-3.0\\AceGUI-3.0.xml
+Libs\\AceConfig-3.0\\AceConfig-3.0.xml
+Libs\\AceLocale-3.0\\AceLocale-3.0.xml
+Libs\\LibSharedMedia-3.0\\lib.xml
+Libs\\AceGUI-3.0-SharedMediaWidgets\\widget.xml
+Libs\\LibDataBroker-1.1\\LibDataBroker-1.1.lua
+Libs\\LibDBIcon-1.0\\lib.xml
+
+# Locales
+Locales\enUS.lua
+Locales\deDE.lua
+Locales\frFR.lua
+Locales\ruRU.lua
+Locales\esES.lua
+Locales\esMX.lua
+Locales\ptBR.lua
+Locales\itIT.lua
+Locales\zhCN.lua
+Locales\zhTW.lua
+Locales\koKR.lua
+
+# Core Data  (no inter-module deps)
+SpellDB.lua
+RotationImport.lua
+Data\SpellCategories.lua
+Data\SpellArchetypes.lua
+Data\InterruptAbilities.lua
+Data\RangeReferences.lua
+Data\HealingItems.lua
+Data\PrecombatBuffs.lua
+Data\SpellCooldowns.lua
+Data\AuraStacks.lua
+Data\SelfAuras.lua
+Data\SpellTransforms.lua
+Data\TargetDots.lua
+Data\ChanneledSpells.lua
+Data\SimcRotations.lua
+Data\AssistedCombatOrder.lua
+Data\Forever\Rotations.lua
+Data\CCBreakers.lua
+Data\Forever\Defaults.lua
+Data\Forever\Consumables.lua
+BlizzardAPI.lua
+BlizzardAPI\CooldownTracking.lua
+BlizzardAPI\SecretValues.lua
+BlizzardAPI\SpellQuery.lua
+BlizzardAPI\StateHelpers.lua
+
+# State / Cache  (BlizzardAPI → FormCache → MacroParser → ActionBarScanner → RedundancyFilter → SpellQueue)
+FormCache.lua
+FightWindow.lua
+MacroParser.lua
+ActionBarScanner.lua
+RedundancyFilter.lua
+DotTracker.lua
+MaintenanceTracker.lua
+CdmAdvisor.lua
+SpellQueue.lua
+
+# UI  (UIAnimations → UIHealthBar/CastInterruptTracker → UIFrameFactory → UISootheCue/UIMaintenanceAura → UIRenderer → UINameplateOverlay)
+UI\UIAnimations.lua
+UI\UIHealthBar.lua
+UI\CastInterruptTracker.lua
+UI\UIFrameFactory.lua
+UI\UISootheCue.lua
+UI\UIMaintenanceAura.lua
+UI\UIRenderer.lua
+UI\UINameplateOverlay.lua
+UI\UIPrecombatOverlay.lua
+
+# Engines  (depend on full UI stack)
+DefensiveEngine.lua
+GapCloserEngine.lua
+PrecombatEngine.lua
+DebugCommands.lua
+DebugHUD.lua
+
+# Options
+Options\Widgets.lua
+Options\ListWidget.lua
+Options\PriorityList.lua
+Options\SpellSearch.lua
+Options\SpellLists.lua
+Options\LiveSearchPopup.lua
+Options\General.lua
+Options\StandardQueue.lua
+Options\Offensive.lua
+Options\CustomQueue.lua
+Options\Overlay.lua
+Options\Display.lua
+Options\Abilities.lua
+Options\Defensives.lua
+Options\GapClosers.lua
+Options\Labels.lua
+Options\Profiles.lua
+Options\Core.lua
+
+# Entry Point
+TargetFrameAnchor.lua
+KeyPressDetector.lua
+JustAC.lua

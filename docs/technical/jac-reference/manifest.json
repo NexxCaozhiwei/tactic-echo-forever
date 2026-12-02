@@ -1,0 +1,240 @@
+{
+  "source_path": "C:\\Program Files (x86)\\World of Warcraft\\_cn_beta_\\Interface\\AddOns\\JustAC.zip",
+  "archive": "JustAC-6.0.0.original.zip",
+  "archive_sha256": "2f63b503ffd92c19261f26b0fb4625ad01472d113efbcd15b501fb80de79805b",
+  "version_from_toc": "6.0.0",
+  "import_date": "2026-10-20",
+  "mode": "reference_only",
+  "files": [
+    {
+      "path": "ActionBarScanner.lua",
+      "bytes": 64342,
+      "sha256": "3a28ee847e0f5087553e7517f2e2fdca81854e3aefb15482d97bb7e5ee107892"
+    },
+    {
+      "path": "BlizzardAPI.lua",
+      "bytes": 6908,
+      "sha256": "22ae8f1fe2d4254b752a7c3c403fb464a9f4634a43164c3d4280b6ce7a4df6f3"
+    },
+    {
+      "path": "BlizzardAPI/CooldownTracking.lua",
+      "bytes": 39165,
+      "sha256": "a9de37b1d4c30641c96b06de9526925f6ee98b590622eea4e5d6442db1d359b8"
+    },
+    {
+      "path": "BlizzardAPI/SecretValues.lua",
+      "bytes": 18649,
+      "sha256": "bb308797f29c083799e71bc91c1ae058a9d211f49d527f0e370d6f5fc67bdc1d"
+    },
+    {
+      "path": "BlizzardAPI/SpellQuery.lua",
+      "bytes": 33165,
+      "sha256": "6e093c8dd626ee1c456b8f5664e27f02b29a3089fcc8a2ed79d5ebf38f79966c"
+    },
+    {
+      "path": "BlizzardAPI/StateHelpers.lua",
+      "bytes": 127586,
+      "sha256": "a2cf1fc035f2b54082213cf6e4852911b0ef18910fe308d1d1d1799a2b137d34"
+    },
+    {
+      "path": "CdmAdvisor.lua",
+      "bytes": 22613,
+      "sha256": "e99a50bdd0048b9b84612b1a7a70c421506af950d9717b6f94c61b1a190f0c62"
+    },
+    {
+      "path": "Data/AssistedCombatOrder.lua",
+      "bytes": 16276,
+      "sha256": "6bad65e766ec19dfce0e86b2a454715c08fc0d414d3f5af5440e1615208cef4c"
+    },
+    {
+      "path": "Data/AuraStacks.lua",
+      "bytes": 1809,
+      "sha256": "8c8b25017e333a4964e5f1c48ef1c04ceab33da190b875952526cda57f12e8a9"
+    },
+    {
+      "path": "Data/CCBreakers.lua",
+      "bytes": 10099,
+      "sha256": "d8f6ca8bcfab2821f9a98b31b63605f04997e5d1d1fc634573d32da1e7dba6f9"
+    },
+    {
+      "path": "Data/ChanneledSpells.lua",
+      "bytes": 2879,
+      "sha256": "63fa202520570691ca43535dce0f9414232aa42a998d3747a9724732a3451d06"
+    },
+    {
+      "path": "Data/Forever/Consumables.lua",
+      "bytes": 45522,
+      "sha256": "12b19d9e73c9e1554ca3332334bbe91bbc984c6fa3184b5266fd471c1dd0f404"
+    },
+    {
+      "path": "Data/Forever/Defaults.lua",
+      "bytes": 29817,
+      "sha256": "143fba6750c16322cd44d2c6fc45164a9dcb3754c49c58786256d91c4ceaba4d"
+    },
+    {
+      "path": "Data/Forever/Rotations.lua",
+      "bytes": 60416,
+      "sha256": "3febf631366848e05d58e3a7ba629f2a6aa545022dc0f8ac2d8adc485f618706"
+    },
+    {
+      "path": "Data/HealingItems.lua",
+      "bytes": 7611,
+      "sha256": "b9194bb00682e4f0baea12873f6310a33bc42a4610eed462b8c2d90befc29ab9"
+    },
+    {
+      "path": "Data/InterruptAbilities.lua",
+      "bytes": 10145,
+      "sha256": "36301e8ed96b95bfdaf6ab2cf89fe311963fe030aa825660ef8321799adbb547"
+    },
+    {
+      "path": "Data/PrecombatBuffs.lua",
+      "bytes": 59369,
+      "sha256": "4e8a6228f47147caf5dbe8ba1ffdcca8b455b31c940bd3186adcb34496dc7fae"
+    },
+    {
+      "path": "Data/RangeReferences.lua",
+      "bytes": 6604,
+      "sha256": "8a19e8b3b24b08acc676602ef20796a373712ed5492005f8f19c2c088bd57494"
+    },
+    {
+      "path": "Data/SelfAuras.lua",
+      "bytes": 77852,
+      "sha256": "bf6c7db82f3379919fbc0d2d65ad5fe6323748d852c922420dcea588c423f223"
+    },
+    {
+      "path": "Data/SimcRotations.lua",
+      "bytes": 183345,
+      "sha256": "e5a61b3b38747bcab80d1eb338cc8166f50d25cc175ab80fe997d78526f1c3e9"
+    },
+    {
+      "path": "Data/SpellArchetypes.lua",
+      "bytes": 166402,
+      "sha256": "f79e31e5c781ddc18d0b0aeaba1a1d5dff0bfe5b78f9d581a879bbe4d34dfa98"
+    },
+    {
+      "path": "Data/SpellCategories.lua",
+      "bytes": 28078,
+      "sha256": "3caa7af5108a7fd5d230b9d462f7531a0cc555b4b737f24940ca7c03cb2290d1"
+    },
+    {
+      "path": "Data/SpellCooldowns.lua",
+      "bytes": 84838,
+      "sha256": "9cd1af0267540ab107ed1d241da52969ac8f784cc061b13c1051f20160c4a18f"
+    },
+    {
+      "path": "Data/SpellTransforms.lua",
+      "bytes": 17376,
+      "sha256": "3ab717ff5f1c525b12650d1016129197e4746e8542a5abbe63b3d37ef60867fb"
+    },
+    {
+      "path": "Data/TargetDots.lua",
+      "bytes": 3185,
+      "sha256": "a8a4d778d40d3d81138b72a322940197734370268481666cc9f1435ffd132084"
+    },
+    {
+      "path": "DebugCommands.lua",
+      "bytes": 579528,
+      "sha256": "4f5e8380f65c11ac3644fbe3fddc065e32c960e8a230c27eeb38fe823236990f"
+    },
+    {
+      "path": "DebugHUD.lua",
+      "bytes": 4852,
+      "sha256": "e9df5f0335a70ed59a23997eb42e96cea346f3a07a0b89b1bf7a56e450b650bc"
+    },
+    {
+      "path": "DefensiveEngine.lua",
+      "bytes": 77714,
+      "sha256": "aa64411f13abff9d93aadae19fd15c180e7b20f5d75e89d11840b094c2b8e7d5"
+    },
+    {
+      "path": "DotTracker.lua",
+      "bytes": 21456,
+      "sha256": "70373ee37da0fe36d1a70d6ae5cedf74f7364a5a3a4891a5ffdb8877cb6b05e4"
+    },
+    {
+      "path": "FightWindow.lua",
+      "bytes": 7686,
+      "sha256": "39bb6d8a29edadb9b0f632b4a6efc1ee045d9150250a6543bd3ace56435b9b94"
+    },
+    {
+      "path": "FormCache.lua",
+      "bytes": 8032,
+      "sha256": "338be781ccbb16f6486d05455a985cbb3bde90021b3bcd52eb9ffcbff3d14baa"
+    },
+    {
+      "path": "GapCloserEngine.lua",
+      "bytes": 19195,
+      "sha256": "41ab4ac130a3cde54352d66a5327babfdfd33d60dac760120ed28f334fa7941d"
+    },
+    {
+      "path": "JustAC.lua",
+      "bytes": 129171,
+      "sha256": "a20d8fb17408587f02949f09449b36c951b835952bdf5fc86bb4639430f76ac3"
+    },
+    {
+      "path": "JustAC.toc",
+      "bytes": 3294,
+      "sha256": "64dd3ce44c5dfc5e6fdf895a907ab2816bdfd494d0dada3c4489c4a4d4267539"
+    },
+    {
+      "path": "KeyPressDetector.lua",
+      "bytes": 12602,
+      "sha256": "2cc0d130925042cd09f0e9b07ba9b3d6785412aff289dc7a658882b134d74493"
+    },
+    {
+      "path": "LICENSE",
+      "bytes": 4468,
+      "sha256": "9beb33d78c25e52139bc3d65978e7c35f7d2ce243c951afe282b0652abbfee3c"
+    },
+    {
+      "path": "MacroParser.lua",
+      "bytes": 27039,
+      "sha256": "3972d106069832d4dd062679b9d35c64e40aa1135503dedf797fe0a040d1dce8"
+    },
+    {
+      "path": "MaintenanceTracker.lua",
+      "bytes": 79254,
+      "sha256": "bd89876f5aabb3afc979f6cd78a18f9faff36051125adf06cd35344827b8e9e1"
+    },
+    {
+      "path": "PrecombatEngine.lua",
+      "bytes": 55471,
+      "sha256": "f8f66f712fe22205110a29776dbb3f98650e2249bcc972e927c1174aeffe4798"
+    },
+    {
+      "path": "RedundancyFilter.lua",
+      "bytes": 76794,
+      "sha256": "391179bf697eff93c43f2635236d1853d5b7ff7dc4daff55c995c08dd749d4d0"
+    },
+    {
+      "path": "RotationImport.lua",
+      "bytes": 29191,
+      "sha256": "9bafdfb2da354be01ad5d84e773429221b438c97d30c1638a272f7dc596173cc"
+    },
+    {
+      "path": "SpellDB.lua",
+      "bytes": 132666,
+      "sha256": "bba7c2486b20e756c9d75b056a5b4306a7e98f0cf2cc57a9c84cb28de9bc99b4"
+    },
+    {
+      "path": "SpellQueue.lua",
+      "bytes": 161710,
+      "sha256": "7f996420c9c92610f7084f481f95eb5fa0215b222bb6475e5ab099e2a7e795be"
+    },
+    {
+      "path": "TargetFrameAnchor.lua",
+      "bytes": 12944,
+      "sha256": "9353f98c10cbcc76a9d80d0c65ea9279c72af7b7193152300cb8bf6fceb7dd51"
+    },
+    {
+      "path": "UI/CastInterruptTracker.lua",
+      "bytes": 28568,
+      "sha256": "a323726d59b9bdd74c243190c532f7fc5ab6d73c5fb653f6598d6e75f8d1858c"
+    },
+    {
+      "path": "addon_version.txt",
+      "bytes": 6,
+      "sha256": "cfd71bad66fd38afed7275c053ec6386f60d776b95ba14b3359031ed55da37a2"
+    }
+  ]
+}
