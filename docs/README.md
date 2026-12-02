@@ -1,5 +1,7 @@
 # TEF文档
 
+- [TEF Next 实验技术路线汇总](../experiments/tef-next-mvp/docs/TECHNICAL_ROUTES.md)：汇总实验状态、AP传输、实机证据和待验证项目。
+
 - [设置界面紧凑化与拖动验收](UI_COMPACT_2026-11-05.md)
 - [2026年10月26日代码审计](audits/2026-10-26/REPORT.md)
 - [本轮修复与验收记录](audits/2026-10-26/REPAIRS.md)

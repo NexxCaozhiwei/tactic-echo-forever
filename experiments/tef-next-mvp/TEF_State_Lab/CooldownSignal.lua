@@ -6,7 +6,7 @@ for i=1,3 do
     local t=lab.SignalFrame:CreateTexture(nil,"OVERLAY")
     t:SetTexture("Interface/Buttons/WHITE8X8"); textures[i]=t
 end
-for i=1,720 do
+for i=1,384 do
     local t=lab.SignalFrame:CreateTexture(nil,"OVERLAY")
     t:SetTexture("Interface/Buttons/WHITE8X8"); batchTextures[i]=t
 end
@@ -16,11 +16,15 @@ function D.layout(units)
         t:ClearAllPoints(); t:SetPoint("TOPLEFT",lab.SignalFrame,"TOPLEFT",(13+i)*cell,-4*cell); t:SetSize(cell,cell)
     end
     for i,t in ipairs(batchTextures) do
-        local index=159+i
+        local index=math.floor((i-1)/4)*8+4+(i-1)%4
+        index=index<720 and 160+index or 1024+index-720
         t:ClearAllPoints(); t:SetPoint("TOPLEFT",lab.SignalFrame,"TOPLEFT",(index%32)*cell,-math.floor(index/32)*cell); t:SetSize(cell,cell)
     end
 end
 local function gray(t) t:SetVertexColor(128/255,128/255,128/255,1) end
+function D.invalidateTarget()
+    for i=4,#batchTextures,4 do gray(batchTextures[i]) end
+end
 local function publicObject(v)
     if type(issecretvalue)~="function" then return false end
     local ok,secret=pcall(issecretvalue,v)
@@ -42,6 +46,21 @@ local function paintCooldown(t,id)
     end)
     if not ok then gray(t) end
     return ok
+end
+local function paintActionCooldown(t,slot)
+    local ok=pcall(function()
+        if not activeColor then
+            activeColor=CreateColor(1,40/255,40/255,1)
+            inactiveColor=CreateColor(40/255,1,40/255,1)
+        end
+        if type(C_ActionBar)~="table" or type(C_ActionBar.GetActionCooldownDuration)~="function" then error("ACTION_COOLDOWN_UNAVAILABLE") end
+        local duration=C_ActionBar.GetActionCooldownDuration(slot,true)
+        if not publicObject(duration) then error("ACTION_DURATION_UNAVAILABLE") end
+        local color=C_CurveUtil.EvaluateColorFromBoolean(duration:IsActive(),activeColor,inactiveColor)
+        if not publicObject(color) then error("ACTION_COLOR_UNAVAILABLE") end
+        t:SetVertexColor(color:GetRGBA())
+    end)
+    if not ok then gray(t) end
 end
 function D.update(mode,ids)
     for i,t in ipairs(textures) do
@@ -73,15 +92,31 @@ end
 function D.updateBatch(rows,revision)
     if lastRevision~=revision then
         for _,t in ipairs(batchTextures) do gray(t) end
-        lastRevision=revision; group=0
+        lastRevision=revision; group=0; D.buttonGroup=0
     end
     local groups=math.max(1,math.ceil(#rows/30))
     group=group%groups+1
-    local first=(group-1)*30+1
-    for i=first,math.min(first+29,#rows) do
+    D.buttonGroup=((D.buttonGroup or 0)%4)+1
+    local first=(D.buttonGroup-1)*24+1
+    local buttons=lab.ActionCatalog and lab.ActionCatalog.buttons or {}
+    for i=first,math.min(first+23,96) do
         local base=(i-1)*4
-        local id=rows[i].id
+        local button=buttons[i]; local id=button and button.id
         for j=1,4 do gray(batchTextures[base+j]) end
+        if id and button.item then
+            local action=type(C_ActionBar)=="table" and C_ActionBar or {}
+            paintActionCooldown(batchTextures[base+1],button.slot)
+            local usable=action.IsUsableAction or IsUsableAction
+            if type(usable)=="function" then
+                local ok,value,shortage=pcall(usable,button.slot)
+                if ok then paintBoolean(batchTextures[base+2],value,false); paintBoolean(batchTextures[base+3],shortage,true) end
+            end
+            local range=action.IsActionInRange or IsActionInRange
+            if type(range)=="function" then
+                local ok,value=pcall(range,button.slot,"target")
+                if ok then paintBoolean(batchTextures[base+4],value,false) end
+            end
+        elseif id then
         paintCooldown(batchTextures[base+1],id)
         if type(C_Spell)=="table" and type(C_Spell.IsSpellUsable)=="function" then
             local ok,usable,shortage=pcall(C_Spell.IsSpellUsable,id)
@@ -90,6 +125,7 @@ function D.updateBatch(rows,revision)
         if type(C_Spell)=="table" and type(C_Spell.IsSpellInRange)=="function" then
             local ok,range=pcall(C_Spell.IsSpellInRange,id,"target")
             if ok then paintBoolean(batchTextures[base+4],range,false) end
+        end
         end
     end
     return group

@@ -15,19 +15,27 @@ import win32con
 import win32gui
 import win32process
 from PIL import ImageGrab
-from protocol import decode, describe_cast_only, effective_auras
+from protocol import decode, describe_cast_only, describe_aura_only, effective_auras
 from state_store import StateStore
 from diagnostics import SessionLog
+from environment_state import EnvironmentState
 from aura_catalog import AURAS, NATIVE_CONDITIONS
 from visual_colors import condition_states
 from locator import locate_matrix
 from layout import apply_fixed_layout
-from batch_catalog import BatchCatalog
+from batch_catalog import BatchCatalog, describe_bindings
+from name_catalog import NameCatalog
 
 
 HUD_FONT_DEFAULT = 12
 HUD_FONT_MIN = 10
 HUD_FONT_MAX = 24
+
+SLOT_KEYS = {1:'Q',2:'E',3:'R',4:'F',5:'1',6:'2',7:'3',8:'4',9:'5',10:'Z',11:'X',12:'C',13:'V',14:'T',15:'G',16:'F1',17:'F2',18:'F3',19:'F4',20:'`',24:'6',25:'7',26:'8',27:'9',28:'0',29:'-',30:'='}
+
+def slot_key(token):
+    base = SLOT_KEYS.get(token % 64)
+    return (('', 'ALT-', 'CTRL-', 'SHIFT-')[token // 64] + base) if base and 0 <= token < 256 else None
 
 
 def create_hud_text(parent, font_size=HUD_FONT_DEFAULT):
@@ -193,7 +201,7 @@ class Monitor:
         self.args = args
         self.root = tk.Tk()
         self.root.title("TEF 状态实验控制台")
-        self.root.geometry("720x450")
+        self.root.geometry("720x540")
         self.root.minsize(660,400)
         self.root.configure(bg="#102030")
         self.root.protocol("WM_DELETE_WINDOW", self.close)
@@ -214,7 +222,7 @@ class Monitor:
         self.label.bind("<ButtonPress-3>", self.resize_start)
         self.label.bind("<B3-Motion>", self.resize_move)
         self.status = tk.StringVar(value="等待游戏窗口")
-        self.location_status = tk.StringVar(value="固定读取：同一AP矩阵(16,128)，32×32格，每格3×3像素")
+        self.location_status = tk.StringVar(value="固定读取：同一AP矩阵(16,128)，32×35格，每格3×3像素")
         self.position = (160, 60)
         self.dimensions = (800, 620)
         self.editing = False
@@ -222,10 +230,13 @@ class Monitor:
         self.last_game_rect = None
         self.latest = "等待观察"
         self.last_valid_text = ""
+        self.last_valid_obs = None
         self.shown_text = ""
         self.fresh = Freshness()
         self.store = StateStore()
         self.batch_catalog = BatchCatalog()
+        self.name_catalog = NameCatalog()
+        self.environment = EnvironmentState()
         self.samples = {"capture": [], "decode": [], "render": []}
         self.good = self.invalid = self.errors = 0
         self.capture_attempts = 0
@@ -261,6 +272,13 @@ class Monitor:
         font_entry.pack(side="left", padx=8)
         font_entry.bind("<Return>", lambda event: self.apply_font_size())
         tk.Button(font_row, text="应用字号", command=self.apply_font_size).pack(side="left")
+        tk.Label(font_row, text="  测试技能 ID", bg="#102030", fg="white").pack(side="left")
+        self.expected_spell=tk.StringVar(value="")
+        tk.Entry(font_row, width=10, textvariable=self.expected_spell).pack(side="left", padx=6)
+        view_row=tk.Frame(self.root,bg="#102030"); view_row.pack(anchor="w",padx=16,pady=(0,4))
+        tk.Label(view_row,text="HUD 内容",bg="#102030",fg="white").pack(side="left")
+        self.hud_view=tk.StringVar(value="动作与按键")
+        tk.OptionMenu(view_row,self.hud_view,"动作与按键","目标与人数","施法","光环").pack(side="left",padx=6)
         self.font_status = tk.StringVar(value=font_message)
         tk.Label(self.root, textvariable=self.font_status, bg="#102030", fg="#ffe28a", anchor="w").pack(fill="x", padx=16)
         tk.Label(self.root, textvariable=self.location_status, bg="#102030", fg="#7de3ce", anchor="w",
@@ -315,7 +333,7 @@ class Monitor:
         self.status.set("界面回调异常：" + exc_type.__name__)
 
     def note(self, status, reason=""):
-        if status != "VALID": self.log_snapshot = None; self.color_snapshot = None; self.batch_catalog.clear()
+        if status != "VALID": self.log_snapshot = None; self.color_snapshot = None; self.batch_catalog.clear(); self.environment.clear()
         state = (status, reason)
         if state != self.log_state:
             self.log.write("frame_state", status=status, reason=reason)
@@ -337,7 +355,7 @@ class Monitor:
                    "skill_context":obs.skill_context, "cooldown_visual_status":obs.cooldown_visual_status,
                    "cooldown_visual":obs.cooldown_visual,
                    "action_batch":obs.batch[:6]+obs.batch[7:] if obs.batch else None,
-                   "fixed_skill_observations":fixed, "target_revision":obs.target_revision}
+                   "fixed_skill_observations":fixed, "target_revision":obs.target_revision, "environment_page":obs.environment_page, "environment_pages":self.environment.values(time.monotonic()), "action_buttons":obs.action_buttons, "object_names":{f'{"item" if item else "spell"}:{id_}':name for (item,id_),name in self.name_catalog.names.items()}, "slot_keys":{str(i+1):slot_key(t) for i,t in enumerate(obs.slot_tokens) if slot_key(t)}, "binding_catalog":[{"spell_id":r.spell_id,"name":r.name,"bindings":r.bindings} for r in self.batch_catalog.ordered()]}
         if summary != self.log_snapshot:
             self.log.write("observation", **summary)
             self.log_snapshot = summary
@@ -353,6 +371,46 @@ class Monitor:
         win32gui.SetWindowLong(hwnd, win32con.GWL_EXSTYLE, style)
         win32gui.SetWindowPos(hwnd, win32con.HWND_TOPMOST, 0, 0, 0, 0,
                               win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_NOACTIVATE | win32con.SWP_FRAMECHANGED)
+
+    def binding_text(self,now):
+        rows=self.batch_catalog.ordered()
+        tokens=self.store.observation.slot_tokens if self.store.observation else ()
+        current=self.environment.values(now).get(14)
+        if current==0: current_text="空闲"
+        elif current==254: current_text="当前技能不在已确认动作栏目录"
+        elif current is None or current==4095: current_text="未知"
+        else:
+            row=self.batch_catalog.rows.get(current)
+            current_text=(f"{self.name_catalog.get(False,row.spell_id) or row.name or '名称未知'}（ID {row.spell_id}）：{describe_bindings(row.bindings)}" if row else "等待技能身份")
+        value=self.expected_spell.get().strip()
+        if not value: expected="未输入测试技能 ID"
+        elif not value.isascii() or not value.isdigit() or not 1<=int(value)<=16777215: expected="技能 ID 无效"
+        else:
+            spell=int(value); row=next((r for r in rows if r.spell_id==spell),None)
+            expected=f"{self.name_catalog.get(False,spell) or row.name or '名称未知'}（ID {spell}）：{describe_bindings(row.bindings)}" if row else "未确认该精确 ID 的动作栏身份"
+        lines=['TEF 状态观察｜动作与按键',f'当前施法：{current_text}',f'测试技能：{expected}',f'动作栏目录：{len(rows)}/{self.batch_catalog.total}（宏未解析 {self.batch_catalog.macros}）']
+        if tokens:
+            lines.append('动作按钮：技能 ID / 按键（? 为未确认）：')
+            for i,(spell,key,states,is_macro,is_item) in enumerate(self.store.observation.action_buttons):
+                if spell or key:
+                    row=next((r for r in rows if r.spell_id==spell),None) if not is_item else None
+                    name=self.name_catalog.get(is_item,spell) or (row.name if row and row.name else ('物品名称加载中' if is_item else '名称待同步'))
+                    def flag(v,yes,no): return yes if v is True else no if v is False else '?'
+                    cd,usable,shortage,rng=states
+                    prefix=('物品·' if is_item else ('宏·' if is_macro else '技能·')) if spell else ''
+                    lines.append(f'栏{i//12+1}-{i%12+1}：{prefix}{name if spell else "动作未知"} ID {spell or "?"} / {slot_key(key) or "?"}　{flag(cd,"冷却中","冷却结束")} {flag(usable,"可用","不可用")} {flag(shortage,"资源不足","资源足够")} {flag(rng,"范围内","范围外")}')
+        else:
+            lines.append('槽位按键：等待完整校验；请更新实验插件并重新加载')
+        lines.append('技能身份及对应按键（分片接收）：')
+        lines += [f'{self.name_catalog.get(False,r.spell_id) or r.name or "名称未知"}｜ID {r.spell_id}｜{describe_bindings(r.bindings)}' for r in rows]
+        return '\n'.join(lines)
+
+    def view_text(self,obs,now):
+        view=self.hud_view.get()
+        if view=="目标与人数": return self.environment.describe(now)
+        if view=="施法": return describe_cast_only(obs)
+        if view=="光环": return describe_aura_only(obs)
+        return self.binding_text(now)
 
     def toggle_edit(self):
         if not self.editing and self.last_game_rect is None and not self.args.debug:
@@ -378,11 +436,14 @@ class Monitor:
             return "break"
 
     def show_arcane_probe(self):
+        self.hud_view.set("光环")
         if not self.editing:
             self.toggle_edit()
         if not self.editing:
             return
-        self.latest=edit_preview_text(self.last_valid_text)
+        snapshot=describe_aura_only(self.last_valid_obs) if self.last_valid_obs is not None else ""
+        self.last_valid_text=snapshot
+        self.latest=edit_preview_text(snapshot)
         set_hud_text(self.label,self.latest); self.shown_text=self.latest
         index=self.label.search("奥冲对照", "1.0", stopindex="end")
         if index:
@@ -426,7 +487,7 @@ class Monitor:
                     rect = (0, 0, win32api.GetSystemMetrics(0), win32api.GetSystemMetrics(1))
                 x, y = rect[0] + self.args.x, rect[1] + self.args.y
                 s = self.args.size
-                area = (x, y, x+32*s, y+32*s)
+                area = (x, y, x+32*s, y+35*s)
                 searching = self.locate_requested and time.monotonic() >= self.next_locate_at
                 if searching:
                     self.visible = False
@@ -452,7 +513,7 @@ class Monitor:
                     ax, ay, s, obs = locate_matrix(image)
                     if (ax,ay,s) != (self.args.x,self.args.y,self.args.size):
                         raise ValueError(f"发现旧位置({ax},{ay})、格宽{s}；请重载新版插件，固定位置应为(16,128)、3像素")
-                    area = (rect[0]+ax,rect[1]+ay,rect[0]+ax+32*s,rect[1]+ay+32*s)
+                    area = (rect[0]+ax,rect[1]+ay,rect[0]+ax+32*s,rect[1]+ay+35*s)
                     if overlaps(area,hudrect):
                         raise ValueError("实验矩阵被HUD覆盖，请移动HUD后重试")
                     self.args.x,self.args.y,self.args.size = ax,ay,s
@@ -470,9 +531,11 @@ class Monitor:
                 self.note(quality)
                 if quality == "VALID":
                     self.batch_catalog.accept(obs,time.monotonic())
+                    self.name_catalog.accept(obs)
+                    self.environment.accept(obs,time.monotonic())
                     self.record_observation(obs)
-                self.latest = ("调试常显\n" if self.args.debug else "") + (describe_cast_only(self.store.observation) if quality == "VALID" else ("等待新心跳" if quality == "WAITING" else quality))
-                if quality == "VALID": self.last_valid_text = self.latest
+                self.latest = ("调试常显\n" if self.args.debug else "") + (self.view_text(self.store.observation,time.monotonic()) if quality == "VALID" else ("等待新心跳" if quality == "WAITING" else quality))
+                if quality == "VALID": self.last_valid_text = self.latest; self.last_valid_obs=self.store.observation
                 self.good += quality == "VALID"
                 self.visible = True
                 self.hud_rect = hudrect

@@ -6,7 +6,9 @@
 ## OptionalDeps: Blizzard_AuraContainer
 Aura.lua
 PixelGeometry.lua
+MacroSources.lua
 ActionCatalog.lua
+Environment.lua
 Core.lua
 ColorSignal.lua
 ResourceSignal.lua

@@ -24,14 +24,14 @@ def locate_matrix(image, max_hits=128):
                 for dy in range(size):
                     for dx in range(size):
                         x, y = hx-dx, hy-dy
-                        if x<0 or y<0 or x+32*size>rgb.width or y+32*size>rgb.height:
+                        if x<0 or y<0 or x+32*size>rgb.width or y+35*size>rgb.height:
                             continue
                         if not all(all(abs(a-b)<=2 for a,b in zip(
                             rgb.getpixel((x+i*size+size//2,y+size//2)), table[value]))
                             for i,value in enumerate((84,83,76,9))):
                             continue
                         try:
-                            obs = decode(rgb.crop((x,y,x+32*size,y+32*size)),size)
+                            obs = decode(rgb.crop((x,y,x+32*size,y+35*size)),size)
                         except ValueError:
                             continue
                         return x,y,size,obs

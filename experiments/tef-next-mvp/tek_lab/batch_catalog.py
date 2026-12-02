@@ -1,6 +1,22 @@
 """轮询动作栏目录，区分身份、名称片段与逐技能状态时效。"""
 from dataclasses import dataclass
 
+def describe_bindings(raw):
+    if not raw or raw=='?': return '未知（未确认有效绑定）'
+    try:
+        items=raw.split(';'); partial=items[-1]=='*'
+        if partial: items.pop()
+        result=[]
+        for item in items:
+            slot,encoded=item.split(':',1)
+            number=int(slot)
+            if not 1<=number<=180 or not encoded or len(encoded)>64: return '未知（数据无效）'
+            key=bytes.fromhex(encoded).decode('utf-8')
+            if not key: return '未知（数据无效）'
+            result.append(f'{key}（槽{number}）')
+        return '、'.join(result)+('（仅列出前三项）' if partial else '') if result else '未知'
+    except (ValueError, UnicodeError): return '未知（数据无效）'
+
 @dataclass
 class BatchRow:
     index: int
@@ -9,6 +25,7 @@ class BatchRow:
     obs: object
     slot: int
     observed_at: float
+    bindings: str | None = None
 
 class BatchCatalog:
     def __init__(self):
@@ -64,18 +81,22 @@ class BatchCatalog:
             if old and old.spell_id!=id_:
                 # 同一目录代次不得复用槽位；丢弃整份目录等待新代次。
                 self.clear(); return
-            self.rows[index]=BatchRow(index,id_,old.name if old else None,obs,slot,now)
+            self.rows[index]=BatchRow(index,id_,old.name if old else None,obs,slot,now,old.bindings if old else None)
         if which:
             index=start+which-1
             row=self.rows.get(index)
-            key=(index,row.spell_id,length) if row else None
+            is_binding=part>=128
+            part=part%128
+            key=(index,row.spell_id,length,is_binding) if row else None
             if key:
                 parts=self.parts.setdefault(key,{})
                 parts[part]=payload[:min(12,length-part*12)]
                 count=(length+11)//12
                 if all(n in parts for n in range(count)):
-                    try: row.name=b"".join(parts[n] for n in range(count)).decode("utf-8")
-                    except UnicodeDecodeError: row.name=None
+                    try: text=b"".join(parts[n] for n in range(count)).decode("utf-8")
+                    except UnicodeDecodeError: text=None
+                    if is_binding: row.bindings=text
+                    else: row.name=text
 
     def ordered(self):
         return tuple(self.rows[i] for i in sorted(self.rows))

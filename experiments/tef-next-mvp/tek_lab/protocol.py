@@ -37,6 +37,10 @@ class Observation:
     arcane_cdm: tuple = ()
     target_health_band: int | None = None
     cast_signals: tuple = ()
+    environment_page: tuple = ()
+    slot_tokens: tuple = ()
+    action_buttons: tuple = ()
+    name_fragment: tuple = ()
 
 
 def checksum(data):
@@ -71,9 +75,10 @@ def decode(image, size=3):
     if data[43]==1:
         revision,total,start,encoded,part,length=data[44:50]
         group,which=divmod(encoded,4)
+        fragment=part%128
         if not revision or total>180 or (total==0 and start!=0) or (total>0 and (start<1 or start>total or (start-1)%3)) or group<1 or group>max(1,(total+29)//30):
             raise ValueError("动作栏目录字段无效")
-        if which and (start+which-1>total or not length or part*12>=length):
+        if which and (start+which-1>total or not length or fragment*12>=length):
             raise ValueError("动作栏名称片段无效")
         if not which and (part or length): raise ValueError("动作栏名称元数据无效")
         if data[62]>180 or data[63]>180: raise ValueError("动作栏诊断计数无效")
@@ -110,8 +115,38 @@ def decode(image, size=3):
     bands=decode_resources(image,size,data[22:25])
     cd_status=tuple(data[39:42]) if data[42]==1 else (0,0,0)
     cd_visual=decode_cooldowns(image,size,cd_status)
-    fixed=decode_fixed_skills(image,size,batch[1]) if batch else ()
-    return Observation(session, tick, mode, v, ids, resource_reasons, skill_details, auras,data[19],native,tuple(data[22:25]),bands,data[25],contexts,cd_status,cd_visual,batch,fixed,target_revision,decode_arcane_probe(image,size,ready=data[19]==1),decode_arcane_probe(image,size,ready=data[19]==1,start=890,count=4),decode_target_health(image,size,v[5]) if mode==1 else None,decode_cast_signals(image,size,valid=mode==1))
+    fixed=(decode_fixed_skills(image,size,batch[1]) if image.height<34*size else ((None,None,None,None),)*batch[1]) if batch else ()
+    try:
+        tail=[image.getpixel(((i%32)*size+size//2,(i//32)*size+size//2)) for i in range(1021,1024)]
+        header,low,check=decode_pixels(pixels[:4]+tail)[4:]
+        page=header//16
+        env=(page,(header%16)*256+low) if page<=14 and check==(header+low+tick+71)%256 and mode==1 else ()
+    except ValueError:
+        env=()
+    slot_tokens=(); action_buttons=(); name_fragment=()
+    if batch and mode==1 and image.height>=35*size:
+        try:
+            def pixel(index): return image.getpixel(((index%32)*size+size//2,(index//32)*size+size//2))
+            def pos(index): return 160+index if index<720 else 1024+index-720
+            raw=decode_pixels(pixels[:4]+[pixel(pos(i*8+j)) for i in range(96) for j in range(4)]+[pixel(i) for i in range(1076,1100)]+[pixel(i) for i in range(1072,1076)])[4:]
+            a,b=checksum(raw[:408])
+            if raw[408:]==[184,batch[0],a,b]:
+                from visual_colors import decode_action_states
+                states=decode_action_states(image,size)
+                action_buttons=tuple((raw[i*4]*65536+raw[i*4+1]*256+raw[i*4+2],raw[i*4+3],states[i],bool(raw[384+i//8] & (1 << (i%8))),bool(raw[396+i//8] & (1 << (i%8)))) for i in range(96))
+                slot_tokens=tuple(row[1] for row in action_buttons)
+                try:
+                    name=decode_pixels(pixels[:4]+[pixel(i) for i in range(1100,1120)])[4:]
+                    marker,high,mid,low,part,length=name[:6]
+                    identity=high*65536+mid*256+low
+                    is_item=marker==202
+                    if marker in (201,202) and identity and 0<length<=240 and part*12<length and tuple(name[18:20])==checksum(name[:18]+[session,tick]) and any(row[0]==identity and row[4]==is_item for row in action_buttons):
+                        name_fragment=(is_item,identity,part,length,bytes(name[6:18]))
+                except ValueError:
+                    pass
+        except ValueError:
+            pass
+    return Observation(session, tick, mode, v, ids, resource_reasons, skill_details, auras,data[19],native,tuple(data[22:25]),bands,data[25],contexts,cd_status,cd_visual,batch,fixed,target_revision,decode_arcane_probe(image,size,ready=data[19]==1),decode_arcane_probe(image,size,ready=data[19]==1,start=890,count=4),decode_target_health(image,size,v[5]) if mode==1 else None,decode_cast_signals(image,size,valid=mode==1),env,slot_tokens,action_buttons,name_fragment)
 
 def describe_cast_only(obs):
     states=obs.cast_signals if len(obs.cast_signals)==126 else ("UNKNOWN",)*126

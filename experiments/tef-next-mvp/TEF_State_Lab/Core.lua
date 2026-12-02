@@ -9,7 +9,7 @@ frame:SetMovable(false)
 frame:SetClampedToScreen(true)
 frame:EnableMouse(false)
 local cells, previous = {}, {}
-for i = 0, 1023 do
+for i = 0, 1119 do
     local t = frame:CreateTexture(nil, "ARTWORK")
     t:SetPoint("TOPLEFT", frame, "TOPLEFT", (i % 32) * 3, -math.floor(i / 32) * 3)
     t:SetSize(3, 3)
@@ -180,6 +180,68 @@ local function draw()
     for i=1,3 do state.spellEvents[i]=state.eventBySpell[state.activeSpells[i]] or 0 end
     local b = {84,83,76,9,state.session,state.tick,state.mode}
     for i = 8, 126 do b[i] = 0 end
+    local page
+    if state.tick%4==0 then page=10
+    elseif state.tick%4==2 then page=14
+    else
+        state.environmentPage=((state.environmentPage or -1)+1)%13
+        page=state.environmentPage>=10 and state.environmentPage+1 or state.environmentPage
+    end
+    local success,value=pcall(function() return lab.Environment.page(page) end)
+    if not success or type(value)~="number" or value<0 or value>4095 or value%1~=0 then value=4095 end
+    b[1022]=page*16+math.floor(value/256); b[1023]=value%256
+    b[1024]=(b[1022]+b[1023]+state.tick+71)%256
+    if batch then
+        local a,c=0,0
+        for button=1,96 do
+            local row=cat.buttons and cat.buttons[button] or {}
+            local id=row.id or 0
+            local values={math.floor(id/65536)%256,math.floor(id/256)%256,id%256,row.token or 0}
+            for field=1,4 do
+                local index=(button-1)*8+field-1
+                local position=index<720 and 160+index or 1024+index-720
+                b[position+1]=values[field]; a=(a+values[field])%256; c=(c+a)%255
+            end
+        end
+        for group=1,12 do
+            local flags=0
+            for bit=0,7 do
+                local row=cat.buttons and cat.buttons[(group-1)*8+bit+1]
+                if row and row.macro then flags=flags+2^bit end
+            end
+            b[1076+group]=flags; a=(a+flags)%256; c=(c+a)%255
+        end
+        for group=1,12 do
+            local flags=0
+            for bit=0,7 do
+                local row=cat.buttons and cat.buttons[(group-1)*8+bit+1]
+                if row and row.item then flags=flags+2^bit end
+            end
+            b[1088+group]=flags; a=(a+flags)%256; c=(c+a)%255
+        end
+        b[1073],b[1074],b[1075],b[1076]=184,cat.revision,a,c
+        local names=cat.nameRows or {}
+        if #names>0 then
+            state.nameCursor=((state.nameCursor or 1)-1)%#names+1
+            local entry=names[state.nameCursor]
+            local key=(entry.item and "item:" or "spell:")..entry.id..":"..entry.name
+            if state.nameKey~=key then state.nameKey=key; state.namePart=0; state.nameRepeat=0 end
+            local part=state.namePart or 0
+            b[1101]=entry.item and 202 or 201
+            b[1102]=math.floor(entry.id/65536)%256; b[1103]=math.floor(entry.id/256)%256; b[1104]=entry.id%256
+            b[1105]=part; b[1106]=#entry.name
+            for n=1,12 do b[1106+n]=entry.name:byte(part*12+n) or 0 end
+            local x,y=0,0
+            for n=1101,1118 do x=(x+b[n])%256; y=(y+x)%255 end
+            x=(x+state.session)%256; y=(y+x)%255; x=(x+state.tick)%256; y=(y+x)%255
+            b[1119],b[1120]=x,y
+            state.nameRepeat=(state.nameRepeat or 0)+1
+            if state.nameRepeat>=2 then
+                state.nameRepeat=0; state.namePart=part+1
+                if state.namePart>=math.ceil(#entry.name/12) then state.nameCursor=state.nameCursor%#names+1; state.nameKey=nil end
+            end
+        else state.nameKey=nil end
+    end
     b[20],b[21],b[22] = lab.Native and lab.Native.status or 0,11,1
     lab.Resources.update(state.mode)
     for i = 1, 3 do b[22+i] = lab.Resources.status[i] end
@@ -194,11 +256,13 @@ local function draw()
         b[63],b[64]=cat.macros,cat.unknown
         local which=state.batchRound%3
         local row=rows[startIndex+which]
-        if row and type(row.name)=="string" and #row.name>0 and #row.name<=255 then
-            local chunks=math.ceil(#row.name/12)
-            local part=math.floor(state.batchRound/3)%chunks
-            b[48],b[49],b[50]=b[48]+which+1,part,#row.name
-            for n=1,12 do b[50+n]=row.name:byte(part*12+n) or 0 end
+        local binding=math.floor(state.batchRound/3)%2==1
+        local text=row and (binding and row.bindings or row.name)
+        if type(text)=="string" and #text>0 and #text<=255 then
+            local chunks=math.ceil(#text/12)
+            local part=math.floor(state.batchRound/6)%chunks
+            b[48],b[49],b[50]=b[48]+which+1,part+(binding and 128 or 0),#text
+            for n=1,12 do b[50+n]=text:byte(part*12+n) or 0 end
         end
     end
     local values = collect()
@@ -248,7 +312,7 @@ local function draw()
     local a, c = 0, 0
     for i = 1, 126 do a = (a + b[i]) % 256; c = (c + a) % 255 end
     b[127], b[128] = a, c
-    for i = 1, 1024 do
+    for i = 1, 1120 do
         local v = b[i] or 0
         if previous[i] ~= v then
             cells[i]:SetColorTexture(v / 255, (255-v) / 255, (v % 16) / 15, 1)
@@ -270,7 +334,7 @@ local function refresh()
         lab.Resources.visible(false)
         lab.Cooldowns.visible(false)
         local edges = {0, 1, 15, 16, 127, 128, 254, 255}
-        for i = 1, 1024 do
+        for i = 1, 1120 do
             local value = state.pattern == 1 and 0 or state.pattern == 2 and ((i % 2) * 255)
                 or state.pattern == 3 and edges[(i - 1) % 8 + 1] or state.pattern == 4 and ((i - 1) % 256)
                 or 255
@@ -317,7 +381,7 @@ local function configure()
     frame:ClearAllPoints()
     if type(db.x) == "number" and type(db.y) == "number" then frame:SetPoint("TOPLEFT", UIParent, "TOPLEFT", db.x*units, db.y*units)
     else frame:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 40*units, -40*units) end
-    frame:SetSize(cell*32, cell*32)
+    frame:SetSize(cell*32, cell*35)
     for i, texture in ipairs(cells) do
         texture:ClearAllPoints()
         texture:SetPoint("TOPLEFT", frame, "TOPLEFT", ((i-1)%32)*cell, -math.floor((i-1)/32)*cell)
@@ -339,6 +403,7 @@ pcall(frame.RegisterEvent, frame, "UNIT_AURA")
 pcall(frame.RegisterEvent, frame, "ACTIONBAR_SLOT_CHANGED")
 pcall(frame.RegisterEvent, frame, "ACTIONBAR_PAGE_CHANGED")
 pcall(frame.RegisterEvent, frame, "SPELLS_CHANGED")
+for _,event in ipairs({"UPDATE_BINDINGS","UPDATE_OVERRIDE_ACTIONBAR","UPDATE_BONUS_ACTIONBAR","UPDATE_SHAPESHIFT_FORM","UPDATE_MACROS","MODIFIER_STATE_CHANGED","PLAYER_EQUIPMENT_CHANGED","BAG_UPDATE_DELAYED","ITEM_DATA_LOAD_RESULT","GET_ITEM_INFO_RECEIVED"}) do pcall(frame.RegisterEvent,frame,event) end
 frame:SetScript("OnEvent", function(_, event, unit, castGUID, spellID)
     if event == "ADDON_LOADED" then
         local name, known = safe(unit, "string")
@@ -349,13 +414,17 @@ frame:SetScript("OnEvent", function(_, event, unit, castGUID, spellID)
         if TEF_StateLabDB.visible and refresh() then frame:Show() end
     elseif event == "PLAYER_LEAVING_WORLD" then
         state.world = false; lab.Auras.reset(); state.event = 0; state.spellEvents = {0,0,0}; state.observations = {}; state.session = state.session % 255 + 1; frame:Hide()
-    elseif event == "ACTIONBAR_SLOT_CHANGED" or event == "ACTIONBAR_PAGE_CHANGED" or event == "SPELLS_CHANGED" then
+    elseif event=="ITEM_DATA_LOAD_RESULT" or event=="GET_ITEM_INFO_RECEIVED" then
+        lab.ActionCatalog.itemDataLoaded(unit,castGUID)
+    elseif event == "ACTIONBAR_SLOT_CHANGED" or event == "ACTIONBAR_PAGE_CHANGED" or event == "SPELLS_CHANGED" or event=="UPDATE_BINDINGS" or event=="UPDATE_OVERRIDE_ACTIONBAR" or event=="UPDATE_BONUS_ACTIONBAR" or event=="UPDATE_SHAPESHIFT_FORM" or event=="UPDATE_MACROS" or event=="MODIFIER_STATE_CHANGED" or event=="PLAYER_EQUIPMENT_CHANGED" or event=="BAG_UPDATE_DELAYED" then
         lab.ActionCatalog.dirty=true
     elseif event == "UNIT_AURA" then
         local who, known = safe(unit, "string")
         if not known or who == nil or who == "player" then lab.Auras.reset() end
     elseif events[event] then
         if event=="PLAYER_TARGET_CHANGED" then
+            lab.ActionCatalog.dirty=true
+            if lab.Cooldowns.invalidateTarget then lab.Cooldowns.invalidateTarget() end
             if lab.Resources.clearTarget then lab.Resources.clearTarget() end
             if lab.Casts then lab.Casts.clear() end
             state.targetRevision=(state.targetRevision+1)%128
@@ -374,7 +443,10 @@ frame:SetScript("OnEvent", function(_, event, unit, castGUID, spellID)
 end)
 local elapsed = 0
 local arcaneElapsed = 0
+local bindingElapsed = 0
 frame:SetScript("OnUpdate", function(_, dt)
+    bindingElapsed=bindingElapsed+dt
+    if bindingElapsed>=5 then bindingElapsed=0; if state.world then lab.ActionCatalog.dirty=true end end
     arcaneElapsed=arcaneElapsed+dt
     if arcaneElapsed>=2 then
         arcaneElapsed=0

@@ -43,14 +43,36 @@ def test_fixed_signals_have_one_group_per_30_skills():
       C_Spell={GetSpellCooldownDuration=function(id,ignore) return {IsActive=function() return id==1 end} end,
          IsSpellUsable=function(id) return true,id==1 end, IsSpellInRange=function() return false end}
       C_CurveUtil={EvaluateColorFromBoolean=function(v,a,b) if v then return a else return b end end}
-      rows={}; for i=1,31 do rows[i]={id=i} end
+      rows={}; for i=1,31 do rows[i]={id=i} end; lab.ActionCatalog={buttons=rows}
     ''')
     path=Path(__file__).resolve().parents[1]/"TEF_State_Lab"/"CooldownSignal.lua"
     lua.execute('assert(loadstring(...))("TEF_State_Lab",lab)',path.read_text(encoding="utf-8"))
     lua.execute('lab.Cooldowns.layout(1); first=lab.Cooldowns.updateBatch(rows,1); second=lab.Cooldowns.updateBatch(rows,1)')
     assert (lua.globals().first,lua.globals().second)==(1,2)
-    assert (lua.globals().textures[4].point[4],lua.globals().textures[4].point[5])==(0,-15)
+    assert (lua.globals().textures[4].point[4],lua.globals().textures[4].point[5])==(12,-15)
     assert lua.globals().textures[4].rgb[1]==1
+
+def test_item_uses_action_slot_apis_and_unknowns_stay_gray():
+    lua=LuaRuntime(unpack_returned_tuples=True)
+    lua.execute('''
+      function issecretvalue(v) return false end
+      function CreateColor(r,g,b,a) return {GetRGBA=function() return r,g,b,a end} end
+      textures={}; lab={SignalFrame={},PixelGeometry={Layout={matrixCell=3}},ActionCatalog={buttons={{id=555,item=true,slot=42}}}}
+      function lab.SignalFrame:CreateTexture()
+        local t={}; function t:SetTexture() end; function t:SetVertexColor(...) self.rgb={...} end
+        function t:ClearAllPoints() end; function t:SetPoint() end; function t:SetSize() end
+        function t:Show() end; function t:Hide() end; table.insert(textures,t); return t
+      end
+      C_ActionBar={GetActionCooldownDuration=function(slot,ignore) assert(slot==42 and ignore); return {IsActive=function() return true end} end,
+        IsUsableAction=function(slot) assert(slot==42); return true,false end,
+        IsActionInRange=function(slot,target) assert(slot==42 and target=='target'); return nil end}
+      C_CurveUtil={EvaluateColorFromBoolean=function(v,a,b) if v then return a else return b end end}
+    ''')
+    path=Path(__file__).resolve().parents[1]/'TEF_State_Lab'/'CooldownSignal.lua'
+    lua.execute('assert(loadstring(...))("TEF_State_Lab",lab); lab.Cooldowns.updateBatch({},1)',path.read_text(encoding='utf8'))
+    t=lua.globals().textures
+    assert t[4].rgb[1]==1 and t[5].rgb[2]==1 and t[6].rgb[2]==1
+    assert abs(t[7].rgb[1]-128/255)<1e-9
 
 @pytest.mark.parametrize("gamma",[1.0,1.2])
 def test_cooldown_colors_and_not_ready(gamma):

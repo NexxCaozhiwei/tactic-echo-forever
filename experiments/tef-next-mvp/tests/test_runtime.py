@@ -103,15 +103,16 @@ def test_action_bar_batches_identity_name_stale_and_catalog_change():
       lab.ActionCatalog.dirty=true
     ''')
     store=BatchCatalog()
-    for n in range(20):
+    for n in range(48):
         lua.execute('frames[1].scripts.OnUpdate(frames[1],1)')
         obs=snapshot(lua); store.accept(obs,n*0.2)
     assert [r.spell_id for r in store.ordered()]==[133,116,1459,10161]
     assert all(r.name and r.name.startswith("法师测试技能名称") for r in store.ordered())
-    assert "等待固定信号更新" in describe(obs,store,10)
+    assert all(r.bindings == "?" for r in store.ordered())
+    assert "等待固定信号更新" in describe(obs,store,20)
     previous=obs.session
     lua.execute('ids={116}; lab.ActionCatalog.dirty=true; frames[1].scripts.OnUpdate(frames[1],1)')
-    obs=snapshot(lua); store.accept(obs,11)
+    obs=snapshot(lua); store.accept(obs,21)
     assert obs.session!=previous and store.total==1
     assert [r.spell_id for r in store.ordered()]==[116]
 

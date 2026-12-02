@@ -90,6 +90,25 @@ def decode_cooldowns(image,size,statuses):
         else: result.append("UNKNOWN")
     return tuple(result)
 
+def decode_action_states(image,size):
+    from display_colors import palette
+    rgb=image.convert("RGB")
+    gamma=next((g for g in GAMMAS if all(all(abs(a-b)<=2 for a,b in zip(rgb.getpixel((i*size+size//2,size//2)),palette(g)[v])) for i,v in enumerate((84,83,76,9)))),None)
+    if gamma is None: raise ValueError("动作栏颜色显示变换无法确认")
+    green=display_color(PALETTE["green"],gamma); red=display_color(PALETTE["unmatched"],gamma)
+    result=[]
+    for slot in range(96):
+        fields=[]
+        for field in range(4):
+            logical=slot*8+4+field
+            index=160+logical if logical<720 else 1024+logical-720
+            pixel=rgb.getpixel(((index%32)*size+size//2,(index//32)*size+size//2))
+            if close_color(pixel,green): fields.append(False if field in (0,2) else True)
+            elif close_color(pixel,red): fields.append(True if field in (0,2) else False)
+            else: fields.append(None)
+        result.append(tuple(fields))
+    return tuple(result)
+
 def decode_fixed_skills(image,size,total):
     from display_colors import palette
     rgb=image.convert("RGB")
@@ -101,6 +120,9 @@ def decode_fixed_skills(image,size,total):
     green=display_color(PALETTE["green"],gamma); red=display_color(PALETTE["unmatched"],gamma)
     result=[]
     for slot in range(total):
+        if slot >= 134:
+            result.append((None,None,None,None))
+            continue
         fields=[]
         for field in range(4):
             index=160+slot*4+field
