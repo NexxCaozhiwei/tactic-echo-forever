@@ -11,13 +11,13 @@ def close_color(actual,expected,tolerance=18):
 
 
 def decode_colors(image,size,ready=True):
-    if image.width<32*size or image.height<16*size:
-        raise ValueError("AP矩阵不完整：需要32列×16行")
+    if image.width<32*size or image.height<32*size:
+        raise ValueError("AP矩阵不完整：需要32列×32行")
     if not ready:
         return ("UNKNOWN",)*len(NATIVE_CONDITIONS)
     rgb=image.convert("RGB")
     # 公开头负责选择显示变换，不能逐格选择不同模型。
-    header=(84,83,76,5)
+    header=(84,83,76,9)
     from display_colors import palette
     gamma=next((g for g in GAMMAS if all(
         all(abs(a-b)<=2 for a,b in zip(rgb.getpixel((i*size+size//2,size//2)),palette(g)[v]))
@@ -38,6 +38,47 @@ def condition_states(states):
     return tuple({"spell_id":id_,"condition":kind,"minimum":minimum,"state":state,
                   "quality":"NATIVE_VISUAL" if state!="UNKNOWN" else "UNKNOWN"}
                  for (id_,_,kind,minimum),state in zip(NATIVE_CONDITIONS,states))
+
+
+def decode_cooldowns(image,size,statuses):
+    from display_colors import palette
+    rgb=image.convert("RGB")
+    header=(84,83,76,9)
+    gamma=next((g for g in GAMMAS if all(
+        all(abs(a-b)<=2 for a,b in zip(rgb.getpixel((i*size+size//2,size//2)),palette(g)[v]))
+        for i,v in enumerate(header))),None)
+    if gamma is None: raise ValueError("冷却颜色显示变换无法确认")
+    active=display_color(PALETTE["unmatched"],gamma)
+    inactive=display_color(PALETTE["green"],gamma)
+    result=[]
+    for i,status in enumerate(statuses):
+        color=rgb.getpixel(((14+i)*size+size//2,4*size+size//2))
+        if status!=1: result.append("UNKNOWN")
+        elif close_color(color,active): result.append("ACTIVE")
+        elif close_color(color,inactive): result.append("INACTIVE")
+        else: result.append("UNKNOWN")
+    return tuple(result)
+
+def decode_fixed_skills(image,size,total):
+    from display_colors import palette
+    rgb=image.convert("RGB")
+    header=(84,83,76,9)
+    gamma=next((g for g in GAMMAS if all(
+        all(abs(a-b)<=2 for a,b in zip(rgb.getpixel((i*size+size//2,size//2)),palette(g)[v]))
+        for i,v in enumerate(header))),None)
+    if gamma is None: raise ValueError("动作栏颜色显示变换无法确认")
+    green=display_color(PALETTE["green"],gamma); red=display_color(PALETTE["unmatched"],gamma)
+    result=[]
+    for slot in range(total):
+        fields=[]
+        for field in range(4):
+            index=160+slot*4+field
+            pixel=rgb.getpixel(((index%32)*size+size//2,(index//32)*size+size//2))
+            if close_color(pixel,green): fields.append(False if field in (0,2) else True)
+            elif close_color(pixel,red): fields.append(True if field in (0,2) else False)
+            else: fields.append(None)
+        result.append(tuple(fields))
+    return tuple(result)
 
 
 def describe_colors(states):

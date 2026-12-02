@@ -13,7 +13,7 @@ from test_protocol import image_for, packet
 @pytest.mark.parametrize("size", [1, 2, 3, 4])
 @pytest.mark.parametrize("gamma", [1.0, 1.2])
 def test_finds_experimental_matrix_at_an_arbitrary_position(size, gamma):
-    scene = Image.new("RGB", (420, 180), (53,39,32))
+    scene = Image.new("RGB", (420, 240), (53,39,32))
     signal = image_for(packet(), size)
     signal.putdata([display_color(signal.getpixel((x,y)),gamma)
                     for y in range(signal.height) for x in range(signal.width)])

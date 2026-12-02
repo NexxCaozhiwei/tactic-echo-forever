@@ -5,12 +5,20 @@ import pytest
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tek_lab"))
-from protocol import checksum, decode, describe
+from protocol import checksum, decode, describe, skill_blockers
 from display_colors import decode_pixels, display_color, palette
 
 
+def test_skill_blockers_only_report_verified_negative_conditions():
+    assert skill_blockers(1,1,0,1,0,1)==("资源不足","目标超出技能范围")
+    assert skill_blockers(1,1,0,0,255,1)==("技能接口报告不可用",)
+    assert skill_blockers(1,1,1,0,0,255)==()
+    assert skill_blockers(1,255,0,1,0,1)==()
+    assert skill_blockers(1,1,1,0,1,1)==()
+
+
 def packet():
-    data = [84, 83, 76, 5, 1, 2, 0, 8, 60, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1] + [0] * 45 + [100, 72, 2, 2, 2] + [0] * 57
+    data = [84, 83, 76, 9, 1, 2, 0, 8, 60, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1] + [0] * 45 + [100, 72, 2, 2, 2] + [0] * 57
     for i in range(3): data[82+i*6:88+i*6] = [2,2,5,5,0,5]
     for i in range(3): data[100+i*2:102+i*2] = [2,5]
     for i in range(10): data[106+i*2:108+i*2] = [255,8]
@@ -19,7 +27,7 @@ def packet():
 
 
 def image_for(values, size=3):
-    image = Image.new("RGB", (32*size, 16*size))
+    image = Image.new("RGB", (32*size, 32*size))
     for i, value in enumerate(values):
         for x in range(size):
             for y in range(size):
@@ -74,5 +82,5 @@ def test_display_gamma_keeps_full_packet_validation(size, gamma):
 
 
 def test_gamma_recovers_all_public_bytes_without_ambiguity():
-    values = [84, 83, 76, 5] + list(range(256))
+    values = [84, 83, 76, 9] + list(range(256))
     assert decode_pixels([palette(1.2)[v] for v in values]) == values

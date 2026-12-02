@@ -1,7 +1,7 @@
 local _, lab = ...
 local U = 255
 local state = { mode = 0, tick = 0, session = math.random(1, 255), event = 0,
-    samples = 0, draws = 0, errors = 0, dirty = true, world = false, observations = {}, spellEvents = {0,0,0} }
+    samples = 0, draws = 0, errors = 0, dirty = true, world = false, observations = {}, spellEvents = {0,0,0}, eventBySpell={}, batchPage=0, batchRound=0, targetRevision=0 }
 local frame = CreateFrame("Frame", nil, UIParent)
 lab.SignalFrame = frame
 frame:SetFrameStrata("TOOLTIP")
@@ -9,7 +9,7 @@ frame:SetMovable(false)
 frame:SetClampedToScreen(true)
 frame:EnableMouse(false)
 local cells, previous = {}, {}
-for i = 0, 511 do
+for i = 0, 1023 do
     local t = frame:CreateTexture(nil, "ARTWORK")
     t:SetPoint("TOPLEFT", frame, "TOPLEFT", (i % 32) * 3, -math.floor(i / 32) * 3)
     t:SetSize(3, 3)
@@ -63,14 +63,25 @@ local function spellIdentity(id)
     return found == id and 1 or 0, 0
 end
 local function spellRead(id)
-    if id == 0 then return 2, 2, 5, 5 end
+    if id == 0 then return 2, 2, 5, 5, 2, 5, 2, 5 end
     local usable, usableReason = U, 1
+    local shortage, shortageReason = U, 1
     if type(C_Spell) == "table" and type(C_Spell.IsSpellUsable) == "function" then
-        local ok, raw = pcall(C_Spell.IsSpellUsable, id)
+        local ok, raw, rawShortage = pcall(C_Spell.IsSpellUsable, id)
         if ok then
             local value, known, reason = safe(raw, "boolean"); usableReason = reason
             if known and value ~= nil then usable = value and 1 or 0 end
-        else usableReason = 2 end
+            local insufficient, valid, why = safe(rawShortage, "boolean"); shortageReason = why
+            if valid and insufficient ~= nil then shortage = insufficient and 1 or 0 end
+        else usableReason = 2; shortageReason = 2 end
+    end
+    local distance, distanceReason = U, 1
+    if type(C_Spell) == "table" and type(C_Spell.IsSpellInRange) == "function" then
+        local ok, raw = pcall(C_Spell.IsSpellInRange, id, "target")
+        if ok then
+            local value, known, reason = safe(raw, "boolean"); distanceReason = reason
+            if known and value ~= nil then distance = value and 1 or 0 end
+        else distanceReason = 2 end
     end
     local cooldown, cooldownReason = U, 1
     if type(C_Spell) == "table" and type(C_Spell.GetSpellCooldown) == "function" then
@@ -90,7 +101,7 @@ local function spellRead(id)
             end
         end
     end
-    return usable, cooldown, usableReason, cooldownReason
+    return usable, cooldown, usableReason, cooldownReason, shortage, shortageReason, distance, distanceReason
 end
 local classes = { WARRIOR=1, PALADIN=2, HUNTER=3, ROGUE=4, PRIEST=5, DEATHKNIGHT=6,
     SHAMAN=7, MAGE=8, WARLOCK=9, MONK=10, DRUID=11, DEMONHUNTER=12, EVOKER=13 }
@@ -139,21 +150,57 @@ local function collect()
         state.event, 1, type(issecretvalue) == "function" and 1 or 0, 0, 0, 0}
     state.skillDetails = {}
     for i = 1, 3 do
-        local id = TEF_StateLabDB.spells[i]
+        local id = state.activeSpells[i]
         local knownValue, knownOK, knownReason
         if id > 0 then knownValue, knownOK, knownReason = read("IsPlayerSpell", "boolean", id) end
         result[14+i] = id == 0 and 2 or (knownOK and knownValue ~= nil and (knownValue and 1 or 0) or U)
-        local usable, cooldown, ur, cr = spellRead(id)
+        local usable, cooldown, ur, cr, shortage, shortageReason, distance, distanceReason = spellRead(id)
         local identity, identityReason = spellIdentity(id)
-        state.skillDetails[i] = {usable, cooldown, ur, cr, state.spellEvents[i], knownReason or 5, identity, identityReason}
+        state.skillDetails[i] = {usable, cooldown, ur, cr, state.spellEvents[i], knownReason or 5, identity, identityReason, shortage, shortageReason, distance, distanceReason}
     end
     return result
 end
 local function draw()
     local start = read("debugprofilestop", "number")
-    local b = {84,83,76,5,state.session,state.tick,state.mode}
+    local cat=lab.ActionCatalog
+    local batch=state.mode==1 and cat.available
+    local rows=cat.rows
+    local startIndex=0
+    state.activeSpells={0,0,0}
+    if batch and #rows>0 then
+        local pages=math.ceil(#rows/3)
+        state.batchPage=state.batchPage%pages
+        startIndex=state.batchPage*3+1
+        for i=1,3 do local row=rows[startIndex+i-1]; if row then state.activeSpells[i]=row.id end end
+        state.batchPage=state.batchPage+1
+        if state.batchPage>=pages then state.batchPage=0; state.batchRound=state.batchRound+1 end
+    elseif not batch then
+        for i=1,3 do state.activeSpells[i]=TEF_StateLabDB.spells[i] end
+    end
+    for i=1,3 do state.spellEvents[i]=state.eventBySpell[state.activeSpells[i]] or 0 end
+    local b = {84,83,76,9,state.session,state.tick,state.mode}
     for i = 8, 126 do b[i] = 0 end
     b[20],b[21],b[22] = lab.Native and lab.Native.status or 0,11,1
+    lab.Resources.update(state.mode)
+    for i = 1, 3 do b[22+i] = lab.Resources.status[i] end
+    b[26] = lab.Resources.powerType
+    b[27] = 1
+    lab.Cooldowns.update(state.mode,state.activeSpells)
+    for i = 1, 3 do b[39+i] = lab.Cooldowns.status[i] end
+    b[43] = 1
+    if batch then
+        b[44],b[45],b[46],b[47]=1,cat.revision,#rows,startIndex
+        b[48]=lab.Cooldowns.updateBatch(rows,cat.revision)*4
+        b[63],b[64]=cat.macros,cat.unknown
+        local which=state.batchRound%3
+        local row=rows[startIndex+which]
+        if row and type(row.name)=="string" and #row.name>0 and #row.name<=255 then
+            local chunks=math.ceil(#row.name/12)
+            local part=math.floor(state.batchRound/3)%chunks
+            b[48],b[49],b[50]=b[48]+which+1,part,#row.name
+            for n=1,12 do b[50+n]=row.name:byte(part*12+n) or 0 end
+        end
+    end
     local values = collect()
     local collected = read("debugprofilestop", "number")
     if start and collected then state.lastCollectMs = collected - start end
@@ -173,11 +220,11 @@ local function draw()
     observations["光环"] = {quality = "VISUAL_ONLY", valueType = "visual", source = "AP_MATRIX", updated = now}
     state.observations = observations
     for i = 1, 9 do b[7+i] = values[i] end
-    b[17], b[18], b[19] = values[12], values[13], values[14]
+    b[17], b[18], b[19] = values[12], values[13]+state.targetRevision*2, values[14]
     b[65], b[66] = values[10], values[11]
     for i = 1, 3 do b[66+i] = values[14+i] end
     for i = 1, 3 do
-        local id = TEF_StateLabDB.spells[i]
+        local id = state.activeSpells[i]
         b[69 + (i-1)*3 + 1] = math.floor(id / 65536) % 256
         b[69 + (i-1)*3 + 2] = math.floor(id / 256) % 256
         b[69 + (i-1)*3 + 3] = id % 256
@@ -190,9 +237,10 @@ local function draw()
     local reasons = state.mode == 0 and {0,0,0,0} or state.resourceReasons
     for i = 1, 4 do b[78+i] = reasons[i] end
     for i = 1, 3 do
-        local detail = state.mode == 0 and {2,2,5,5,0,5,2,5} or state.skillDetails[i]
+        local detail = state.mode == 0 and {2,2,5,5,0,5,2,5,2,5,2,5} or state.skillDetails[i]
         for j = 1, 6 do b[82+(i-1)*6+j] = detail[j] end
         b[100+(i-1)*2+1], b[100+(i-1)*2+2] = detail[7], detail[8]
+        for j = 1, 4 do b[27+(i-1)*4+j] = detail[8+j] end
     end
     for i = 1, 126 do
         if type(b[i]) ~= "number" or b[i] < 0 or b[i] > 255 or b[i] % 1 ~= 0 then error("STATE_LAB_ENCODING_ERROR") end
@@ -200,7 +248,7 @@ local function draw()
     local a, c = 0, 0
     for i = 1, 126 do a = (a + b[i]) % 256; c = (c + a) % 255 end
     b[127], b[128] = a, c
-    for i = 1, 512 do
+    for i = 1, 1024 do
         local v = b[i] or 0
         if previous[i] ~= v then
             cells[i]:SetColorTexture(v / 255, (255-v) / 255, (v % 16) / 15, 1)
@@ -213,9 +261,14 @@ local function draw()
 end
 local function refresh()
     if not state.layoutReady then frame:Hide(); return false end
+    if lab.ActionCatalog.dirty and lab.ActionCatalog.refresh() then
+        state.batchPage=0; state.batchRound=0; state.eventBySpell={}; state.session=state.session%255+1
+    end
     if state.pattern then
+        lab.Resources.visible(false)
+        lab.Cooldowns.visible(false)
         local edges = {0, 1, 15, 16, 127, 128, 254, 255}
-        for i = 1, 512 do
+        for i = 1, 1024 do
             local value = state.pattern == 1 and 0 or state.pattern == 2 and ((i % 2) * 255)
                 or state.pattern == 3 and edges[(i - 1) % 8 + 1] or state.pattern == 4 and ((i - 1) % 256)
                 or 255
@@ -228,6 +281,8 @@ local function refresh()
         return true
     end
     state.tick = (state.tick + 1) % 256
+    lab.Resources.visible(true)
+    lab.Cooldowns.visible(true)
     local ok = pcall(draw)
     if not ok then
         state.errors = state.errors + 1; state.encodingError = true
@@ -259,13 +314,15 @@ local function configure()
     frame:ClearAllPoints()
     if type(db.x) == "number" and type(db.y) == "number" then frame:SetPoint("TOPLEFT", UIParent, "TOPLEFT", db.x*units, db.y*units)
     else frame:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 40*units, -40*units) end
-    frame:SetSize(cell*32, cell*16)
+    frame:SetSize(cell*32, cell*32)
     for i, texture in ipairs(cells) do
         texture:ClearAllPoints()
         texture:SetPoint("TOPLEFT", frame, "TOPLEFT", ((i-1)%32)*cell, -math.floor((i-1)/32)*cell)
         texture:SetSize(cell, cell)
     end
     if lab.Native then lab.Native.layout(units) end
+    if lab.Resources then lab.Resources.layout(units) end
+    if lab.Cooldowns then lab.Cooldowns.layout(units) end
 end
 local events = { PLAYER_REGEN_DISABLED=1, PLAYER_REGEN_ENABLED=2, PLAYER_TARGET_CHANGED=3,
     UNIT_SPELLCAST_START=4, UNIT_SPELLCAST_STOP=5, UNIT_SPELLCAST_CHANNEL_START=6,
@@ -275,25 +332,35 @@ frame:RegisterEvent("PLAYER_ENTERING_WORLD")
 frame:RegisterEvent("PLAYER_LEAVING_WORLD")
 frame:RegisterEvent("ADDON_LOADED")
 pcall(frame.RegisterEvent, frame, "UNIT_AURA")
+pcall(frame.RegisterEvent, frame, "ACTIONBAR_SLOT_CHANGED")
+pcall(frame.RegisterEvent, frame, "ACTIONBAR_PAGE_CHANGED")
+pcall(frame.RegisterEvent, frame, "SPELLS_CHANGED")
 frame:SetScript("OnEvent", function(_, event, unit, castGUID, spellID)
     if event == "ADDON_LOADED" then
         local name, known = safe(unit, "string")
         if known and name == "TEF_State_Lab" then configure() end
     elseif event == "PLAYER_ENTERING_WORLD" then
+        lab.ActionCatalog.dirty=true
         configure(); lab.Auras.reset(); state.world = true; state.event = 0; state.spellEvents = {0,0,0}; state.observations = {}; state.session = state.session % 255 + 1
         if TEF_StateLabDB.visible and refresh() then frame:Show() end
     elseif event == "PLAYER_LEAVING_WORLD" then
         state.world = false; lab.Auras.reset(); state.event = 0; state.spellEvents = {0,0,0}; state.observations = {}; state.session = state.session % 255 + 1; frame:Hide()
+    elseif event == "ACTIONBAR_SLOT_CHANGED" or event == "ACTIONBAR_PAGE_CHANGED" or event == "SPELLS_CHANGED" then
+        lab.ActionCatalog.dirty=true
     elseif event == "UNIT_AURA" then
         local who, known = safe(unit, "string")
         if not known or who == nil or who == "player" then lab.Auras.reset() end
     elseif events[event] then
+        if event=="PLAYER_TARGET_CHANGED" then
+            state.targetRevision=(state.targetRevision+1)%128
+            if state.targetRevision==0 then state.session=state.session%255+1 end
+        end
         if event:match("^UNIT_") then
             local who, known = safe(unit, "string")
             if not known or who ~= "player" then return end
             local id, valid = safe(spellID, "number")
             if valid and id then
-                for i = 1, 3 do if TEF_StateLabDB.spells[i] > 0 and TEF_StateLabDB.spells[i] == id then state.spellEvents[i] = events[event] end end
+                state.eventBySpell[id]=events[event]
             end
         end
         state.event = events[event]; state.dirty = true
@@ -302,7 +369,10 @@ end)
 local elapsed = 0
 frame:SetScript("OnUpdate", function(_, dt)
     elapsed = elapsed + dt
-    if elapsed >= TEF_StateLabDB.interval then elapsed = 0; refresh(); state.dirty = false end
+    if elapsed >= TEF_StateLabDB.interval then
+        elapsed = 0
+        refresh(); state.dirty = false
+    end
 end)
 SLASH_TEFSTATELAB1 = "/tefstatelab"
 SlashCmdList.TEFSTATELAB = function(msg)
@@ -329,6 +399,9 @@ SlashCmdList.TEFSTATELAB = function(msg)
             TEF_StateLabDB.spells[slot] = id; state.spellEvents[slot] = 0; state.session = state.session % 255 + 1; print("TEF 状态实验：技能观察已更新")
         else print("用法：/tefstatelab spell 槽位1至3 技能ID；ID为0时清除") end
     elseif cmd == "auras" then lab.Auras.printNames()
+    elseif cmd == "bar" then
+        lab.ActionCatalog.refresh()
+        print("TEF 动作栏目录：技能",#lab.ActionCatalog.rows,"宏未解析",lab.ActionCatalog.macros,"身份未知",lab.ActionCatalog.unknown,"；尚未传输至桌面")
     elseif cmd == "status" then
         print("TEF 状态实验：采集", state.samples, "绘制", state.draws, "调用错误", state.errors, "采集毫秒", state.lastCollectMs or "未知", "绘制毫秒", state.lastDrawMs or "未知")
         print("受限值检测器：", type(issecretvalue) == "function" and "存在" or "缺失", "；光环状态统一在AP矩阵第5行，初始化阶段见 /tefcolors status")

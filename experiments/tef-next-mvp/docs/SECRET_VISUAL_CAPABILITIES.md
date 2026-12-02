@@ -6,12 +6,12 @@
 |---|---|---|---|---|
 | 生命进度 | `UnitHealth`、`UnitHealthMax`、`StatusBar` | 无限版目标客户端；本版尚未实测 | 读取按当次诊断；原生显示待验证；不可由显示推断 Lua 公开 | 已实现红色原生进度条试验；接口调用失败时隐藏，不展示旧条。 |
 | 法力进度 | `UnitPower`、`UnitPowerMax`，资源类型 0、`StatusBar` | 同上 | 同上 | 已实现蓝色原生进度条试验；为法力而非任意当前职业资源。 |
-| 生命／法力颜色曲线 | `UnitHealthPercent`／`UnitPowerPercent`、`C_CurveUtil` | 提案及其他项目源码；无限版本实现未实测 | `UNKNOWN` | 三档／五档阈值和接口域未核实，尚未实现，不能把固定条色称作分档结果。 |
+| 生命／当前资源／法力颜色曲线 | `UnitHealthPercent`／`UnitPowerPercent`、`C_CurveUtil` | 用户确认生命及法力本次实机验证成功；日志包含法师战斗及脱战样本 | `NATIVE_VISUAL`／`UNKNOWN` | 原生五档颜色通过单矩阵采样；不得当作Lua公开值或精确百分比。接口失败、颜色异常及资源类型未知时对应结果未知；其他职业及阈值边界待验证。 |
 | 热力迸发400625 | 原预览使用公开Aura字段；第2版颜色条使用原生SetApplicationBar，阈值3 | 旧AP2会话383有三层信号与炎爆术成功记录；本版尚待实测 | 公开路径未知不覆盖NATIVE_VISUAL结果，不读取秘密层数 | 已迁移独立原生三层条及桌面匹配状态；原tefvisual预览仍只处理公开层数，不代表它能读取秘密层数。 |
 | 秘密布尔原生显示 | `SetAlphaFromBoolean` | TEFProbe 无限版 build70235 S6 隐藏控件接收样本 | `DISPLAY_ONLY`，不是公开值 | 这里只归档，未实现本轮显示控件；接收成功不证明最终颜色可辨认。 |
 | 冷却时长对象 | `GetSpellCooldownDuration`、原生冷却控件 | 其他项目有使用经验；无限版具体技能待测 | `UNKNOWN` | 未实现，不从显示推断冷却就绪。 |
 | CDM 控件状态 | CDM frame `isActive` | 正式服部分样本；无限版目录命中与 frame 缺失并存 | `UNKNOWN` | 未实现；frame 状态不等于 Buff 真值。 |
 
-复现：输入 `/tefvisual on` 显示面板，`/tefvisual hp`、`mp`、`aura` 分别切换观察，`/tefvisual off` 关闭；每次载入默认关闭。左键拖动面板，避免和矩阵或桌面 HUD 相交。生命／法力变化时人工对照客户端原生条；光环需分别观察 1、2、3 层、消失、重载及切图，任何未确认情况记录未知。桌面可用 `--visual-x`、`--visual-y`、`--visual-width`、`--visual-height` 指定相对游戏客户区的物理像素区域显示原样预览；该图像仅在运行内存存在，未实现自动分档识别、准确率验收或状态数值还原。
+当前复现：加载格式6插件和配套桌面程序，输入 `/tefstatelab show` 及 `/tefstatelab live`；生命、当前资源和法力分别与游戏原生显示人工对照。分别记录脱战、战斗和各阈值附近的变化及日志。旧 `/tefvisual` 为历史预览，当前插件不加载该预览。
 
 与 TEProbe 的差异：TEProbe 的已记录 Secret Boolean 接收实验使用隐藏控件；本实验新增可见进度条与手动框选桌面画面，二者不能互相充当验收证据。现已找到并归档旧AP2三层源码，迁入独立颜色条及读取器；旧版反馈仍不能直接写成本轮实验的通过结果，需按新版布局重新验证。

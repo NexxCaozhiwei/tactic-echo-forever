@@ -2,12 +2,14 @@
 from dataclasses import dataclass
 from aura_catalog import AURAS, NATIVE_CONDITIONS
 from display_colors import decode_pixels
-from visual_colors import decode_colors
+from visual_colors import decode_colors, decode_cooldowns, decode_fixed_skills
+from resource_colors import decode_resources, LABELS
 
 CLASSES = {1: "战士", 2: "圣骑士", 3: "猎人", 4: "潜行者", 5: "牧师", 6: "死亡骑士",
            7: "萨满祭司", 8: "法师", 9: "术士", 10: "武僧", 11: "德鲁伊", 12: "恶魔猎手", 13: "唤魔师"}
 EVENTS = {0: "尚未观察", 1: "进入战斗", 2: "离开战斗", 3: "目标变化", 4: "施法开始", 5: "施法结束",
           6: "引导开始", 7: "引导结束", 8: "施法成功事件", 9: "施法失败事件"}
+SKILL_NAMES = {1326082: "奥术愤怒", 10161: "冰锥术", 10216: "烈焰风暴"}
 
 
 @dataclass(frozen=True)
@@ -22,6 +24,15 @@ class Observation:
     auras: tuple
     native_status: int = 0
     native_states: tuple = ()
+    resource_status: tuple = (0,0,0)
+    resource_bands: tuple = (None,None,None)
+    power_type: int = 255
+    skill_context: tuple = ()
+    cooldown_visual_status: tuple = (0,0,0)
+    cooldown_visual: tuple = ("UNKNOWN","UNKNOWN","UNKNOWN")
+    batch: tuple = ()
+    fixed_skills: tuple = ()
+    target_revision: int = 0
 
 
 def checksum(data):
@@ -33,7 +44,7 @@ def checksum(data):
 
 
 def decode(image, size=3):
-    if size not in (1, 2, 3, 4) or image.width < 32 * size or image.height < 16 * size:
+    if size not in (1, 2, 3, 4) or image.width < 32 * size or image.height < 32 * size:
         raise ValueError("观察区域尺寸无效")
     image = image.convert("RGB")
     pixels = []
@@ -41,13 +52,38 @@ def decode(image, size=3):
         x, y = (i % 32) * size + size // 2, (i // 32) * size + size // 2
         pixels.append(image.getpixel((x, y)))
     data = decode_pixels(pixels)
-    if data[:4] != [84, 83, 76, 5] or tuple(data[126:128]) != checksum(data[:126]):
+    if data[:4] != [84, 83, 76, 9] or tuple(data[126:128]) != checksum(data[:126]):
         raise ValueError("协议身份或校验值无效")
     if data[19] not in (0,1,3) or data[20:22] != [11,1]:
         raise ValueError("AP光环元数据无效")
+    if any(status not in (0,1,3) for status in data[22:25]):
+        raise ValueError("资源颜色元数据无效")
+    if data[42] not in (0,1) or (data[42]==1 and any(x not in (0,1,3) for x in data[39:42])):
+        raise ValueError("冷却颜色元数据无效")
+    if data[26] not in (0,1):
+        raise ValueError("技能补充元数据无效")
+    if data[43] not in (0,1): raise ValueError("动作栏目录修订无效")
+    batch=()
+    if data[43]==1:
+        revision,total,start,encoded,part,length=data[44:50]
+        group,which=divmod(encoded,4)
+        if not revision or total>180 or (total==0 and start!=0) or (total>0 and (start<1 or start>total or (start-1)%3)) or group<1 or group>max(1,(total+29)//30):
+            raise ValueError("动作栏目录字段无效")
+        if which and (start+which-1>total or not length or part*12>=length):
+            raise ValueError("动作栏名称片段无效")
+        if not which and (part or length): raise ValueError("动作栏名称元数据无效")
+        if data[62]>180 or data[63]>180: raise ValueError("动作栏诊断计数无效")
+        batch=(revision,total,start,which,part,length,bytes(data[50:62]),data[62],data[63],group)
+    contexts = tuple(tuple(data[27+i*4:31+i*4]) for i in range(3)) if data[26] else ((255,5,255,5),)*3
+    if any(a not in (0,1,2,255) or c not in (0,1,2,255) or b not in range(8) or d not in range(8) for a,b,c,d in contexts):
+        raise ValueError("技能补充字段无效")
     session, tick, mode = data[4:7]
     v = tuple(data[7:16] + data[64:66] + data[16:19] + data[66:69])
+    target_revision=data[17]//2
+    v=v[:12]+(data[17]%2,)+v[13:]
     ids = tuple(data[i] * 65536 + data[i+1] * 256 + data[i+2] for i in (69, 72, 75))
+    if batch and any((batch[1]>0 and i+batch[2]<=batch[1]) != (id_!=0) for i,id_ in enumerate(ids)):
+        raise ValueError("动作栏目录与技能身份不匹配")
     resource_reasons = tuple(data[78:82])
     skill_details = tuple(tuple(data[82+i*6:88+i*6] + data[100+i*2:102+i*2]) for i in range(3))
     auras = tuple(tuple(data[106+i*2:108+i*2]) for i in range(10))
@@ -67,7 +103,11 @@ def decode(image, size=3):
     if any(value not in (1, 255) or reason not in range(9) or (value == 1 and reason != 0) or (value == 255 and reason == 0) for value, reason in auras):
         raise ValueError("光环诊断编码无效")
     native = decode_colors(image,size,ready=data[19]==1)
-    return Observation(session, tick, mode, v, ids, resource_reasons, skill_details, auras,data[19],native)
+    bands=decode_resources(image,size,data[22:25])
+    cd_status=tuple(data[39:42]) if data[42]==1 else (0,0,0)
+    cd_visual=decode_cooldowns(image,size,cd_status)
+    fixed=decode_fixed_skills(image,size,batch[1]) if batch else ()
+    return Observation(session, tick, mode, v, ids, resource_reasons, skill_details, auras,data[19],native,tuple(data[22:25]),bands,data[25],contexts,cd_status,cd_visual,batch,fixed,target_revision)
 
 
 def effective_auras(obs):
@@ -83,15 +123,50 @@ def effective_auras(obs):
     return tuple(records)
 
 
-def describe(obs):
+def skill_blockers(known, identity, usable, shortage, distance, target_exists):
+    """仅报告独立公开确认的阻断；没有阻断不代表完整施法条件成立。"""
+    if identity != 1:
+        return ()
+    blockers=[]
+    if known == 0: blockers.append("未学习")
+    if shortage == 1: blockers.append("资源不足")
+    if distance == 0 and target_exists == 1: blockers.append("目标超出技能范围")
+    if usable == 0 and shortage != 1: blockers.append("技能接口报告不可用")
+    return tuple(blockers)
+
+
+def describe(obs, batch=None, now=None):
     v = obs.values
     flag = lambda x: {0: "否", 1: "是"}.get(x, "未知")
     num = lambda x: "未知" if x == 255 else str(x)
     pct = lambda x: "未知" if x == 255 else f"{x}%"
+    band = lambda x: "未知" if x is None else LABELS[x]
+    power = {0:"法力",1:"怒气",2:"集中值",3:"能量",6:"符文能量"}.get(obs.power_type, "未知" if obs.power_type==255 else f"类型{obs.power_type}")
     spell = lambda id_, value: "未配置" if not id_ else f"{id_}：" + {0: "未学", 1: "已学", 2: "未配置"}.get(value, "未知")
     reasons = ("公开", "接口不存在", "调用失败", "受限值", "类型异常", "无数据", "检测器不可用", "身份或范围异常", "待采样")
     skills = []
-    for id_, value, (usable, cooldown, ur, cr, event, kr, identity, ir) in zip(obs.spells, v[14:17], obs.skill_details):
+    contexts=obs.skill_context or ((255,5,255,5),)*3
+    if batch is None:
+        entries=zip(obs.spells,v[14:17],obs.skill_details,contexts,obs.cooldown_visual,[None]*3,[False]*3,[v[5]]*3,[False]*3)
+    else:
+        def batch_entries():
+            for r in batch.ordered():
+                active,usable,shortage,distance=batch.signals(r.index,now)
+                fresh=any(x is not None for x in (active,usable,shortage,distance))
+                metadata_stale=now-r.observed_at>=1.5
+                detail=list(r.obs.skill_details[r.slot]); known=r.obs.values[14+r.slot]
+                if metadata_stale:
+                    known=255; detail[1]=255; detail[3]=5; detail[5]=5; detail[6]=255; detail[7]=5
+                if fresh:
+                    detail[0]=255 if usable is None else int(usable); detail[2]=5 if usable is None else 0
+                    context=(255 if shortage is None else int(shortage),5 if shortage is None else 0,
+                             255 if distance is None else int(distance),5 if distance is None else 0)
+                    cd="UNKNOWN" if active is None else ("ACTIVE" if active else "INACTIVE")
+                else:
+                    context=r.obs.skill_context[r.slot]; cd="UNKNOWN"
+                yield (r.spell_id,known,tuple(detail),context,cd,r.name,not fresh,r.obs.values[5],metadata_stale)
+        entries=batch_entries()
+    for id_, value, (usable, cooldown, ur, cr, event, kr, identity, ir), (shortage,sr,distance,dr), cd_visual, name, stale, target_exists, metadata_stale in entries:
         if not id_:
             skills.append("未配置")
         else:
@@ -99,15 +174,32 @@ def describe(obs):
             usable_text = {0:"否", 1:"是"}.get(usable, "未知/" + reasons[ur])
             cooldown_text = {0:"非0/0", 1:"公开0/0"}.get(cooldown, "未知/" + reasons[cr])
             identity_text = {0:"不匹配", 1:"匹配"}.get(identity, "未知/" + reasons[ir])
-            skills.append(f"{id_} 身份:{identity_text} {known_text} 可用:{usable_text} CD:{cooldown_text} 事件:{EVENTS[event]}")
+            shortage_text={0:"否",1:"是"}.get(shortage,"未知/"+reasons[sr])
+            distance_text={0:"否",1:"是"}.get(distance,"未知/"+reasons[dr])
+            if stale:
+                skills.append(f"【动作栏技能】{name or SKILL_NAMES.get(id_, '名称未知')}｜ID {id_}\n  状态：未知，等待固定信号更新")
+                continue
+            if batch is not None:
+                active_text={"ACTIVE":"活动", "INACTIVE":"未活动"}.get(cd_visual,"未知")
+                skills.append(f"【动作栏技能】{name or SKILL_NAMES.get(id_, '名称未知')}｜ID {id_}\n  接口可用：{usable_text}｜资源不足：{shortage_text}｜目标范围：{distance_text}\n  冷却染色（排除公共冷却）：{active_text}")
+                continue
+            blockers=skill_blockers(value,identity,usable,shortage,distance,target_exists)
+            result="已确认阻断/"+"、".join(blockers) if blockers else "未知（未确认全部条件）"
+            cd_text={"ACTIVE":"活动", "INACTIVE":"未活动"}.get(cd_visual,"未知")
+            name=name or SKILL_NAMES.get(id_, "名称未知")
+            event_text="已过期" if metadata_stale else EVENTS[event]
+            skills.append(f"【{'动作栏技能' if batch is not None else '技能'}】{name}｜ID {id_}\n  身份：{identity_text}｜学习：{known_text}｜接口可用：{usable_text}\n  资源不足：{shortage_text}｜目标范围：{distance_text}\n  冷却公开：{cooldown_text}｜冷却染色（排除公共冷却）：{cd_text}\n  当前状态：{result}｜最近事件：{event_text}")
+    if batch is not None:
+        skills.insert(0,f"动作栏目录：已接收 {len(batch.rows)}/{batch.total}｜宏未解析：{batch.macros}｜身份未知：{batch.unknown}")
     unknown = sum(x == 255 for x in v)
     aura_items=[]
     for r in effective_auras(obs):
         text="未知" if r["value"] is None else ("存在" if r["value"] else "不存在")
         if r["condition"]=="applications_at_least" and r["value"] is not None:
             text="达到3层" if r["value"] else "未达到3层"
-        aura_items.append(f"{r['name']} {r['spell_id']}：{text}")
-    aura_text = "\n".join("　".join(aura_items[i:i+2]) for i in range(0, len(aura_items), 2))
+        kind="层数条件" if r["condition"]=="applications_at_least" else "存在状态"
+        aura_items.append(f"【光环】{r['name']}｜ID {r['spell_id']}｜{kind}：{text}")
+    aura_text = "\n".join(aura_items)
     return (f"TEF 状态观察 | {'模拟' if obs.mode == 0 else '实机'}\n"
             f"连接：有效　未知字段：{unknown}\n"
             f"职业／等级：{CLASSES.get(v[0], '未知')}／{num(v[1])}\n"
@@ -115,6 +207,8 @@ def describe(obs):
             f"目标存在：{flag(v[5])}　敌对：{flag(v[6])}　存活：{flag(v[7])}\n"
             f"施法：{ {0:'空闲',1:'普通读条',2:'引导'}.get(v[8], '未知')}\n"
             f"生命：{pct(v[9])}　当前资源：{pct(v[10])}\n"
+            f"生命染色：{band(obs.resource_bands[0])}　当前资源（{power}）：{band(obs.resource_bands[1])}\n"
+            f"法力染色：{band(obs.resource_bands[2])}\n"
             f"生命当前/上限：{reasons[obs.resource_reasons[0]]}/{reasons[obs.resource_reasons[1]]}\n"
             f"资源当前/上限：{reasons[obs.resource_reasons[2]]}/{reasons[obs.resource_reasons[3]]}\n"
             f"最近事件：{EVENTS[v[11]]}\n技能观察：\n" + "\n".join(skills) + "\n"

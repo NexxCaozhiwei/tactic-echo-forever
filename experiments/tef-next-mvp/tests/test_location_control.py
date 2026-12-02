@@ -20,7 +20,7 @@ def test_location_button_queues_search_and_exits_hud_edit_mode():
     monitor.request_location()
     assert monitor.locate_requested and monitor.next_locate_at == 0
     assert not monitor.editing
-    assert {"text":"编辑 HUD"} in events
+    assert {"text":"查看／编辑 HUD"} in events
     assert "reset" in events
     assert any(isinstance(value,str) and "切回游戏" in value for value in events)
     monitor.request_location()

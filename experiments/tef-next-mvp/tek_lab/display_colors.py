@@ -21,7 +21,7 @@ def exact_palette(gamma):
 
 def decode_pixels(pixels):
     # 用四个固定头字节选择变换，不逐格切换模型。
-    header = (84, 83, 76, 5)
+    header = (84, 83, 76, 9)
     gamma = next((g for g in GAMMAS if all(
         all(abs(a-b) <= 2 for a, b in zip(pixel, palette(g)[value]))
         for pixel, value in zip(pixels[:4], header))), 1.0)

@@ -28,7 +28,7 @@ $launcher = "@echo off`r`ncd /d `"%~dp0`"`r`nstart `"`" `"%~dp0TEF-Next-MVP.exe`
 [IO.File]::WriteAllText((Join-Path $output "启动MVP颜色观察.cmd"), $launcher, [Text.Encoding]::ASCII)
 $manifest = [ordered]@{
     project = "TEF-Next-MVP"
-    protocolVersion = 5
+    protocolVersion = 9
     builtAt = (Get-Date).ToUniversalTime().ToString("o")
     sourceCommit = (& git rev-parse HEAD)
     workingTreeDirty = [bool](& git status --porcelain)

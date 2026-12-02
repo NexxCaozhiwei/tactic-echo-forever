@@ -8,6 +8,7 @@ from protocol import decode, describe
 from main import Freshness, overlaps
 from state_store import StateStore
 from aura_catalog import AURAS
+from batch_catalog import BatchCatalog
 
 CORE = Path(__file__).resolve().parents[1] / "TEF_State_Lab" / "Core.lua"
 AURA = CORE.with_name("Aura.lua")
@@ -54,17 +55,80 @@ def runtime():
     ''')
     lua.execute('lab = {}; assert(loadstring(...))("TEF_State_Lab", lab)', AURA.read_text(encoding="utf-8"))
     lua.execute('assert(loadstring(...))("TEF_State_Lab", lab)', CORE.with_name("PixelGeometry.lua").read_text(encoding="utf-8"))
+    lua.execute('assert(loadstring(...))("TEF_State_Lab", lab)', CORE.with_name("ActionCatalog.lua").read_text(encoding="utf-8"))
     lua.execute('assert(loadstring(...))("TEF_State_Lab", lab)', CORE.read_text(encoding="utf-8"))
+    lua.execute('lab.Resources={status={0,0,0},powerType=255,update=function() end,layout=function() end,visible=function() end}')
+    lua.execute('lab.Cooldowns={status={0,0,0},update=function() end,updateBatch=function() return 1 end,layout=function() end,visible=function() end}')
     lua.execute('frames[1].scripts.OnEvent(frames[1], "ADDON_LOADED", "TEF_State_Lab"); frames[1].scripts.OnEvent(frames[1], "PLAYER_ENTERING_WORLD"); SlashCmdList.TEFSTATELAB("live"); SlashCmdList.TEFSTATELAB("show")')
     return lua
 
 
 def snapshot(lua):
-    im = Image.new("RGB", (32, 16))
+    im = Image.new("RGB", (32, 32))
     for i in range(128):
         value = lua.globals().colors[i+1]
         im.putpixel((i % 32, i // 32), (value, 255-value, value % 16 * 17))
     return decode(im, 1)
+
+
+def test_skill_resource_and_range_remain_separate_and_secret_safe():
+    lua=runtime()
+    lua.execute('''
+      C_Spell={IsSpellUsable=function() return false,true end,
+        IsSpellInRange=function() return false end,
+        GetSpellInfo=function(id) return {spellID=id} end,
+        GetSpellCooldown=function() return {startTime=0,duration=0} end}
+      SlashCmdList.TEFSTATELAB("spell 1 133")
+      frames[1].scripts.OnUpdate(frames[1],1)
+    ''')
+    obs=snapshot(lua)
+    assert obs.skill_context[0]==(1,0,0,0)
+    assert "资源不足：是" in describe(obs) and "目标范围：否" in describe(obs)
+    assert "已确认阻断/资源不足、目标超出技能范围" in describe(obs)
+    lua.execute('C_Spell.IsSpellUsable=function() return true,secret end; C_Spell.IsSpellInRange=function() return secret end; frames[1].scripts.OnUpdate(frames[1],1)')
+    obs=snapshot(lua)
+    assert obs.skill_context[0]==(255,3,255,3)
+    assert "当前状态：未知（未确认全部条件）" in describe(obs)
+
+
+def test_action_bar_batches_identity_name_stale_and_catalog_change():
+    lua=runtime()
+    lua.execute('''
+      ids={133,116,1459,10161}
+      function GetActionInfo(slot) if slot<=#ids then return "spell",ids[slot] end end
+      C_Spell={GetSpellInfo=function(id) return {spellID=id,name="法师测试技能名称"..id} end,
+        IsSpellUsable=function() return true,false end,
+        IsSpellInRange=function() return nil end,
+        GetSpellCooldown=function() return {startTime=0,duration=0} end}
+      lab.ActionCatalog.dirty=true
+    ''')
+    store=BatchCatalog()
+    for n in range(20):
+        lua.execute('frames[1].scripts.OnUpdate(frames[1],1)')
+        obs=snapshot(lua); store.accept(obs,n*0.2)
+    assert [r.spell_id for r in store.ordered()]==[133,116,1459,10161]
+    assert all(r.name and r.name.startswith("法师测试技能名称") for r in store.ordered())
+    assert "等待固定信号更新" in describe(obs,store,10)
+    previous=obs.session
+    lua.execute('ids={116}; lab.ActionCatalog.dirty=true; frames[1].scripts.OnUpdate(frames[1],1)')
+    obs=snapshot(lua); store.accept(obs,11)
+    assert obs.session!=previous and store.total==1
+    assert [r.spell_id for r in store.ordered()]==[116]
+
+
+def test_target_change_updates_revision_without_resetting_batch_session():
+    lua=runtime()
+    lua.execute('''
+      function GetActionInfo(slot) if slot==1 then return "spell",133 end end
+      lab.ActionCatalog.dirty=true; frames[1].scripts.OnUpdate(frames[1],1)
+    ''')
+    before=snapshot(lua)
+    lua.execute('frames[1].scripts.OnEvent(frames[1],"PLAYER_TARGET_CHANGED"); frames[1].scripts.OnUpdate(frames[1],1)')
+    after=snapshot(lua)
+    assert after.session==before.session and after.target_revision!=before.target_revision
+    lua.execute('for i=1,127 do frames[1].scripts.OnEvent(frames[1],"PLAYER_TARGET_CHANGED") end; frames[1].scripts.OnUpdate(frames[1],1)')
+    wrapped=snapshot(lua)
+    assert wrapped.target_revision==before.target_revision and wrapped.session!=before.session
 
 
 def test_matrix_uses_physical_pixels_with_ui_scale():

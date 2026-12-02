@@ -22,21 +22,42 @@ from aura_catalog import AURAS, NATIVE_CONDITIONS
 from visual_colors import condition_states
 from locator import locate_matrix
 from layout import apply_fixed_layout
+from batch_catalog import BatchCatalog
 
 
-def create_hud_text(parent):
+HUD_FONT_DEFAULT = 12
+HUD_FONT_MIN = 10
+HUD_FONT_MAX = 24
+
+
+def create_hud_text(parent, font_size=HUD_FONT_DEFAULT):
     """使用物理像素字号，窗口缩小时仍可滚动查看全部状态。"""
     container = tk.Frame(parent, bg="#102030")
     container.pack(fill="both", expand=True)
     scrollbar = tk.Scrollbar(container, orient="vertical")
     scrollbar.pack(side="right", fill="y")
-    text = tk.Text(container, font=("Microsoft YaHei", -16), wrap="word",
+    text = tk.Text(container, font=("Microsoft YaHei", -font_size), wrap="word",
                    fg="white", bg="#102030", padx=12, pady=10,
                    borderwidth=0, highlightthickness=0, cursor="arrow",
                    yscrollcommand=scrollbar.set, state="disabled", takefocus=False)
     text.pack(side="left", fill="both", expand=True)
     scrollbar.config(command=text.yview)
+    def scroll_wheel(event):
+        steps = int(event.delta / 120) if event.delta else 0
+        if not steps and event.delta:
+            steps = 1 if event.delta > 0 else -1
+        if steps:
+            text.yview_scroll(-3 * steps, "units")
+        return "break"
+    text.bind("<MouseWheel>", scroll_wheel)
+    scrollbar.bind("<MouseWheel>", scroll_wheel)
     return text
+
+
+def edit_preview_text(last_valid_text):
+    if not last_valid_text:
+        return "查看／编辑 HUD：观察已暂停；暂无可查看的有效快照。"
+    return "查看／编辑 HUD：观察已暂停；以下为上次有效快照，不代表当前状态。\n\n" + last_valid_text
 
 
 def set_hud_text(widget, content):
@@ -54,6 +75,18 @@ def set_hud_text(widget, content):
         widget.yview(position)
 
 
+def set_hud_font_size(widget, size):
+    """调整字号并保留浏览位置。"""
+    position = widget.index("@0,0")
+    at_bottom = widget.yview()[0] > 0 and widget.yview()[1] >= 0.999
+    widget.configure(font=("Microsoft YaHei", -size))
+    widget.update_idletasks()
+    if at_bottom:
+        widget.see("end")
+    else:
+        widget.yview(position)
+
+
 def log_directory():
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent / "tef-next-mvp-data" / "logs"
@@ -64,6 +97,34 @@ def diagnostics_path():
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent / "tef-next-mvp-data" / "diagnostics.json"
     return Path(__file__).with_name("diagnostics.json")
+
+
+def hud_settings_path():
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent / "tef-next-mvp-data" / "hud-settings.json"
+    return Path(__file__).with_name("hud-settings.json")
+
+
+def load_hud_font_size(path):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        value = data.get("font_size") if isinstance(data, dict) else None
+        if type(value) is int and HUD_FONT_MIN <= value <= HUD_FONT_MAX:
+            return value, ""
+        return HUD_FONT_DEFAULT, "字号设置无效，已使用默认值"
+    except FileNotFoundError:
+        return HUD_FONT_DEFAULT, ""
+    except (OSError, UnicodeError, ValueError):
+        return HUD_FONT_DEFAULT, "字号设置读取失败，已使用默认值"
+
+
+def save_hud_font_size(path, size):
+    if type(size) is not int or not HUD_FONT_MIN <= size <= HUD_FONT_MAX:
+        raise ValueError("字号必须是 10～24 的整数")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(path.name + ".tmp")
+    temp.write_text(json.dumps({"font_size": size}, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(temp, path)
 
 try:
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
@@ -132,8 +193,8 @@ class Monitor:
         self.args = args
         self.root = tk.Tk()
         self.root.title("TEF 状态实验控制台")
-        self.root.geometry("720x400")
-        self.root.minsize(660,360)
+        self.root.geometry("720x450")
+        self.root.minsize(660,400)
         self.root.configure(bg="#102030")
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self.hud = tk.Toplevel(self.root)
@@ -142,7 +203,8 @@ class Monitor:
         self.hud.attributes("-topmost", True)
         self.hud.attributes("-alpha", 0.9)
         self.hud.configure(bg="#102030")
-        self.label = create_hud_text(self.hud)
+        font_size, font_message = load_hud_font_size(hud_settings_path())
+        self.label = create_hud_text(self.hud, font_size)
         set_hud_text(self.label, "等待观察")
         self.visual_label = tk.Label(self.hud, text="", bg="#102030", fg="#ffe28a", anchor="w")
         self.visual_label.pack(fill="x", padx=12, pady=(0, 8))
@@ -152,16 +214,18 @@ class Monitor:
         self.label.bind("<ButtonPress-3>", self.resize_start)
         self.label.bind("<B3-Motion>", self.resize_move)
         self.status = tk.StringVar(value="等待游戏窗口")
-        self.location_status = tk.StringVar(value="固定读取：同一AP矩阵(16,128)，32×16格，每格3×3像素")
+        self.location_status = tk.StringVar(value="固定读取：同一AP矩阵(16,128)，32×32格，每格3×3像素")
         self.position = (160, 60)
         self.dimensions = (800, 620)
         self.editing = False
         self.visible = False
         self.last_game_rect = None
         self.latest = "等待观察"
+        self.last_valid_text = ""
         self.shown_text = ""
         self.fresh = Freshness()
         self.store = StateStore()
+        self.batch_catalog = BatchCatalog()
         self.samples = {"capture": [], "decode": [], "render": []}
         self.good = self.invalid = self.errors = 0
         self.capture_attempts = 0
@@ -186,9 +250,18 @@ class Monitor:
             tk.Entry(row, width=6, textvariable=var, state="readonly").pack(side="left", padx=(4, 12))
         buttons = tk.Frame(self.root, bg="#102030"); buttons.pack(anchor="w", padx=16, pady=10)
         tk.Button(buttons, text="定位诊断", command=self.request_location).pack(side="left", padx=(0, 8))
-        self.edit_button = tk.Button(buttons, text="编辑 HUD", command=self.toggle_edit)
+        self.edit_button = tk.Button(buttons, text="查看／编辑 HUD", command=self.toggle_edit)
         self.edit_button.pack(side="left", padx=(0, 8))
         tk.Button(buttons, text="关闭实验", command=self.close).pack(side="left")
+        font_row = tk.Frame(self.root, bg="#102030"); font_row.pack(anchor="w", padx=16, pady=(0, 8))
+        tk.Label(font_row, text="HUD 字号（像素，10～24）", bg="#102030", fg="white").pack(side="left")
+        self.font_size = tk.StringVar(value=str(font_size))
+        font_entry = tk.Spinbox(font_row, from_=HUD_FONT_MIN, to=HUD_FONT_MAX, width=5, textvariable=self.font_size)
+        font_entry.pack(side="left", padx=8)
+        font_entry.bind("<Return>", lambda event: self.apply_font_size())
+        tk.Button(font_row, text="应用字号", command=self.apply_font_size).pack(side="left")
+        self.font_status = tk.StringVar(value=font_message)
+        tk.Label(self.root, textvariable=self.font_status, bg="#102030", fg="#ffe28a", anchor="w").pack(fill="x", padx=16)
         tk.Label(self.root, textvariable=self.location_status, bg="#102030", fg="#7de3ce", anchor="w",
                  justify="left", wraplength=660).pack(fill="x", padx=16, pady=(0,8))
         tk.Label(self.root, textvariable=self.status, bg="#102030", fg="#ffe28a", anchor="w",
@@ -196,19 +269,35 @@ class Monitor:
         self.log_status = tk.StringVar(value="日志：" + (self.log.path.name if self.log.path else "创建失败"))
         tk.Label(self.root, textvariable=self.log_status, bg="#102030", fg="white", anchor="w",
                  justify="left", wraplength=660).pack(fill="x", padx=16)
-        tk.Label(self.root, text="编辑时左键拖动，右键调整大小；完成后点击锁定。\n默认仅游戏在前台时采集与显示。", justify="left",
+        tk.Label(self.root, text="点击“查看／编辑 HUD”后可拖动右侧滚动条或滚动鼠标滚轮，左键拖动、右键调整大小；完成后点击锁定。\n查看时显示上次有效快照；锁定后恢复鼠标穿透和实时观察。", justify="left",
                  bg="#102030", fg="white", anchor="w", wraplength=660).pack(fill="x", padx=16, pady=8)
         if args.debug:
             self.status.set("调试常显：不代表游戏在线")
-        self.log.write("start", protocol=5, debug=args.debug, cell_size=args.size, x=args.x, y=args.y,
+        self.log.write("start", protocol=9, debug=args.debug, cell_size=args.size, x=args.x, y=args.y,
                        system=platform.system(), release=platform.release(), python=platform.python_version())
         self.root.after(0, self.sample)
         self.root.after(100, self.render)
 
+    def apply_font_size(self):
+        try:
+            value = int(self.font_size.get().strip())
+            if not HUD_FONT_MIN <= value <= HUD_FONT_MAX:
+                raise ValueError()
+        except ValueError:
+            self.font_status.set("字号必须是 10～24 的整数")
+            return
+        set_hud_font_size(self.label, value)
+        try:
+            save_hud_font_size(hud_settings_path(), value)
+        except OSError:
+            self.font_status.set("字号已应用，但保存失败；下次启动可能恢复默认值")
+            return
+        self.font_status.set(f"HUD 字号已保存：{value} 像素")
+
     def request_location(self):
         if self.editing:
             self.editing = False
-            self.edit_button.config(text="编辑 HUD")
+            self.edit_button.config(text="查看／编辑 HUD")
             self.native_style()
         self.locate_requested = True
         self.next_locate_at = 0.0
@@ -225,7 +314,7 @@ class Monitor:
         self.status.set("界面回调异常：" + exc_type.__name__)
 
     def note(self, status, reason=""):
-        if status != "VALID": self.log_snapshot = None; self.color_snapshot = None
+        if status != "VALID": self.log_snapshot = None; self.color_snapshot = None; self.batch_catalog.clear()
         state = (status, reason)
         if state != self.log_state:
             self.log.write("frame_state", status=status, reason=reason)
@@ -234,10 +323,20 @@ class Monitor:
             self.log_status.set("日志写入停止：" + self.log.error)
 
     def record_observation(self, obs):
+        fixed=[]
+        if obs.batch:
+            first=(obs.batch[-1]-1)*30+1
+            fixed=[{"index":r.index,"spell_id":r.spell_id,"states":self.batch_catalog.signals(r.index,time.monotonic())}
+                   for r in self.batch_catalog.ordered() if first<=r.index<first+30]
         summary = {"mode": obs.mode, "session": obs.session, "values": obs.values,
                    "resource_reasons": obs.resource_reasons, "skill_ids": obs.spells,
                    "skills": obs.skill_details, "public_aura_diagnostics": tuple((item[0], *v) for item, v in zip(AURAS, obs.auras)),
-                   "native_status":obs.native_status, "aura_states":effective_auras(obs)}
+                   "native_status":obs.native_status, "aura_states":effective_auras(obs),
+                   "resource_color_status":obs.resource_status, "resource_bands":obs.resource_bands, "power_type":obs.power_type,
+                   "skill_context":obs.skill_context, "cooldown_visual_status":obs.cooldown_visual_status,
+                   "cooldown_visual":obs.cooldown_visual,
+                   "action_batch":obs.batch[:6]+obs.batch[7:] if obs.batch else None,
+                   "fixed_skill_observations":fixed, "target_revision":obs.target_revision}
         if summary != self.log_snapshot:
             self.log.write("observation", **summary)
             self.log_snapshot = summary
@@ -259,7 +358,7 @@ class Monitor:
             self.status.set("请先切换到游戏，检测到窗口后再编辑 HUD")
             return
         self.editing = not self.editing
-        self.edit_button.config(text="锁定 HUD" if self.editing else "编辑 HUD")
+        self.edit_button.config(text="锁定 HUD" if self.editing else "查看／编辑 HUD")
         self.native_style()
 
     def drag_start(self, event):
@@ -290,7 +389,7 @@ class Monitor:
                 self.store.invalidate("DISCONNECTED", "编辑时暂停观察")
                 self.note("DISCONNECTED", "编辑时暂停观察")
                 self.visual_label.config(image="", text=""); self.visual_photo = None
-                self.latest = "编辑 HUD：观察已暂停"
+                self.latest = edit_preview_text(self.last_valid_text)
                 x, y = rect[0] + self.position[0], rect[1] + self.position[1]
                 self.hud_rect = (x, y, x+self.dimensions[0], y+self.dimensions[1])
                 self.visible = True
@@ -306,7 +405,7 @@ class Monitor:
                     rect = (0, 0, win32api.GetSystemMetrics(0), win32api.GetSystemMetrics(1))
                 x, y = rect[0] + self.args.x, rect[1] + self.args.y
                 s = self.args.size
-                area = (x, y, x+32*s, y+16*s)
+                area = (x, y, x+32*s, y+32*s)
                 searching = self.locate_requested and time.monotonic() >= self.next_locate_at
                 if searching:
                     self.visible = False
@@ -332,7 +431,7 @@ class Monitor:
                     ax, ay, s, obs = locate_matrix(image)
                     if (ax,ay,s) != (self.args.x,self.args.y,self.args.size):
                         raise ValueError(f"发现旧位置({ax},{ay})、格宽{s}；请重载新版插件，固定位置应为(16,128)、3像素")
-                    area = (rect[0]+ax,rect[1]+ay,rect[0]+ax+32*s,rect[1]+ay+16*s)
+                    area = (rect[0]+ax,rect[1]+ay,rect[0]+ax+32*s,rect[1]+ay+32*s)
                     if overlaps(area,hudrect):
                         raise ValueError("实验矩阵被HUD覆盖，请移动HUD后重试")
                     self.args.x,self.args.y,self.args.size = ax,ay,s
@@ -348,8 +447,11 @@ class Monitor:
                 self.samples["decode"].append((end-middle)*1000)
                 quality = self.store.accept(obs, time.monotonic())
                 self.note(quality)
-                if quality == "VALID": self.record_observation(obs)
-                self.latest = ("调试常显\n" if self.args.debug else "") + (describe(self.store.observation) if quality == "VALID" else ("等待新心跳" if quality == "WAITING" else quality))
+                if quality == "VALID":
+                    self.batch_catalog.accept(obs,time.monotonic())
+                    self.record_observation(obs)
+                self.latest = ("调试常显\n" if self.args.debug else "") + (describe(self.store.observation, self.batch_catalog if obs.batch else None, time.monotonic()) if quality == "VALID" else ("等待新心跳" if quality == "WAITING" else quality))
+                if quality == "VALID": self.last_valid_text = self.latest
                 self.good += quality == "VALID"
                 self.visible = True
                 self.hud_rect = hudrect

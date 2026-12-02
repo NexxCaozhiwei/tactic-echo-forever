@@ -1,7 +1,7 @@
 """独立观察状态仓库：帧状态与字段质量分离。"""
 from dataclasses import dataclass
 from aura_catalog import AURAS
-from protocol import effective_auras
+from protocol import effective_auras, skill_blockers
 from visual_colors import condition_states
 
 
@@ -21,7 +21,7 @@ class StateStore:
         self.fields = {}
         self.modules = {}
         self.session = None
-        self.protocol_version = 5
+        self.protocol_version = 9
         self.last_identity = None
         self.changed_at = 0.0
         self.confirmed = False
@@ -58,6 +58,8 @@ class StateStore:
         reasons = ("PUBLIC", "API_MISSING", "CALL_FAILED", "SECRET", "TYPE_ERROR", "NO_DATA", "DETECTOR_UNKNOWN", "INVALID_RANGE_OR_ID", "PENDING")
         for name, code in zip(("生命当前诊断", "生命上限诊断", "资源当前诊断", "资源上限诊断"), obs.resource_reasons):
             self.fields[name] = Field(code, "PUBLIC" if code == 0 else "UNKNOWN", source, reasons[code], now)
+        for name, value, status in zip(("生命染色", "当前资源染色", "法力染色"), obs.resource_bands, obs.resource_status):
+            self.fields[name] = Field(value, "UNKNOWN" if value is None else ("SIMULATED" if obs.mode == 0 else "NATIVE_VISUAL"), "AP_MATRIX", f"绘制状态{status}", now)
         for i, detail in enumerate(obs.skill_details):
             usable, cooldown, ur, cr, event, kr, identity, ir = detail
             for name, value, reason in (("可用", usable, ur), ("冷却0/0", cooldown, cr)):
@@ -68,6 +70,21 @@ class StateStore:
             self.fields[f"技能{i+1}身份"] = Field(None if identity in (2, 255) else identity,
                 "UNCONFIGURED" if identity == 2 else ("UNKNOWN" if identity == 255 else ("SIMULATED" if obs.mode == 0 else "PUBLIC")),
                 source, reasons[ir], now)
+        for i, (shortage, sr, distance, dr) in enumerate(obs.skill_context):
+            for name, value, reason in (("资源不足",shortage,sr),("目标范围",distance,dr)):
+                self.fields[f"技能{i+1}{name}"] = Field(None if value in (2,255) else value,
+                    "UNCONFIGURED" if value==2 else ("UNKNOWN" if value==255 else ("SIMULATED" if obs.mode==0 else "PUBLIC")),
+                    source,reasons[reason],now)
+            if i < len(obs.skill_details):
+                detail=obs.skill_details[i]
+                blockers=skill_blockers(obs.values[14+i],detail[6],detail[0],shortage,distance,obs.values[5])
+                self.fields[f"技能{i+1}当前状态"] = Field(blockers if blockers else None,
+                    ("SIMULATED" if obs.mode==0 else "PUBLIC") if blockers else "UNKNOWN", source,
+                    "、".join(blockers) if blockers else "尚未确认全部施法条件",now)
+        for i, value in enumerate(obs.cooldown_visual):
+            self.fields[f"技能{i+1}冷却染色"] = Field(None if value=="UNKNOWN" else value,
+                "UNKNOWN" if value=="UNKNOWN" else ("SIMULATED" if obs.mode==0 else "NATIVE_VISUAL"),
+                "GetSpellCooldownDuration(ignoreGCD)/AP_MATRIX", "时长对象活动状态", now)
         for (id_, _), (value, reason) in zip(AURAS, obs.auras):
             self.fields[f"光环{id_}"] = Field(None if value == 255 else value,
                 "UNKNOWN" if value == 255 else ("SIMULATED" if obs.mode == 0 else "PUBLIC"),
