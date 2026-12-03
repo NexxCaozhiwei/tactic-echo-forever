@@ -3,7 +3,20 @@
 ## Notes: 独立只读观察实验
 ## Version: 0.3
 ## SavedVariables: TEF_StateLabDB
+## SavedVariablesPerCharacter: TEF_StateLabCharacterDB
 ## OptionalDeps: Blizzard_AuraContainer
+Config\Config.lua
+Observation\ObservationValidator.lua
+Config\ProfileManager.lua
+Observation\ObservationManager.lua
+Config\CharacterProfile.lua
+Observation\Names.lua
+Observation\CDMCatalog.lua
+Observation\AssetCatalog.lua
+Observation\ObservationCommands.lua
+UI\Theme.lua
+UI\WorkspaceModel.lua
+UI\Workspace.lua
 Aura.lua
 PixelGeometry.lua
 MacroSources.lua

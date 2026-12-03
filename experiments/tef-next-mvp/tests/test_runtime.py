@@ -53,7 +53,8 @@ def runtime():
         function GetUnitSpeed() return 0 end
         function IsPlayerSpell(id) return id == 133 end
     ''')
-    lua.execute('lab = {}; assert(loadstring(...))("TEF_State_Lab", lab)', AURA.read_text(encoding="utf-8"))
+    lua.execute('lab = {}; assert(loadstring(...))("TEF_State_Lab", lab)', (AURA.parent/"Config"/"Config.lua").read_text(encoding="utf-8"))
+    lua.execute('assert(loadstring(...))("TEF_State_Lab", lab)', AURA.read_text(encoding="utf-8"))
     lua.execute('assert(loadstring(...))("TEF_State_Lab", lab)', CORE.with_name("PixelGeometry.lua").read_text(encoding="utf-8"))
     lua.execute('assert(loadstring(...))("TEF_State_Lab", lab)', CORE.with_name("ActionCatalog.lua").read_text(encoding="utf-8"))
     lua.execute('assert(loadstring(...))("TEF_State_Lab", lab)', CORE.read_text(encoding="utf-8"))
@@ -69,6 +70,55 @@ def snapshot(lua):
         value = lua.globals().colors[i+1]
         im.putpixel((i % 32, i // 32), (value, 255-value, value % 16 * 17))
     return decode(im, 1)
+
+
+def test_public_snapshot_marks_stale_without_reusing_old_values():
+    lua=runtime()
+    lua.execute('''
+      now=100; function GetTime() return now end
+      frames[1].scripts.OnUpdate(frames[1],1)
+      local s=lab.publicSnapshot()
+      assert(s.observations["等级"].quality=="PUBLIC" and s.observations["等级"].value==24)
+      assert(s.catalog~=nil and s.mode==1)
+      now=102
+      s=lab.publicSnapshot()
+      assert(s.observations["等级"].quality=="STALE" and s.observations["等级"].value==nil)
+      now=100
+      SlashCmdList.TEFSTATELAB("hide")
+      s=lab.publicSnapshot()
+      assert(s.observations["等级"].quality=="STALE" and s.observations["等级"].value==nil)
+    ''')
+
+
+def test_target_switch_invalidates_only_old_target_snapshot_until_resampled():
+    lua=runtime()
+    lua.execute('''
+      now=100; function GetTime() return now end
+      frames[1].scripts.OnUpdate(frames[1],1)
+      local before=lab.publicSnapshot()
+      assert(before.observations["目标敌对"].value==1)
+      function UnitCanAttack() return false end
+      frames[1].scripts.OnEvent(frames[1],"PLAYER_TARGET_CHANGED")
+      local pending=lab.publicSnapshot()
+      assert(pending.observations["目标敌对"].quality=="UNKNOWN")
+      assert(pending.observations["目标敌对"].value==nil)
+      assert(pending.observations["目标存在"].value==nil and pending.observations["目标存活"].value==nil)
+      assert(pending.observations["等级"].value==24)
+      frames[1].scripts.OnUpdate(frames[1],1)
+      assert(lab.publicSnapshot().observations["目标敌对"].value==0)
+    ''')
+
+
+def test_cdm_relevant_events_invalidate_catalog_without_scanning():
+    lua=runtime()
+    lua.execute('''
+      invalidations=0
+      lab.Workspace={invalidateCDMCatalog=function() invalidations=invalidations+1 end}
+      for _,event in ipairs({"SPELLS_CHANGED","PLAYER_TALENT_UPDATE","COOLDOWN_VIEWER_DATA_LOADED","PLAYER_LEAVING_WORLD"}) do
+        frames[1].scripts.OnEvent(frames[1],event)
+      end
+      assert(invalidations==4)
+    ''')
 
 
 def test_skill_resource_and_range_remain_separate_and_secret_safe():

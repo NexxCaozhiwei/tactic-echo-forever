@@ -1,6 +1,7 @@
 local _, lab = ...
 -- 同一AP矩阵第5行；不增加显示区域，不读取秘密光环值。
-local ids={10157,10220,22783,460939,10937,14818,400670,400589,12536,400573,400625}
+local slots=lab.Config.frozenSlots()
+local ids={}; for i,row in ipairs(slots) do ids[i]=row.id end
 local N={status=0,count=#ids,revision=1}; lab.Native=N
 local host=CreateFrame("Frame",nil,lab.SignalFrame)
 host:SetAllPoints(lab.SignalFrame); host:EnableMouse(false)
@@ -49,6 +50,12 @@ local function publicNumber(v)
     if not ok or secret~=false or type(v)~="number" then return nil end
     return v
 end
+local function publicTable(v)
+    if type(issecretvalue)~="function" then return nil end
+    local ok,secret=pcall(issecretvalue,v)
+    if not ok or secret~=false or type(v)~="table" then return nil end
+    return v
+end
 local function initializeCDMProbe()
     local ok=pcall(function()
         for i=1,4 do
@@ -74,8 +81,9 @@ function N.updateCDMProbe()
         local got,id=pcall(function() return child.cooldownID end)
         id=got and publicNumber(id)
         if id then
-            local good,info=pcall(getInfo,id)
-            if good and info and type(issecretvalue)=="function" and not issecretvalue(info) then
+            local good,rawInfo=pcall(getInfo,id)
+            local info=good and publicTable(rawInfo)
+            if info then
                 local field,spell=pcall(function() return info.spellID end)
                 spell=field and publicNumber(spell)
                 if spell==400574 then if match then return end; match=child end
@@ -159,7 +167,7 @@ local function initialize()
             local c=CreateFrame("AuraContainer",nil,host,"CustomAuraContainerTemplate")
             containers[#containers+1]=c
             c:SetAllPoints(host); c:SetUnit("player")
-            local filter = id == 400573 and "HARMFUL" or "HELPFUL"
+            local filter = slots[i].filter
             c:AddAuraSlot("tef_state_"..i,filter,{
                 candidateFilters={includeSpellIDs={[id]=true}},
                 sortMethod=AuraContainerSortMethod.ExpirationOnly,
@@ -168,13 +176,13 @@ local function initialize()
                     buttons[index]=button; button:EnableMouse(false); position(button,index)
                     local icon=button:GetIcon(); if icon then icon:Hide() end
                     local t=button:CreateTexture(nil,"OVERLAY"); t:SetAllPoints(button)
-                    if id==400625 then
+                    if slots[index].threshold then
                         paint(t,colors.unmatched)
                         local bar=CreateFrame("StatusBar",nil,button); bar:SetAllPoints(button)
                         bar:SetStatusBarTexture("Interface/Buttons/WHITE8X8")
                         bar:SetStatusBarColor(colors.matched[1]/255,colors.matched[2]/255,colors.matched[3]/255,1)
                         bar:SetFillStyle(Enum.StatusBarFillStyle.StandardNoRangeFill)
-                        button:SetApplicationBar(bar,{minApplications=3,maxApplications=3})
+                        button:SetApplicationBar(bar,{minApplications=slots[index].threshold,maxApplications=slots[index].threshold})
                     else paint(t,colors.matched) end
                 end,
             })

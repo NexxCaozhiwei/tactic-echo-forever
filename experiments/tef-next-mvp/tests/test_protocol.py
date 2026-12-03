@@ -38,7 +38,25 @@ def image_for(values, size=3):
 @pytest.mark.parametrize("size", [1, 2, 3, 4])
 def test_simulation_and_sizes(size):
     obs = decode(image_for(packet(), size), size)
-    assert obs.mode == 0 and "法师／60" in describe(obs) and "战斗：是" in describe(obs)
+    assert obs.mode == 0 and not obs.layout_complete and "法师／60" in describe(obs) and "战斗：是" in describe(obs)
+
+
+def test_layout_completeness_is_distinct_from_base_checksum():
+    data=packet()
+    short=image_for(data,1)
+    complete=Image.new("RGB",(32,35))
+    complete.paste(short)
+    assert not decode(short,1).layout_complete
+    assert decode(complete,1).layout_complete
+    from state_store import StateStore
+    store=StateStore()
+    assert store.accept(decode(short,1),0)=="WAITING"
+    data[5]+=1
+    data[126:]=checksum(data[:126])
+    assert store.accept(decode(image_for(data,1),1),0.2)=="VALID"
+    assert store.layout_complete is False
+    store.invalidate("DISCONNECTED","失焦")
+    assert store.layout_complete is None
 
 
 def test_unknown_and_semantically_invalid():

@@ -9,6 +9,7 @@ import statistics
 import sys
 import time
 import tkinter as tk
+from tkinter import filedialog, messagebox, simpledialog
 from pathlib import Path
 import win32api
 import win32con
@@ -25,6 +26,8 @@ from locator import locate_matrix
 from layout import apply_fixed_layout
 from batch_catalog import BatchCatalog, describe_bindings
 from name_catalog import NameCatalog
+from asset_manifest import read_manifest
+from blp_poc import convert_blp
 
 
 HUD_FONT_DEFAULT = 12
@@ -279,6 +282,7 @@ class Monitor:
         tk.Label(view_row,text="HUD 内容",bg="#102030",fg="white").pack(side="left")
         self.hud_view=tk.StringVar(value="动作与按键")
         tk.OptionMenu(view_row,self.hud_view,"动作与按键","目标与人数","施法","光环").pack(side="left",padx=6)
+        tk.Button(view_row,text="查看公开资源清单",command=self.open_asset_manifest).pack(side="left",padx=8)
         self.font_status = tk.StringVar(value=font_message)
         tk.Label(self.root, textvariable=self.font_status, bg="#102030", fg="#ffe28a", anchor="w").pack(fill="x", padx=16)
         tk.Label(self.root, textvariable=self.location_status, bg="#102030", fg="#7de3ce", anchor="w",
@@ -347,7 +351,7 @@ class Monitor:
             first=(obs.batch[-1]-1)*30+1
             fixed=[{"index":r.index,"spell_id":r.spell_id,"states":self.batch_catalog.signals(r.index,time.monotonic())}
                    for r in self.batch_catalog.ordered() if first<=r.index<first+30]
-        summary = {"mode": obs.mode, "session": obs.session, "values": obs.values,
+        summary = {"mode": obs.mode, "session": obs.session, "layout_complete": obs.layout_complete, "values": obs.values,
                    "resource_reasons": obs.resource_reasons, "skill_ids": obs.spells,
                    "skills": obs.skill_details, "public_aura_diagnostics": tuple((item[0], *v) for item, v in zip(AURAS, obs.auras)),
                    "native_status":obs.native_status, "aura_states":effective_auras(obs), "arcane_probe":obs.arcane_probe, "arcane_cdm":obs.arcane_cdm,
@@ -451,6 +455,45 @@ class Monitor:
         else:
             self.status.set("上次有效快照中没有奥冲对照，请先将游戏切到前台。")
 
+    def open_asset_manifest(self):
+        path=filedialog.askopenfilename(parent=self.root,title="选择实验插件 SavedVariables",filetypes=[("Lua 文件","*.lua")])
+        if not path:
+            return
+        try:
+            manifest=read_manifest(path)
+        except (OSError,UnicodeError,ValueError,RecursionError) as exc:
+            messagebox.showerror("资源清单不可读取",str(exc),parent=self.root)
+            return
+        window=tk.Toplevel(self.root)
+        window.title("公开资源元数据（不包含图片）")
+        window.geometry("720x480")
+        heading="条目：{}　状态：{}".format(len(manifest["entries"]),"部分／未知" if manifest["partial"] else "已读取")
+        tk.Label(window,text=heading,anchor="w").pack(fill="x",padx=12,pady=8)
+        def convert_local():
+            resource_id=simpledialog.askinteger("转换本地 BLP","请输入对应的 FileDataID：",parent=window,minvalue=1,maxvalue=2_147_483_647)
+            if resource_id is None:
+                return
+            source=filedialog.askopenfilename(parent=window,title="选择已提取的 BLP 文件",filetypes=[("BLP 图像","*.blp")])
+            if not source:
+                return
+            base=(Path(sys.executable).resolve().parent/"tef-next-mvp-data") if getattr(sys,"frozen",False) else Path(__file__).resolve().parents[1]/"logs"
+            try:
+                target=convert_blp(source,base/"resource-cache",resource_id)
+            except (OSError,ValueError) as exc:
+                messagebox.showerror("转换失败",str(exc),parent=window)
+                return
+            messagebox.showinfo("已转换",f"已保存至实验缓存：\n{target}\n请自行核对资源身份。",parent=window)
+        tk.Button(window,text="转换已提取的 BLP",command=convert_local).pack(anchor="w",padx=12,pady=(0,8))
+        content=tk.Text(window,wrap="none")
+        scrollbar=tk.Scrollbar(window,orient="vertical",command=content.yview)
+        content.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right",fill="y")
+        content.pack(fill="both",expand=True,padx=(12,0),pady=(0,12))
+        for entry in manifest["entries"]:
+            content.insert("end","{}  ID {}  图标 {}  来源 {}  质量 {}\n".format(
+                entry["category"],entry["objectID"],entry.get("fileDataID","未知"),entry["source"],entry["quality"]))
+        content.configure(state="disabled")
+
     def resize_start(self, event):
         if self.editing: self.anchor = (event.x_root, event.y_root, *self.dimensions)
 
@@ -539,7 +582,8 @@ class Monitor:
                 self.good += quality == "VALID"
                 self.visible = True
                 self.hud_rect = hudrect
-                self.status.set(quality + ("（调试）" if self.args.debug else ""))
+                geometry = "（区域不足，扩展不可用）" if quality == "VALID" and not obs.layout_complete else ""
+                self.status.set(quality + geometry + ("（调试）" if self.args.debug else ""))
         except Exception as exc:
             self.invalid += 1
             if not isinstance(exc, ValueError): self.errors += 1

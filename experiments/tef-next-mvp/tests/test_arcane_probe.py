@@ -17,6 +17,7 @@ def test_probe_preserves_secret_and_absent_as_distinct_results():
         end}
     ''')
     source = Path(__file__).resolve().parents[1] / 'TEF_State_Lab' / 'Aura.lua'
+    lua.execute('assert(loadstring(...))("TEF_State_Lab",lab)', (source.parent/'Config'/'Config.lua').read_text(encoding='utf8'))
     lua.execute('assert(loadstring(...))("TEF_State_Lab",lab)', source.read_text(encoding='utf8'))
     lua.execute('lab.Auras.probeArcane()')
     row = lua.globals().TEF_StateLabDB.arcaneProbe[1]

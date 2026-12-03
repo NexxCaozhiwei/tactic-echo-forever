@@ -1,5 +1,7 @@
 local _, lab = ...
-local ids = {10157,10220,22783,460939,10937,14818,400670,400589,12536,400573}
+local ids = {}
+local frozen=lab.Config.frozenSlots()
+for i=1,10 do ids[i]=frozen[i].id end
 local A = { ids = ids, values = {}, cursor = 1 }
 lab.Auras = A
 local function checked(value, kind)

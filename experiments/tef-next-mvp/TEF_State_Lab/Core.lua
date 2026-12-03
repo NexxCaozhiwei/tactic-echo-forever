@@ -38,6 +38,28 @@ local function read(name, kind, ...)
     if not ok then state.errors = state.errors + 1; return nil, false, 2 end
     return safe(a, kind)
 end
+-- 只返回现有采样的公开副本；不触发采集，也不回读原生视觉控件。
+function lab.publicSnapshot()
+    local now=read("GetTime","number")
+    local visible=frame:IsShown()
+    local result={world=state.world,visible=visible,mode=state.mode,pattern=state.pattern~=nil,
+        layoutReady=state.layoutReady==true,encodingError=state.encodingError==true,
+        samples=state.samples,draws=state.draws,errors=state.errors,
+        collectMs=state.lastCollectMs,drawMs=state.lastDrawMs,session=state.session,observations={}}
+    for name,obs in pairs(state.observations) do
+        local quality=obs.quality
+        if not state.world or not visible or state.pattern or state.encodingError or not now or not obs.updated or now<obs.updated or now-obs.updated>1.5 then
+            quality="STALE"
+        end
+        local entry={quality=quality,source=obs.source,updated=obs.updated}
+        if quality=="PUBLIC" or quality=="SIMULATED" or quality=="UNCONFIGURED" then entry.value=obs.value end
+        result.observations[name]=entry
+    end
+    local c=lab.ActionCatalog
+    result.catalog={available=c.available==true,dirty=c.dirty==true,complete=c.complete==true,
+        revision=c.revision,rows=#c.rows,macros=c.macros,unknown=c.unknown}
+    return result
+end
 local function bool(name, ...)
     local value, known = read(name, "boolean", ...)
     if not known then return U end
@@ -404,26 +426,37 @@ pcall(frame.RegisterEvent, frame, "ACTIONBAR_SLOT_CHANGED")
 pcall(frame.RegisterEvent, frame, "ACTIONBAR_PAGE_CHANGED")
 pcall(frame.RegisterEvent, frame, "SPELLS_CHANGED")
 for _,event in ipairs({"UPDATE_BINDINGS","UPDATE_OVERRIDE_ACTIONBAR","UPDATE_BONUS_ACTIONBAR","UPDATE_SHAPESHIFT_FORM","UPDATE_MACROS","MODIFIER_STATE_CHANGED","PLAYER_EQUIPMENT_CHANGED","BAG_UPDATE_DELAYED","ITEM_DATA_LOAD_RESULT","GET_ITEM_INFO_RECEIVED"}) do pcall(frame.RegisterEvent,frame,event) end
+for _,event in ipairs({"COOLDOWN_VIEWER_DATA_LOADED","COOLDOWN_VIEWER_SPELL_OVERRIDE_UPDATED","CHARACTER_POINTS_CHANGED","PLAYER_TALENT_UPDATE","TRAIT_CONFIG_UPDATED","ACTIVE_TALENT_GROUP_CHANGED"}) do pcall(frame.RegisterEvent,frame,event) end
 frame:SetScript("OnEvent", function(_, event, unit, castGUID, spellID)
     if event == "ADDON_LOADED" then
         local name, known = safe(unit, "string")
         if known and name == "TEF_State_Lab" then configure() end
     elseif event == "PLAYER_ENTERING_WORLD" then
+        if lab.Workspace and lab.Workspace.invalidateCDMCatalog then lab.Workspace.invalidateCDMCatalog() end
         lab.ActionCatalog.dirty=true
         configure(); lab.Auras.reset(); state.world = true; state.event = 0; state.spellEvents = {0,0,0}; state.observations = {}; state.session = state.session % 255 + 1
         if TEF_StateLabDB.visible and refresh() then frame:Show() end
     elseif event == "PLAYER_LEAVING_WORLD" then
+        if lab.Workspace and lab.Workspace.invalidateCDMCatalog then lab.Workspace.invalidateCDMCatalog() end
         state.world = false; lab.Auras.reset(); state.event = 0; state.spellEvents = {0,0,0}; state.observations = {}; state.session = state.session % 255 + 1; frame:Hide()
+    elseif event=="COOLDOWN_VIEWER_DATA_LOADED" or event=="COOLDOWN_VIEWER_SPELL_OVERRIDE_UPDATED" or event=="CHARACTER_POINTS_CHANGED" or event=="PLAYER_TALENT_UPDATE" or event=="TRAIT_CONFIG_UPDATED" or event=="ACTIVE_TALENT_GROUP_CHANGED" then
+        if lab.Workspace and lab.Workspace.invalidateCDMCatalog then lab.Workspace.invalidateCDMCatalog() end
     elseif event=="ITEM_DATA_LOAD_RESULT" or event=="GET_ITEM_INFO_RECEIVED" then
         lab.ActionCatalog.itemDataLoaded(unit,castGUID)
     elseif event == "ACTIONBAR_SLOT_CHANGED" or event == "ACTIONBAR_PAGE_CHANGED" or event == "SPELLS_CHANGED" or event=="UPDATE_BINDINGS" or event=="UPDATE_OVERRIDE_ACTIONBAR" or event=="UPDATE_BONUS_ACTIONBAR" or event=="UPDATE_SHAPESHIFT_FORM" or event=="UPDATE_MACROS" or event=="MODIFIER_STATE_CHANGED" or event=="PLAYER_EQUIPMENT_CHANGED" or event=="BAG_UPDATE_DELAYED" then
         lab.ActionCatalog.dirty=true
+        if event=="SPELLS_CHANGED" and lab.Workspace and lab.Workspace.invalidateCDMCatalog then lab.Workspace.invalidateCDMCatalog() end
     elseif event == "UNIT_AURA" then
         local who, known = safe(unit, "string")
         if not known or who == nil or who == "player" then lab.Auras.reset() end
     elseif events[event] then
         if event=="PLAYER_TARGET_CHANGED" then
             lab.ActionCatalog.dirty=true
+            local now=read("GetTime","number")
+            for _,name in ipairs({"目标存在","目标敌对","目标存活"}) do
+                state.observations[name]={quality="UNKNOWN",valueType="number",
+                    source="PLAYER_TARGET_CHANGED",updated=now}
+            end
             if lab.Cooldowns.invalidateTarget then lab.Cooldowns.invalidateTarget() end
             if lab.Resources.clearTarget then lab.Resources.clearTarget() end
             if lab.Casts then lab.Casts.clear() end
@@ -488,6 +521,10 @@ SlashCmdList.TEFSTATELAB = function(msg)
             TEF_StateLabDB.spells[slot] = id; state.spellEvents[slot] = 0; state.session = state.session % 255 + 1; print("TEF 状态实验：技能观察已更新")
         else print("用法：/tefstatelab spell 槽位1至3 技能ID；ID为0时清除") end
     elseif cmd == "auras" then lab.Auras.printNames()
+    elseif cmd == "ui" then lab.Workspace.toggle(TEF_StateLabDB)
+    elseif cmd == "obsui" then
+        lab.Workspace.openObservation(TEF_StateLabDB)
+    elseif cmd == "obs" then lab.ObservationManager.command(msg:match("^%S+%s*(.*)$") or "",TEF_StateLabDB)
     elseif cmd == "castcal" then
         if arg=="off" then lab.Casts.calibration=nil; lab.Casts.clear(); print("读条校准已关闭")
         else

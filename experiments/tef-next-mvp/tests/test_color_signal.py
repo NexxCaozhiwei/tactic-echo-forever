@@ -21,6 +21,8 @@ def runtime(setup=""):
       function methods:SetSize(w,h) self.size={w,h} end
       function methods:SetStatusBarTexture(v) self.statusTexture=v end
       function methods:SetStatusBarColor(r,g,b) self.statusColor={r,g,b} end
+      function methods:SetMinMaxValues(a,b) self.range={a,b} end
+      function methods:SetValue(value) self.value=value end
       function methods:SetFillStyle(v) self.fillStyle=v end
       function methods:SetScale(v) self.scale=v end
       function methods:SetPoint(...) self.point={...} end
@@ -68,6 +70,7 @@ def runtime(setup=""):
       end
     """)
     lua.execute('lab={SignalFrame=UIParent}; assert(loadstring(...))("TEF_State_Lab", lab)',(ROOT/"PixelGeometry.lua").read_text(encoding="utf-8"))
+    lua.execute('assert(loadstring(...))("TEF_State_Lab", lab)',(ROOT/"Config"/"Config.lua").read_text(encoding="utf-8"))
     lua.execute('assert(loadstring(...))("TEF_State_Lab", lab)',(ROOT/"ColorSignal.lua").read_text(encoding="utf-8"))
     lua.execute(setup)
     lua.execute('frames[2].scripts.OnEvent(frames[2],"PLAYER_ENTERING_WORLD")')
@@ -75,6 +78,20 @@ def runtime(setup=""):
 
 def rgb(table):
     return tuple(round(table[i]*255) for i in range(1,4))
+
+
+def test_cdm_info_secret_or_detector_error_fails_closed_without_throwing():
+    lua=runtime('''
+      secret={}
+      BuffIconCooldownViewer={GetChildren=function() return {cooldownID=55} end}
+      C_CooldownViewer={GetCooldownViewerCooldownInfo=function() return secret end}
+      function issecretvalue(v) if v==secret then return true end return false end
+    ''')
+    lua.execute('''
+      assert(pcall(lab.Native.updateCDMProbe))
+      function issecretvalue(v) if v==secret then error("detector failure") end return false end
+      assert(pcall(lab.Native.updateCDMProbe))
+    ''')
 
 def test_auto_initialization_uses_exact_ids_and_presence_buttons():
     lua=runtime();g=lua.globals()
