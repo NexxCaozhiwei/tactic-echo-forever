@@ -71,6 +71,13 @@ def snapshot(lua):
         im.putpixel((i % 32, i // 32), (value, 255-value, value % 16 * 17))
     return decode(im, 1)
 
+def test_refresh_interval_matches_original_even_after_old_setting():
+    lua=runtime()
+    lua.execute('TEF_StateLabDB.interval=0.2; SlashCmdList.TEFSTATELAB("status"); assert(TEF_StateLabDB.interval==0.05)')
+    before=snapshot(lua).tick
+    lua.execute('frames[1].scripts.OnUpdate(frames[1],0.051)')
+    assert snapshot(lua).tick!=before
+
 
 def test_public_snapshot_marks_stale_without_reusing_old_values():
     lua=runtime()

@@ -73,6 +73,53 @@ def test_plan_enable_and_selection_only_modify_draft(tmp_path,tk_session):
         app.draft.save(); assert studio.Draft(app.draft.path).imported['future']=={'keep':True}
     finally: root.destroy()
 
+def test_inspector_edits_undo_redo_and_keeps_unknown_fields(tmp_path,tk_session):
+    root=tk.Toplevel(tk_session); root.withdraw()
+    try:
+        app=studio.App(root,tmp_path/'data.json')
+        app.draft.imported={'apl':{'custom':{'MAGE':{'single':{1:{'spellID':133,'future':'保留','strategies':{1:{'mode':'use','conditions':{1:{'kind':'usable','value':True,'future':9}}}}}}}}}}
+        app.refresh_plans(); app.tree.selection_set('0'); app.select_plan(); root.update_idletasks()
+        table=app.tables['优先级推荐']; table.selection_set('1'); app.select_row()
+        app.inspector.update_condition(1,1,'value',False)
+        assert app.active_row()['strategies'][1]['conditions'][1]=={'kind':'usable','value':False,'future':9}
+        app.undo(); assert app.active_row()['strategies'][1]['conditions'][1]['value'] is True
+        app.redo(); assert app.active_row()['strategies'][1]['conditions'][1]['value'] is False
+        assert app.active_row()['future']=='保留'
+    finally: root.destroy()
+
+def test_refresh_rows_keeps_inspector_instance_and_selection(tmp_path,tk_session):
+    root=tk.Toplevel(tk_session); root.withdraw()
+    try:
+        app=studio.App(root,tmp_path/'data.json'); app.draft.imported={'apl':{'custom':{'MAGE':{'single':{1:{'spellID':133}}}}}}
+        app.refresh_plans(); app.tree.selection_set('0'); app.select_plan(); root.update_idletasks()
+        table=app.tables['优先级推荐']; table.selection_set('1'); app.select_row(); child=app.inspector.content.winfo_children()[0]
+        app.refresh_rows(); app.select_row()
+        assert table.selection()==('1',) and child.winfo_exists()
+    finally: root.destroy()
+
+def test_group_steps_can_be_selected_reordered_and_undone(tmp_path,tk_session):
+    root=tk.Toplevel(tk_session); root.withdraw()
+    try:
+        app=studio.App(root,tmp_path/'data.json')
+        steps={1:{'name':'一','spellID':133,'matchIDs':{1:133}},2:{'name':'二','spellID':116,'matchIDs':{1:116}}}
+        app.draft.imported={'apl':{'custom':{'MAGE':{'single':{1:{'spellID':133,'group':{'name':'组合','steps':steps}}}}}}}
+        app.refresh_plans(); app.tree.selection_set('0'); app.select_plan(); root.update_idletasks()
+        table=app.tables['优先级推荐']; table.selection_set('1.2'); app.select_row(); assert app.active_row()['spellID']==116
+        app.move_row(-1); assert app.selected_plan[3][1]['spellID']==116
+        app.undo(); assert app.selected_plan[3][1]['spellID']==133
+    finally: root.destroy()
+
+def test_maintenance_preview_labels_visual_observation_without_using_it(tmp_path,tk_session):
+    root=tk.Toplevel(tk_session); root.withdraw()
+    try:
+        app=studio.App(root,tmp_path/'data.json')
+        app.draft.imported={'maintenance':{'MAGE':{'enabled':True,'rows':{1:{'spellID':10157,'strategies':{1:{'mode':'use','conditions':{1:{'kind':'cdmBuff','value':False}}}}}}}}}
+        app.refresh_plans(); app.tree.selection_set('0'); app.select_plan()
+        app.observed_fields={}; app.observer.visual_observations=({'spellID':10157,'condition':'presence','value':False,'quality':'NATIVE_VISUAL'},)
+        app.update_maintenance_preview(); text=app.diag_text.cget('text')
+        assert '公开状态未知' in text and '光环 10157：不存在（NATIVE_VISUAL，仅观察）' in text
+    finally: root.destroy()
+
 def test_observed_skill_can_be_added_but_item_is_not_converted(tmp_path,tk_session,monkeypatch):
     root=tk.Toplevel(tk_session); root.withdraw(); errors=[]
     monkeypatch.setattr(studio.messagebox,'showerror',lambda *a,**k:errors.append(a))
@@ -87,6 +134,24 @@ def test_observed_skill_can_be_added_but_item_is_not_converted(tmp_path,tk_sessi
         assert values[1]=='1'
         app.library.selection_clear(0,'end'); app.library.selection_set(1); app.add_skill()
         assert len(rows)==1 and errors
+    finally: root.destroy()
+
+def test_maintenance_adds_observed_skill_or_id_and_rejects_duplicates(tmp_path,tk_session,monkeypatch):
+    root=tk.Toplevel(tk_session); root.withdraw(); errors=[]
+    monkeypatch.setattr(studio.messagebox,'showerror',lambda *args,**kwargs:errors.append(args))
+    monkeypatch.setattr(studio.simpledialog,'askinteger',lambda *args,**kwargs:22783)
+    try:
+        app=studio.App(root,tmp_path/'data.json')
+        app.draft.imported={'apl':{'custom':{'MAGE':{'single':{}}}}}; app.refresh_plans()
+        index=next(i for i,plan in enumerate(app.plans) if plan[0]=='增益与紧急')
+        app.tree.selection_set(str(index)); app.select_plan(); root.update_idletasks()
+        app.observed_actions=[{'kind':'spell','id':10157,'name':'奥术智慧','key':17}]
+        app.refresh_library(); app.library.selection_set(0); app.add_skill(); app.add_skill(); app.add_id()
+        rows=app.draft.imported['maintenance']['MAGE']['rows']
+        assert len(rows)==2 and errors
+        assert rows[1]['strategies'][1]['conditions'][1]=={'kind':'cdmBuff','value':False,'spellID':10157}
+        assert rows[2]['spellID']==22783 and app.draft.imported['maintenance']['MAGE']['enabled'] is False
+        app.draft.save(); assert studio.Draft(app.draft.path).imported['maintenance']['MAGE']['rows']==rows
     finally: root.destroy()
 
 def test_apl_strategy_entry_opens_strategy_tab(tmp_path,tk_session,monkeypatch):

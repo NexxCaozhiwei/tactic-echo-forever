@@ -351,7 +351,7 @@ class Monitor:
             first=(obs.batch[-1]-1)*30+1
             fixed=[{"index":r.index,"spell_id":r.spell_id,"states":self.batch_catalog.signals(r.index,time.monotonic())}
                    for r in self.batch_catalog.ordered() if first<=r.index<first+30]
-        summary = {"mode": obs.mode, "session": obs.session, "layout_complete": obs.layout_complete, "action_quality":obs.action_quality,"name_quality":obs.name_quality,"environment_quality":obs.environment_quality, "values": obs.values,
+        summary = {"mode": obs.mode, "session": obs.session, "layout_complete": obs.layout_complete, "action_quality":obs.action_quality,"name_quality":obs.name_quality,"environment_quality":obs.environment_quality,"spell_event_quality":obs.spell_event_quality,"spell_event":obs.spell_event,"spell_queue_quality":obs.spell_queue_quality,"spell_event_queue":obs.spell_event_queue, "values": obs.values,
                    "resource_reasons": obs.resource_reasons, "skill_ids": obs.spells,
                    "skills": obs.skill_details, "public_aura_diagnostics": tuple((item[0], *v) for item, v in zip(AURAS, obs.auras)),
                    "native_status":obs.native_status, "aura_states":effective_auras(obs), "arcane_probe":obs.arcane_probe, "arcane_cdm":obs.arcane_cdm,
@@ -530,7 +530,7 @@ class Monitor:
                     rect = (0, 0, win32api.GetSystemMetrics(0), win32api.GetSystemMetrics(1))
                 x, y = rect[0] + self.args.x, rect[1] + self.args.y
                 s = self.args.size
-                area = (x, y, x+32*s, y+35*s)
+                area = (x, y, x+32*s, y+37*s)
                 searching = self.locate_requested and time.monotonic() >= self.next_locate_at
                 if searching:
                     self.visible = False
@@ -556,7 +556,7 @@ class Monitor:
                     ax, ay, s, obs = locate_matrix(image)
                     if (ax,ay,s) != (self.args.x,self.args.y,self.args.size):
                         raise ValueError(f"发现旧位置({ax},{ay})、格宽{s}；请重载新版插件，固定位置应为(16,128)、3像素")
-                    area = (rect[0]+ax,rect[1]+ay,rect[0]+ax+32*s,rect[1]+ay+35*s)
+                    area = (rect[0]+ax,rect[1]+ay,rect[0]+ax+32*s,rect[1]+ay+37*s)
                     if overlaps(area,hudrect):
                         raise ValueError("实验矩阵被HUD覆盖，请移动HUD后重试")
                     self.args.x,self.args.y,self.args.size = ax,ay,s

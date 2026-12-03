@@ -8,7 +8,7 @@ New-Item -ItemType Directory -Force -Path $output,$build | Out-Null
 Set-Location -LiteralPath $repo
 & $PythonExe -m pytest -q (Join-Path $lab 'tests')
 if ($LASTEXITCODE -ne 0) { throw '实验回归失败，停止构建候选。' }
-& $PythonExe -m PyInstaller --noconfirm --clean --onefile --windowed --name TEK-Next-Candidate --distpath $output --workpath (Join-Path $build 'work') --specpath $build --paths (Join-Path $lab 'tek_lab') --paths (Join-Path $lab 'tek_next') (Join-Path $lab 'tek_next/studio.py')
+& $PythonExe -m PyInstaller --noconfirm --clean --onefile --windowed --name TEK-Next-Candidate --distpath $output --workpath (Join-Path $build 'work') --specpath $build --paths $repo --paths (Join-Path $lab 'tek_lab') --paths (Join-Path $lab 'tek_next') (Join-Path $lab 'tek_next/studio.py')
 if ($LASTEXITCODE -ne 0) { throw '候选程序构建失败。' }
 $exe = Join-Path $output 'TEK-Next-Candidate.exe'
 & $PythonExe -c "import subprocess,sys; subprocess.run([sys.argv[1],'--smoke-test'],check=True,timeout=45)" $exe

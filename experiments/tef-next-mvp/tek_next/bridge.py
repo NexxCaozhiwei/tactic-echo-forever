@@ -10,6 +10,9 @@ from layout import MATRIX_X, MATRIX_Y, MATRIX_CELL
 from protocol import decode
 from state_store import StateStore
 from name_catalog import NameCatalog
+from diagnostics import SessionLog
+from spell_event import SpellEventTracker
+from matrix_capture import GDIMatrixCapture
 import win32api
 import win32con
 import win32gui
@@ -19,6 +22,7 @@ from PIL import ImageGrab
 
 
 WOW_EXECUTABLES = frozenset(('wow.exe','wowb.exe','wowclassic.exe','wowclassicb.exe'))
+SAMPLE_INTERVAL_SECONDS=0.020
 KEY_CODES={1:'Q',2:'E',3:'R',4:'F',5:'1',6:'2',7:'3',8:'4',9:'5',10:'Z',11:'X',12:'C',13:'V',14:'T',15:'G',16:'F1',17:'F2',18:'F3',19:'F4',20:'`',24:'6',25:'7',26:'8',27:'9',28:'0',29:'-',30:'='}
 
 def key_label(token):
@@ -88,6 +92,12 @@ def collections(db):
     for key,config in maintenance.items() if isinstance(maintenance,dict) else []:
         if isinstance(key,str) and isinstance(config,dict) and isinstance(config.get('rows'),dict):
             plans.append(('增益与紧急',key+':base','maintenance',config['rows']))
+    classes=set()
+    for _,cls,_,_ in plans:
+        if isinstance(cls,str) and cls.endswith(':base'): classes.add(cls[:-5])
+    existing={cls[:-5] for kind,cls,_,_ in plans if kind=='增益与紧急' and cls.endswith(':base')}
+    for cls in sorted(classes-existing):
+        if cls not in maintenance: plans.append(('增益与紧急',cls+':base','maintenance',{}))
     return plans
 
 
@@ -107,8 +117,8 @@ def library(plans):
 
 
 class Observer:
-    def __init__(self):
-        self.events=queue.Queue(maxsize=1); self.stop_event=threading.Event(); self.thread=None
+    def __init__(self,log_directory=None):
+        self.events=queue.Queue(maxsize=1); self.stop_event=threading.Event(); self.thread=None; self.visual_observations=(); self.log_directory=log_directory; self.log=None
     def post(self,value):
         try: self.events.get_nowait()
         except queue.Empty: pass
@@ -122,26 +132,67 @@ class Observer:
         while not self.events.empty():
             try: self.events.get_nowait()
             except queue.Empty: break
+        self.log=SessionLog(self.log_directory,max_bytes=2*1024*1024) if self.log_directory else None
         self.stop_event.clear(); self.thread=threading.Thread(target=self.run,daemon=True); self.thread.start()
-    def stop(self): self.stop_event.set()
+    def stop(self): self.stop_event.set(); self.visual_observations=()
     def run(self):
         store=StateStore()
         names=NameCatalog()
+        tracker=SpellEventTracker(); previous_status=None; previous_extension=None; previous_reason=None; previous_queue=None
+        sample_last=None; sample_count=0; sample_sum=0.0; sample_max=0.0; sample_report=time.monotonic()
+        capture_count=0; capture_sum=0.0; decode_sum=0.0; capture_mode='gdi'; capture_failure=None
+        try: capture=GDIMatrixCapture()
+        except Exception as exc: capture=None; capture_mode='pillow'; capture_failure=type(exc).__name__
+        if self.log: self.log.write('observe_start',note='事件仅为观察记录，不代表派发回执',target_interval_ms=20)
+        if self.log: self.log.write('capture_backend',backend=capture_mode,reason=capture_failure)
         while not self.stop_event.is_set():
+            sample_now=time.monotonic()
+            if sample_last is not None:
+                elapsed=sample_now-sample_last
+                if elapsed>=0: sample_count+=1; sample_sum+=elapsed; sample_max=max(sample_max,elapsed)
+            sample_last=sample_now
+            frame_status='INVALID'; ext_quality=None; observation=None; frame_reason=None; queue_quality=None
             try:
                 rect=game_window()
                 if not rect:
+                    frame_status='DISCONNECTED'
+                    frame_reason='未发现可见游戏窗口，或窗口已最小化'
+                    self.visual_observations=()
                     store.invalidate('DISCONNECTED','未发现可见游戏窗口，或窗口已最小化'); self.post(('DISCONNECTED','未发现可见游戏窗口，或窗口已最小化',None))
                 else:
                     x=rect[0]+MATRIX_X; y=rect[1]+MATRIX_Y; s=MATRIX_CELL
-                    if x+32*s>rect[2] or y+35*s>rect[3]: raise ValueError('游戏客户区小于实验矩阵')
-                    obs=decode(ImageGrab.grab(bbox=(x,y,x+32*s,y+35*s),all_screens=True),s)
+                    if x+32*s>rect[2] or y+37*s>rect[3]: raise ValueError('游戏客户区小于实验矩阵')
+                    bounds=(x,y,x+32*s,y+37*s); capture_start=time.monotonic()
+                    if capture is not None:
+                        try: image=capture.capture(bounds)
+                        except Exception as exc:
+                            capture=None; capture_mode='pillow'
+                            if self.log: self.log.write('capture_backend',backend=capture_mode,reason=type(exc).__name__)
+                            image=ImageGrab.grab(bbox=bounds,all_screens=True)
+                    else: image=ImageGrab.grab(bbox=bounds,all_screens=True)
+                    captured=time.monotonic(); obs=decode(image,s); decoded=time.monotonic()
+                    capture_count+=1; capture_sum+=captured-capture_start; decode_sum+=decoded-captured
                     if not obs.layout_complete:
+                        frame_status='INCOMPLETE'
+                        frame_reason='实验矩阵区域不足'
+                        self.visual_observations=()
                         store.invalidate('INVALID','基础帧有效但区域不足'); self.post(('INCOMPLETE','基础帧有效；实验矩阵不足35行，扩展不可用',None))
-                    elif obs.mode!=1: store.invalidate('INVALID','模拟帧'); self.post(('SIMULATED','检测到模拟帧，未作为实机连接',None))
+                    elif obs.mode!=1: frame_status='SIMULATED'; self.visual_observations=(); store.invalidate('INVALID','模拟帧'); self.post(('SIMULATED','检测到模拟帧，未作为实机连接',None))
                     else:
                         quality=store.accept(obs,time.monotonic())
+                        frame_status=quality; observation=obs; ext_quality=getattr(obs,'spell_event_quality','UNKNOWN')
+                        queue_quality=getattr(obs,'spell_queue_quality',None)
+                        frame_reason=store.last_error
                         fields={k:f.value for k,f in store.fields.items() if f.quality=='PUBLIC'} if quality=='VALID' else None
+                        if fields is not None and hasattr(obs,'session') and hasattr(obs,'tick'):
+                            fields['采集帧身份']={'session':obs.session,'tick':obs.tick,'observed_at':captured,'bounds':rect}
+                        if fields is not None and getattr(obs,'spell_event_quality',None)=='VALID':
+                            sequence,kind,spell_id=obs.spell_event
+                            fields['施法事件扩展']={'session':obs.session,'sequence':sequence,'kind':kind,'spellID':spell_id}
+                        if fields is not None and hasattr(obs,'spell_queue_quality'):
+                            fields['施法事件队列质量']=obs.spell_queue_quality
+                        self.visual_observations=tuple({'spellID':sid,'condition':kind,'minimum':minimum,'value':entry.value,'quality':entry.quality,'observed_at':entry.observed_at}
+                            for (sid,kind,minimum),entry in getattr(store,'native_conditions',{}).items()) if fields is not None else ()
                         if fields is not None and getattr(obs,'action_quality',None)=='VALID':
                             names.accept(obs)
                             fields['动作目录']=[{'button':i+1,'id':row[0],'key':row[1],
@@ -153,5 +204,24 @@ class Observer:
                             reason='基础帧有效；动作扩展：'+states.get(getattr(obs,'action_quality','UNKNOWN'),'未知')+'；名称：'+states.get(getattr(obs,'name_quality','UNKNOWN'),'未知')+'；环境：'+states.get(getattr(obs,'environment_quality','UNKNOWN'),'未知')
                         self.post((quality,reason,fields))
             except Exception as exc:
+                frame_reason=type(exc).__name__+': '+str(exc)
+                self.visual_observations=()
                 store.invalidate('INVALID',type(exc).__name__); self.post(('INVALID','AP 识别失败，可能被遮挡或隐藏：'+str(exc),None))
-            self.stop_event.wait(.2)
+            if self.log:
+                if frame_status!=previous_status or ext_quality!=previous_extension or frame_reason!=previous_reason or queue_quality!=previous_queue:
+                    self.log.write('frame_quality',status=frame_status,spell_event_quality=ext_quality,spell_queue_quality=queue_quality,reason=frame_reason)
+                    previous_status,previous_extension,previous_reason,previous_queue=frame_status,ext_quality,frame_reason,queue_quality
+                if frame_status=='VALID' and observation is not None:
+                    if hasattr(observation,'spell_queue_quality'):
+                        results=tracker.accept_queue(observation.session,observation.spell_event_queue,observation.spell_queue_quality)
+                    else: results=[tracker.accept(observation.session,getattr(observation,'spell_event',()),ext_quality)]
+                    for result in results:
+                        if result['status'] not in ('UNCHANGED','UNKNOWN'):
+                            self.log.write('spell_event',ap_session=observation.session,ap_tick=observation.tick,**result)
+                else: tracker.reset()
+                if sample_now-sample_report>=5 and sample_count:
+                    self.log.write('sampling_stats',samples=sample_count,mean_interval_ms=round(sample_sum*1000/sample_count,1),max_interval_ms=round(sample_max*1000,1),backend=capture_mode,capture_samples=capture_count,mean_capture_ms=round(capture_sum*1000/capture_count,1) if capture_count else None,mean_decode_ms=round(decode_sum*1000/capture_count,1) if capture_count else None)
+                    sample_count=0; sample_sum=0.0; sample_max=0.0; sample_report=sample_now; capture_count=0; capture_sum=0.0; decode_sum=0.0
+                self.log.maintain()
+            self.stop_event.wait(max(0.0,SAMPLE_INTERVAL_SECONDS-(time.monotonic()-sample_now)))
+        if self.log: self.log.write('observe_stop')

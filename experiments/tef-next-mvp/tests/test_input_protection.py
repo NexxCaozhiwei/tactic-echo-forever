@@ -1,0 +1,77 @@
+import sys
+import os
+import pytest
+from pathlib import Path
+from types import SimpleNamespace
+sys.path.insert(0,str(Path(__file__).resolve().parents[3]))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tek_next'))
+from input_protection import InputProtection
+from tek.src.physical_input import PhysicalInputPause
+
+class Monitor:
+    def __init__(self): self.error=None; self.held={}; self.stopped=False
+    def start(self): return True
+    def wait_until_ready(self,**kwargs): return self.error is None
+    def health_reason(self): return self.error
+    def is_key_physically_down(self,key): return self.held.get(key,False)
+    def stop(self): self.stopped=True; return True
+class Foreground:
+    def __init__(self): self.ok=True; self.changed=False
+    def snapshot(self): return SimpleNamespace(ok=self.ok,reason='not_game',hwnd=1,process_id=2)
+    def light_snapshot(self,expected): return SimpleNamespace(ok=not self.changed,reason='changed')
+class Dispatcher:
+    def __init__(self): self.pending=False; self.checker=None; self.calls=0
+    def recovery_pending(self): return self.pending
+    def release_modifiers(self):
+        self.calls+=1
+        if self.checker() is False: self.pending=False; return SimpleNamespace(sent=True,reason='released')
+        return SimpleNamespace(sent=False,reason='physical_held')
+
+def setup():
+    now=[1.0]; monitor=Monitor(); foreground=Foreground(); dispatcher=Dispatcher()
+    guard=PhysicalInputPause(profile='balanced',clock=lambda:now[0])
+    p=InputProtection(clock=lambda:now[0],guard=guard,monitor=monitor,foreground=foreground,dispatcher=dispatcher,physical_query=lambda key:False,window_bounds=lambda hwnd:(0,0,100,100))
+    assert p.start(); assert not p.observe_frame(1,254,True,source_bounds=(0,0,100,100)); now[0]+=.05; assert p.observe_frame(1,255,True,source_bounds=(0,0,100,100))
+    return p,now,monitor,foreground,dispatcher
+
+def test_foreground_manual_input_freshness_and_pre_dispatch_recheck():
+    p,now,monitor,foreground,_=setup(); permit,_=p.preflight('ALT+1'); assert permit
+    foreground.changed=True; assert not p.recheck(permit)[0]; foreground.changed=False
+    p.guard.begin_manual_hold('E',now=now[0]); assert not p.recheck(permit)[0]
+    p.guard.end_manual_hold('E',now=now[0]); now[0]+=.04
+    assert not p.preflight('ALT+1')[0]
+    p.observe_frame(1,0,True,source_bounds=(0,0,100,100)); p.observe_frame(1,1,True,source_bounds=(0,0,100,100)); p.observe_frame(1,2,True,source_bounds=(0,0,100,100))
+    assert p.preflight('ALT+1')[0]
+    now[0]+=1; assert not p.preflight('ALT+1')[0]
+
+def test_unknown_physical_state_and_pending_recovery_block():
+    p,_,monitor,_,dispatcher=setup(); monitor.held['ALT']=True
+    assert not p.preflight('ALT+1')[0]; monitor.held.clear()
+    p.physical_query=lambda key:None; assert not p.preflight('ALT+1')[0]
+    dispatcher.pending=True; dispatcher.checker=lambda:None
+    assert not p.stop()[0] and not monitor.stopped
+    dispatcher.checker=lambda:False
+    assert p.stop()[0] and monitor.stopped
+
+def test_hook_failure_and_session_change_fail_closed():
+    p,now,monitor,_,_=setup(); permit,_=p.preflight('1'); monitor.error='hook_failed'
+    assert not p.recheck(permit)[0]; monitor.error=None
+    assert not p.observe_frame(2,0,True,source_bounds=(0,0,100,100)); now[0]+=.05; assert p.observe_frame(2,1,True,source_bounds=(0,0,100,100))
+    assert not p.recheck(permit)[0]
+
+def test_frame_timestamp_and_window_identity_fail_closed():
+    p,now,_,_,_=setup(); permit,_=p.preflight('1'); assert permit
+    p.window_bounds=lambda hwnd:(5,0,105,100)
+    assert not p.recheck(permit)[0] and not p.preflight('1')[0]
+    p.window_bounds=lambda hwnd:(0,0,100,100)
+    assert not p.observe_frame(1,0,True,observed_at=now[0]-1,source_bounds=(0,0,100,100))
+    assert not p.preflight('1')[0]
+
+@pytest.mark.skipif(os.name!='nt',reason='需要 Windows 键盘钩子')
+def test_real_hook_can_start_and_stop_without_input():
+    protection=InputProtection()
+    try:
+        assert protection.start()
+        assert protection.monitor.health_reason() is None
+    finally:
+        assert protection.stop()[0]

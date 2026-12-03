@@ -45,6 +45,10 @@ class Observation:
     action_quality: str = "UNKNOWN"
     name_quality: str = "UNKNOWN"
     environment_quality: str = "UNKNOWN"
+    spell_event: tuple = ()
+    spell_event_quality: str = "UNKNOWN"
+    spell_event_queue: tuple = ()
+    spell_queue_quality: str = "UNKNOWN"
 
 
 def checksum(data):
@@ -116,6 +120,29 @@ def decode(image, size=3):
     if any(value not in (1, 255) or reason not in range(9) or (value == 1 and reason != 0) or (value == 255 and reason == 0) for value, reason in auras):
         raise ValueError("光环诊断编码无效")
     native = decode_colors(image,size,ready=data[19]==1)
+    spell_event=(); spell_event_quality='SIMULATED' if mode==0 else 'INVALID'
+    try:
+        ext=[image.getpixel(((i%32)*size+size//2,(i//32)*size+size//2)) for i in range(145,155)]
+        raw=decode_pixels(pixels[:4]+ext)[4:]
+        if all(v==0 for v in raw): spell_event_quality='NOT_CONFIGURED' if mode==1 else 'SIMULATED'
+        elif raw[0]==212 and tuple(raw[8:10])==checksum(raw[:8]+[session,tick]):
+            serial=raw[1]*65536+raw[2]*256+raw[3]; kind=raw[4]; spell_id=raw[5]*65536+raw[6]*256+raw[7]
+            if (kind==0 and spell_id==0) or (serial>0 and kind in (4,5,6,7,8,9) and spell_id>0):
+                spell_event=(serial,kind,spell_id); spell_event_quality='VALID' if mode==1 else 'SIMULATED'
+    except ValueError:
+        pass
+    spell_event_queue=(); spell_queue_quality='TRUNCATED' if image.height<37*size else ('SIMULATED' if mode==0 else 'INVALID')
+    if image.height>=37*size:
+        try:
+            ext=[image.getpixel(((i%32)*size+size//2,(i//32)*size+size//2)) for i in range(1120,1159)]
+            raw=decode_pixels(pixels[:4]+ext)[4:]
+            if all(v==0 for v in raw): spell_queue_quality='NOT_CONFIGURED' if mode==1 else 'SIMULATED'
+            elif raw[0]==213 and tuple(raw[37:39])==checksum(raw[:37]+[session,tick]):
+                serial=raw[1]*65536+raw[2]*256+raw[3]; count=raw[4]
+                entries=[(raw[5+4*i],raw[6+4*i]*65536+raw[7+4*i]*256+raw[8+4*i]) for i in range(8)]
+                if count<=8 and count<=serial and all((k==0 and sid==0) or (k in (4,5,6,7,8,9) and sid>0) for k,sid in entries[:count]) and all(k==0 and sid==0 for k,sid in entries[count:]):
+                    spell_event_queue=tuple((serial-count+1+i,k,sid) for i,(k,sid) in enumerate(entries[:count])); spell_queue_quality='VALID' if mode==1 else 'SIMULATED'
+        except (ValueError,IndexError): pass
     bands=decode_resources(image,size,data[22:25])
     cd_status=tuple(data[39:42]) if data[42]==1 else (0,0,0)
     cd_visual=decode_cooldowns(image,size,cd_status)
@@ -161,7 +188,7 @@ def decode(image, size=3):
                     pass
         except ValueError:
             pass
-    return Observation(session, tick, mode, v, ids, resource_reasons, skill_details, auras,data[19],native,tuple(data[22:25]),bands,data[25],contexts,cd_status,cd_visual,batch,fixed,target_revision,decode_arcane_probe(image,size,ready=data[19]==1),decode_arcane_probe(image,size,ready=data[19]==1,start=890,count=4),decode_target_health(image,size,v[5]) if mode==1 else None,decode_cast_signals(image,size,valid=mode==1),env,slot_tokens,action_buttons,name_fragment,image.height>=35*size,action_quality,name_quality,environment_quality)
+    return Observation(session, tick, mode, v, ids, resource_reasons, skill_details, auras,data[19],native,tuple(data[22:25]),bands,data[25],contexts,cd_status,cd_visual,batch,fixed,target_revision,decode_arcane_probe(image,size,ready=data[19]==1),decode_arcane_probe(image,size,ready=data[19]==1,start=890,count=4),decode_target_health(image,size,v[5]) if mode==1 else None,decode_cast_signals(image,size,valid=mode==1),env,slot_tokens,action_buttons,name_fragment,image.height>=35*size,action_quality,name_quality,environment_quality,spell_event,spell_event_quality,spell_event_queue,spell_queue_quality)
 
 def describe_cast_only(obs):
     states=obs.cast_signals if len(obs.cast_signals)==126 else ("UNKNOWN",)*126

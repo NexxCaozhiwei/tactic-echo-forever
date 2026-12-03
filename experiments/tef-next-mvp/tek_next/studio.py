@@ -6,6 +6,7 @@ import queue
 import os
 from pathlib import Path
 import tempfile
+import time
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog, simpledialog
 
@@ -21,7 +22,10 @@ if not getattr(sys, 'frozen', False):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bridge import Observer, read_tef_db, encode, collections, library, key_label
 from editors import RowEditor
-from plan_model import sequence
+from inspector import Inspector
+from maintenance_preview import preview as preview_maintenance, aura_candidate
+from input_protection import InputProtection
+from plan_model import sequence, replace_group
 from plan_exchange import dumps as export_pack, loads as import_pack, bundle_from_db, apply_bundle, parse_json, decode_payload, MAX_BYTES
 from tef_share import loads as load_tef_code, dumps as dump_tef_code, validate_plan, validate_policy, validate_bundle
 from plan_model import replace_strategies
@@ -78,10 +82,11 @@ class Draft:
 class App:
     def __init__(self, root, path=FILE):
         self.root, self.draft = root, Draft(path)
-        self.observer=Observer(); self.plans=[]; self.selected_plan=None; self.observed_actions=[]; self.library_entries=[]
+        self.observer=Observer(Path(path).parent/'logs'); self.plans=[]; self.selected_plan=None; self.observed_actions=[]; self.library_entries=[]; self.observed_fields=None
+        self.undo_stack=[]; self.redo_stack=[]; self._selected_row_id=None; self.protection=None
         root.protocol('WM_DELETE_WINDOW', self.close)
         root.title('TEK Next · 战术配置工作台')
-        root.geometry('1200x760'); root.minsize(960, 600); root.configure(bg=BG)
+        root.geometry('1280x800'); root.minsize(960, 600); root.configure(bg=BG)
         style = ttk.Style(root); style.theme_use('clam')
         style.configure('.', font=('Microsoft YaHei UI', 10), background=BG, foreground='#22252a')
         style.configure('TButton', padding=(9, 5)); style.configure('Treeview', rowheight=40, background=WHITE, fieldbackground=WHITE)
@@ -89,16 +94,17 @@ class App:
         style.configure('TNotebook.Tab', padding=(14, 7), background='#e7e9ec'); style.map('TNotebook.Tab', background=[('selected','#dceafe')], foreground=[('selected','#164a8a')], padding=[('selected',(17,10))]); style.map('Treeview', background=[('selected', '#dceafe')], foreground=[('selected','#22252a')])
         top = ttk.Frame(root, padding=10); top.pack(fill='x')
         ttk.Label(top, text='TEK Next', font=('Microsoft YaHei UI', 17, 'bold')).pack(side='left', padx=(5,22))
-        ttk.Label(top, text='角色：未知').pack(side='left', padx=10)
-        ttk.Label(top, text='编辑方案：未接入  |  实际使用方案：未知').pack(side='left', padx=10)
         self.ap_label=ttk.Label(top, text='● AP 未连接', foreground=MUTED); self.ap_label.pack(side='left', padx=10)
         ttk.Button(top, text='保存工作区', command=self.save).pack(side='right', padx=4)
         ttk.Button(top, text='取消修改', command=self.cancel).pack(side='right', padx=4)
+        ttk.Button(top, text='重做', command=self.redo).pack(side='right', padx=4)
+        ttk.Button(top, text='撤销', command=self.undo).pack(side='right', padx=4)
+        self.draft_status=ttk.Label(top,text='草稿未修改',foreground=MUTED); self.draft_status.pack(side='right',padx=4)
         self.observe_button=ttk.Button(top, text='开始观察', command=self.start_observe); self.observe_button.pack(side='right', padx=4)
         ttk.Button(top, text='停止观察', command=self.stop_observe).pack(side='right', padx=4)
         body = ttk.Panedwindow(root, orient='horizontal'); body.pack(fill='both', expand=True, padx=10, pady=(0,8))
-        left=ttk.Frame(body, padding=8, width=210); middle=ttk.Frame(body, padding=8); right=ttk.Frame(body, padding=10, width=320)
-        body.add(left, weight=1); body.add(middle, weight=5); body.add(right, weight=2)
+        left=ttk.Frame(body, padding=8, width=210); middle=ttk.Frame(body, padding=8); right=ttk.Frame(body, padding=10, width=430)
+        body.add(left, weight=1); body.add(middle, weight=3); body.add(right, weight=2)
         ttk.Label(left, text='工作区', font=('Microsoft YaHei UI', 12, 'bold')).pack(anchor='w', pady=(0,7))
         self.name = tk.StringVar(value=self.draft.name)
         ttk.Entry(left, textvariable=self.name).pack(fill='x')
@@ -126,52 +132,85 @@ class App:
                 ttk.Label(page,text='技能组嵌入列表循环或优先级推荐。请选择对应方案中的技能组，点击“编辑条目”查看组内技能与策略。',foreground=MUTED,wraplength=500).pack(anchor='w',pady=8)
                 continue
             bar=ttk.Frame(page); bar.pack(fill='x', pady=(0,8))
+            bar2=ttk.Frame(page); bar2.pack(fill='x',pady=(0,8))
+            if title=='增益与紧急': ttk.Label(page,text='请添加增益或支持的解控技能；资格及已学状态仍需游戏确认。',foreground=MUTED,wraplength=500).pack(anchor='w')
             ttk.Button(bar,text='切换启用',command=self.toggle_row).pack(side='left',padx=(0,4))
             ttk.Button(bar,text='上移',command=lambda:self.move_row(-1)).pack(side='left',padx=4)
             ttk.Button(bar,text='下移',command=lambda:self.move_row(1)).pack(side='left',padx=4)
             ttk.Button(bar,text='删除',command=self.delete_row).pack(side='left',padx=4)
-            ttk.Button(bar,text='添加所选技能',command=self.add_skill).pack(side='left',padx=4)
-            ttk.Button(bar,text='添加ID',command=self.add_id).pack(side='left',padx=4)
-            ttk.Button(bar,text='编辑条目',command=self.edit_row).pack(side='left',padx=4)
-            ttk.Button(bar,text='编辑策略',command=lambda:self.edit_row(strategy=True)).pack(side='left',padx=4)
-            ttk.Button(bar,text='新建技能组',command=self.add_group).pack(side='left',padx=4)
-            table=ttk.Treeview(page, columns=('id','key','enabled'), show='headings')
-            for col, text, width in [('id','技能 / 精确 ID',260),('key','按键',80),('enabled','启用',80)]:
+            ttk.Button(bar2,text='添加技能',command=self.add_skill).pack(side='left',padx=2)
+            ttk.Button(bar2,text='添加ID',command=self.add_id).pack(side='left',padx=2)
+            ttk.Button(bar2,text='高级编辑',command=self.edit_row).pack(side='left',padx=2)
+            ttk.Button(bar2,text='新建技能组',command=self.add_group).pack(side='left',padx=2)
+            table=ttk.Treeview(page, columns=('id','key','enabled','strategy'), show='tree headings')
+            table.column('#0',width=28,minwidth=20,stretch=False)
+            for col, text, width in [('id','技能 / 精确 ID',210),('key','按键',65),('enabled','启用',55),('strategy','策略摘要',150)]:
                 table.heading(col,text=text); table.column(col,width=width,anchor='center')
             table.pack(fill='both', expand=True); self.tables[title]=table
             table.bind('<<TreeviewSelect>>',self.select_row)
+            table.bind('<ButtonPress-1>',lambda e,t=table:self.table_press(e,t))
+            table.bind('<ButtonRelease-1>',lambda e,t=table:self.table_release(e,t))
+            table.bind('<Button-3>',lambda e,t=table:self.table_menu(e,t))
             ttk.Label(page,text='选择左侧方案；编辑仅影响实验草稿，保存工作区后生效。',foreground=MUTED).pack(anchor='w',pady=8)
-        ttk.Label(right,text='策略详情',font=('Microsoft YaHei UI',12,'bold')).pack(anchor='w')
-        ttk.Separator(right).pack(fill='x',pady=10)
-        self.details=ttk.Label(right,text='未选择条目',font=('Microsoft YaHei UI',12,'bold'),wraplength=290,justify='left'); self.details.pack(anchor='w',pady=8)
-        ttk.Label(right,text='选择条目并点击“编辑条目”，可调整策略、次数及技能组。',foreground=MUTED,justify='left',wraplength=290).pack(anchor='w',pady=8)
-        ttk.Label(right,text='技能组无单一技能绑定，显示为“—”。',foreground=MUTED,wraplength=290).pack(anchor='w',pady=8)
+        self.inspector=Inspector(right,self.commit_inspector); self.inspector.pack(fill='both',expand=True)
         bottom=ttk.Frame(root,padding=(10,4)); bottom.pack(fill='x',side='bottom'); self.bottom=bottom
         self.status=ttk.Label(bottom,text='AP：未连接    |    协议：未确认    |    最后有效时间：无',foreground=MUTED); self.status.pack(side='left')
         ttk.Button(bottom,text='诊断 ▸',command=self.toggle).pack(side='right')
         self.diag=ttk.Frame(root,padding=8)
+        self.log_label=ttk.Label(self.diag,text='日志：观察启动后创建',foreground=MUTED); self.log_label.pack(anchor='w')
+        protection_bar=ttk.Frame(self.diag); protection_bar.pack(fill='x')
+        ttk.Button(protection_bar,text='启动输入保护检测',command=self.start_protection).pack(side='left')
+        ttk.Button(protection_bar,text='停止检测',command=self.stop_protection).pack(side='left',padx=4)
+        self.protection_label=ttk.Label(protection_bar,text='输入保护：未启动',foreground=MUTED); self.protection_label.pack(side='left',padx=6)
         self.diag_text=ttk.Label(self.diag,text='观察尚未启动；等待有效公开数据。\n原版配置可导入实验草稿，不会回写游戏。',justify='left',foreground=MUTED)
         self.diag_text.pack(anchor='w')
         self.refresh_plans(); root.after(200,self.poll_observe)
+        root.bind('<Control-s>',lambda e:self._shortcut(self.save)); root.bind('<Control-z>',lambda e:self._shortcut(self.undo)); root.bind('<Control-y>',lambda e:self._shortcut(self.redo))
+        root.bind('<Control-d>',lambda e:self._shortcut(self.copy_row,True)); root.bind('<Delete>',lambda e:self._shortcut(self.delete_row,True))
         if self.draft.error: self.diag_text.configure(text='工作区文件读取失败，已阻止覆盖：'+self.draft.error); self.diag.pack(fill='x',before=bottom)
 
     def close(self):
+        if self.protection:
+            ok,reason=self.protection.stop()
+            if not ok: messagebox.showerror('输入保护尚未停止',reason,parent=self.root); return
         self.observer.stop(); self.root.destroy()
+    def start_protection(self):
+        try:
+            if self.protection is None: self.protection=InputProtection()
+            ok=self.protection.start()
+            self.protection_label.config(text='输入保护：等待采集新帧' if ok else '输入保护：监控未就绪或启动失败')
+        except Exception as exc: self.protection_label.config(text='输入保护启动失败：'+str(exc))
+    def stop_protection(self):
+        if not self.protection: return
+        ok,reason=self.protection.stop(); self.protection_label.config(text='输入保护：'+reason)
+        if not ok: messagebox.showerror('不能停止检测',reason,parent=self.root)
     def start_observe(self):
         self.observer.start(); self.ap_label.config(text='● AP 等待游戏',foreground=MUTED)
     def stop_observe(self):
         self.observer.stop(); self.ap_label.config(text='● AP 已停止',foreground=MUTED)
-        self.observed_actions=[]; self.refresh_library()
+        self.observed_actions=[]; self.observed_fields=None; self.refresh_library()
         self.status.config(text='观察已停止 | 当前状态未知'); self.diag_text.config(text='观察已停止；当前数据已清除。')
     def poll_observe(self):
+        log=self.observer.log
+        if log:
+            self.log_label.config(text=('日志写入失败：'+str(log.error)+'；路径：'+str(log.path)) if log.error else '事件日志：'+str(log.path))
         try:
             status,reason,fields=self.observer.events.get_nowait()
             if not self.observer.stop_event.is_set():
+                if self.protection and self.protection.started:
+                    identity=fields.get('采集帧身份') if status=='VALID' and isinstance(fields,dict) else None
+                    if isinstance(identity,dict):
+                        self.protection.observe_frame(identity.get('session'),identity.get('tick'),True,observed_at=identity.get('observed_at'),source_bounds=identity.get('bounds'))
+                    else: self.protection.observe_frame(None,None,False)
+                    _,protection_reason=self.protection.preflight('F1')
+                    self.protection_label.config(text='输入保护（F1示例）：'+protection_reason)
                 labels={'VALID':'已连接','WAITING':'等待心跳','DISCONNECTED':'未连接','STALE':'已过期','INVALID':'识别失败','SIMULATED':'模拟帧','INCOMPLETE':'区域不足'}
                 self.ap_label.config(text='● AP '+labels.get(status,status),foreground='#16813b' if status=='VALID' else MUTED)
                 self.status.config(text='AP：'+labels.get(status,status)+' | 协议：'+('Format 9' if status=='VALID' else '未确认')+' | '+reason)
                 shown={k:v for k,v in fields.items() if k!='动作目录'} if isinstance(fields,dict) else None
+                self.observed_fields=shown if status=='VALID' else None
                 self.diag_text.config(text=('公开字段：'+str(shown)+'；动作目录：'+str(len(fields.get('动作目录',[])))+'项') if shown is not None else ('观察状态：'+labels.get(status,status)+'；'+reason))
+                self.update_maintenance_preview()
                 actions=fields.get('动作目录',[]) if isinstance(fields,dict) else []
                 if actions!=self.observed_actions:
                     self.observed_actions=actions; self.refresh_library()
@@ -362,15 +401,24 @@ class App:
         choice=self.tree.selection()
         if not choice: return
         self.selected_plan=self.plans[int(choice[0])]
+        self._selected_row_id=None; self.inspector.show(None)
         kind,cls,scene,rows=self.selected_plan
         if kind=='列表循环': self.draft.imported['classProfiles'][cls].setdefault(scene,rows)
         elif kind=='优先级推荐': self.draft.imported['apl']['custom'][cls[:-5]].setdefault(scene,rows)
+        elif kind=='增益与紧急':
+            maintenance=self.draft.imported.setdefault('maintenance',{})
+            if not isinstance(maintenance,dict): messagebox.showerror('无法打开','增益配置格式未知，已保留原数据。'); return
+            maintenance.setdefault(cls[:-5],{'enabled':False,'rows':rows})
         self.refresh_plan_status()
         self.tabs.select(self.pages[kind]); self.refresh_rows()
     def refresh_plan_status(self):
         if not self.selected_plan: self.plan_status.config(text='未选择方案'); return
         kind,_,scene,_=self.selected_plan
-        if kind not in ('列表循环','优先级推荐'): self.plan_status.config(text='增益启用状态保留原配置'); return
+        if kind=='增益与紧急':
+            class_name=self.selected_plan[1].split(':')[0]; config=(self.draft.imported.get('maintenance') or {}).get(class_name,{})
+            value=config.get('enabled') if isinstance(config,dict) else None
+            self.plan_status.config(text=('维护已启用' if value is True else '维护已停用' if value is False else '维护启用状态未知')+'（仅草稿）'); self.update_maintenance_preview(); return
+        if kind not in ('列表循环','优先级推荐'): return
         source='manual' if kind=='列表循环' else 'apl'; db=self.draft.imported
         all_enabled=db.get('enabledPlans',{}); all_selected=db.get('selectedPlans',{})
         if not isinstance(all_enabled,dict) or not isinstance(all_selected,dict): self.plan_status.config(text='方案状态未知（配置格式异常）'); return
@@ -381,6 +429,10 @@ class App:
     def toggle_plan(self):
         if not self.selected_plan: return
         kind,_,scene,_=self.selected_plan
+        if kind=='增益与紧急':
+            class_name=self.selected_plan[1].split(':')[0]; config=(self.draft.imported.get('maintenance') or {}).get(class_name)
+            if not isinstance(config,dict) or type(config.get('enabled')) is not bool: messagebox.showerror('无法更改','维护启用状态未知，已保留原配置。'); return
+            config['enabled']=not config['enabled']; self.refresh_plan_status(); return
         if kind not in ('列表循环','优先级推荐'): return
         try:
             source='manual' if kind=='列表循环' else 'apl'; group=self.draft.imported.setdefault('enabledPlans',{}).setdefault(source,{})
@@ -400,7 +452,36 @@ class App:
             if not isinstance(selected,dict): raise ValueError('方案选择配置格式未知')
             selected[source]=scene; self.refresh_plan_status()
         except (ValueError,AttributeError,TypeError) as exc: messagebox.showerror('无法选择',str(exc))
+    def update_maintenance_preview(self):
+        if not self.selected_plan or self.selected_plan[0]!='增益与紧急': return
+        kind,cls,_,rows=self.selected_plan; config=(self.draft.imported.get('maintenance') or {}).get(cls.split(':')[0],{})
+        enabled=config.get('enabled') if isinstance(config,dict) else None
+        fields=self.observed_fields or {}; state={}
+        for source,key in (('战斗','combat'),('移动','moving')):
+            value=fields.get(source)
+            if type(value) is int and value in (0,1): state[key]=bool(value)
+        result=preview_maintenance(rows,state,enabled)
+        lines=[f"{entry.get('index')} · ID {entry.get('spellID','?')}："+('满足' if entry['result'] is True else '不满足' if entry['result'] is False else '未知')+' · '+entry['reason'] for entry in result['rows']]
+        visual=self.observer.visual_observations if self.observed_fields is not None else ()
+        observed_ids={row.get('spellID') for row in rows.values() if isinstance(row,dict)}
+        display=[]
+        event=fields.get('施法事件扩展')
+        if isinstance(event,dict):
+            display.append(f"最近施法事件：序号 {event.get('sequence','?')} · 类型 {event.get('kind','?')} · ID {event.get('spellID','?')}（非派发回执）")
+        if isinstance(visual,(list,tuple)):
+            for item in visual:
+                if not isinstance(item,dict) or item.get('spellID') not in observed_ids or item.get('condition')!='presence': continue
+                value=item.get('value'); label='存在' if value is True else '不存在' if value is False else '未知'
+                display.append(f"光环 {item['spellID']}：{label}（{item.get('quality','UNKNOWN')}，仅观察）")
+        if enabled is True and self.observed_fields is not None:
+            for sid in sorted(value for value in observed_ids if type(value) is int):
+                candidate=aura_candidate(sid,visual,self.observed_actions,time.monotonic())
+                if candidate.get('source')=='NATIVE_VISUAL':
+                    key=key_label(candidate.get('key')) if candidate.get('key') is not None else None
+                    display.append(f"光环维护实验 {sid}：{candidate['reason']}"+(f' · 按键 {key}' if key else ''))
+        self.diag_text.config(text='增益维护只读预览：'+result['reason']+'\n'+'\n'.join(lines+display))
     def refresh_rows(self):
+        states={name:(table.selection(),table.yview()) for name,table in self.tables.items()}
         for table in self.tables.values(): table.delete(*table.get_children())
         if not self.selected_plan: return
         kind,_,_,rows=self.selected_plan; table=self.tables[kind]
@@ -414,30 +495,122 @@ class App:
                 for action in self.observed_actions:
                     binding=key_label(action['key'])
                     if action['kind'] in ('spell','macro') and action['id']==sid and binding and binding not in keys: keys.append(binding)
-            table.insert('', 'end',iid=str(key),values=(f'{name} / {sid}','、'.join(keys) or '—','是' if row.get('enabled',True) else '否'))
+            strategies=row.get('strategies') or {}; count=len(strategies) if isinstance(strategies,dict) else '?'
+            table.insert('', 'end',iid=str(key),values=(f'{name} / {sid}','、'.join(keys) or '—','是' if row.get('enabled',True) else '否',f'{count} 组策略'),open=True)
+            group=row.get('group')
+            if isinstance(group,dict) and isinstance(group.get('steps'),dict):
+                for index,step in group['steps'].items():
+                    if type(index) is not int or not isinstance(step,dict): continue
+                    childid=f'{key}.{index}'; summary=step.get('strategies') or {}
+                    table.insert(str(key),'end',iid=childid,values=(f"{step.get('name','技能')} / {step.get('spellID','—')}",'—','是' if step.get('enabled',True) else '否',f'{len(summary) if isinstance(summary,dict) else "?"} 组策略'))
+        selected,position=states[kind]
+        if selected and table.exists(selected[0]): table.selection_set(selected[0])
+        if position: table.yview_moveto(position[0])
     def active_row(self):
         if not self.active_plan(): return None
         table=self.tables[self.selected_plan[0]]; selected=table.selection()
         if not selected: return None
         key=selected[0]; rows=self.selected_plan[3]
+        if '.' in key:
+            parent,child=key.split('.',1)
+            if parent.isdecimal() and child.isdecimal(): return (rows.get(int(parent),{}).get('group') or {}).get('steps',{}).get(int(child))
+            return None
         return rows.get(int(key) if key.isdecimal() else key)
     def active_plan(self):
         return bool(self.selected_plan and self.tabs.select()==str(self.pages[self.selected_plan[0]]))
     def select_row(self,event=None):
         row=self.active_row()
-        if row: self.details.config(text=str(row.get('name') or '技能组')+'\n精确 ID：'+str(row.get('spellID','—'))+'\n未知字段原样保留。')
+        if row is not self._selected_row_id:
+            self._selected_row_id=row; self.inspector.show(row)
+    def commit_inspector(self,value):
+        if not self.active_plan(): return
+        table=self.tables[self.selected_plan[0]]; selected=table.selection()
+        if not selected: return
+        rows=self.selected_plan[3]; selected_id=selected[0]
+        parts=selected_id.split('.')
+        if any(not p.isdecimal() for p in parts) or len(parts)>2: return
+        key=int(parts[0]); parent=rows.get(key); old=parent if len(parts)==1 else ((parent.get('group') or {}).get('steps') or {}).get(int(parts[1]))
+        if old is not self.inspector.row: raise ValueError('当前条目已变化，请重新选择')
+        if len(parts)==2:
+            steps=copy.deepcopy(parent['group']['steps']); steps[int(parts[1])]=value
+            updated=replace_group(parent,{},steps); value=updated['group']['steps'][int(parts[1])]
+        else: updated=value
+        self.checkpoint(); rows[key]=updated; self._selected_row_id=value; self.inspector.show(value); self.refresh_rows(); self.draft_status.config(text='草稿未保存')
+    def checkpoint(self):
+        self.undo_stack.append((copy.deepcopy(self.draft.imported),self.name.get())); self.undo_stack=self.undo_stack[-100:]; self.redo_stack.clear()
+    def _restore(self,source,destination):
+        if not source: return
+        destination.append((copy.deepcopy(self.draft.imported),self.name.get())); self.draft.imported,name=source.pop(); self.name.set(name)
+        plan=self.tree.selection(); row=self.tables[self.selected_plan[0]].selection() if self.selected_plan else ()
+        self.refresh_plans()
+        if plan and self.tree.exists(plan[0]):
+            self.tree.selection_set(plan[0]); self.select_plan()
+            table=self.tables[self.selected_plan[0]]
+            if row and table.exists(row[0]): table.selection_set(row[0]); self.select_row()
+        self.draft_status.config(text='草稿未保存')
+    def undo(self): self._restore(self.undo_stack,self.redo_stack)
+    def redo(self): self._restore(self.redo_stack,self.undo_stack)
+    def _shortcut(self,action,guard=False):
+        focus=self.root.focus_get()
+        if guard and focus and focus.winfo_class() in ('Entry','TEntry','Text','TCombobox','Spinbox','TSpinbox'): return
+        action(); return 'break'
+    def copy_row(self):
+        row=self.active_row()
+        if row is None: return
+        if self.selected_plan[0]=='增益与紧急': messagebox.showerror('无法复制','增益与紧急不支持重复技能ID。'); return
+        rows=self.selected_plan[3]
+        try:
+            selection=self.tables[self.selected_plan[0]].selection()[0]
+            if '.' in selection:
+                parent_id,child_id=map(int,selection.split('.')); parent=rows[parent_id]; steps=copy.deepcopy(sequence(parent['group']['steps'],36))
+                if len(steps)>=36: raise ValueError('技能组最多36步')
+                steps[len(steps)+1]=copy.deepcopy(steps[child_id]); updated=replace_group(parent,{},steps)
+                self.checkpoint(); rows[parent_id]=updated; self.refresh_rows(); self.draft_status.config(text='草稿未保存'); return
+            sequence(rows,16)
+            if len(rows)>=16: raise ValueError('方案已达到16项上限')
+            self.checkpoint(); rows[len(rows)+1]=copy.deepcopy(row); self.refresh_rows(); self.draft_status.config(text='草稿未保存')
+        except ValueError as exc: messagebox.showerror('无法复制',str(exc),parent=self.root)
+    def table_press(self,event,table):
+        self._drag_start=table.identify_row(event.y)
+        if table.identify_column(event.x)=='#3' and self._drag_start:
+            table.selection_set(self._drag_start); self.toggle_row(); self._drag_start=None; return 'break'
+    def table_release(self,event,table):
+        start=getattr(self,'_drag_start',None); self._drag_start=None; target=table.identify_row(event.y)
+        if not start or not target or start==target or not start.isdecimal() or not target.isdecimal() or not self.active_plan(): return
+        rows=self.selected_plan[3]
+        try:
+            sequence(rows,16); a=int(start); b=int(target)
+            if a not in rows or b not in rows: return
+            self.checkpoint(); items=list(rows.values()); item=items.pop(a-1); items.insert(b-1,item)
+            rows.clear(); rows.update({i+1:row for i,row in enumerate(items)}); table.selection_set(start); self.refresh_rows(); table.selection_set(str(b)); self.select_row(); self.draft_status.config(text='草稿未保存')
+        except ValueError as exc: messagebox.showerror('无法排序',str(exc),parent=self.root)
+    def table_menu(self,event,table):
+        key=table.identify_row(event.y)
+        if not key: return
+        table.selection_set(key); self.select_row(); menu=tk.Menu(table,tearoff=False)
+        for title,command in (('启用／停用',self.toggle_row),('复制',self.copy_row),('删除',self.delete_row),('高级编辑',self.edit_row)): menu.add_command(label=title,command=command)
+        menu.tk_popup(event.x_root,event.y_root)
     def edit_row(self, strategy=False):
         row=self.active_row()
         if not row:
             messagebox.showinfo('请选择条目','请先选择左侧方案，再选择要编辑的技能。',parent=self.root)
             return
         table=self.tables[self.selected_plan[0]]; selected=table.selection()
-        if not selected or not selected[0].isdecimal(): return
+        if not selected: return
+        if '.' in selected[0]:
+            original=row; snapshot=copy.deepcopy(row)
+            def save_step(value):
+                if self.active_row() is not original or original!=snapshot: raise ValueError('条目已变化，请重新打开编辑器。')
+                self.commit_inspector(value)
+            try: RowEditor(self.root,row,True,save_step)
+            except (ValueError,TypeError,KeyError) as exc: messagebox.showerror('无法编辑',str(exc))
+            return
+        if not selected[0].isdecimal(): return
         key=int(selected[0]); rows=self.selected_plan[3]; original=row; snapshot=copy.deepcopy(row)
         def save(value):
             if not self.selected_plan or self.selected_plan[3] is not rows: raise ValueError('目标方案已变化，请关闭编辑器并重新打开。')
             if rows.get(key) is not original or rows.get(key)!=snapshot: raise ValueError('条目已被其他操作修改，请关闭编辑器并重新打开。')
-            rows[key]=value; self.refresh_rows(); table.selection_set(str(key))
+            self.checkpoint(); rows[key]=value; self._selected_row_id=value; self.inspector.show(value); self.refresh_rows(); table.selection_set(str(key)); self.draft_status.config(text='草稿未保存')
         try:
             editor=RowEditor(self.root,row,self.selected_plan[0]=='列表循环',save,maintenance=self.selected_plan[0]=='增益与紧急')
             if strategy: editor.tabs.select(1)
@@ -459,15 +632,16 @@ class App:
         except ValueError as exc: messagebox.showerror('无法新建',str(exc))
     def add_id(self):
         if not self.active_plan(): return
-        if self.selected_plan[0]=='增益与紧急': messagebox.showerror('无法添加','当前没有可确认的增益资格目录，请复制已有条目。'); return
         rows=self.selected_plan[3]
         try:
             sequence(rows,16)
             if len(rows)>=16: raise ValueError('方案已达到16项上限')
             sid=simpledialog.askinteger('添加技能','输入精确技能 ID：',minvalue=1,maxvalue=16777215,parent=self.root)
             if sid is None: return
+            if sid==7268: raise ValueError('该技能ID不可用于方案')
             if self.selected_plan[0]=='增益与紧急' and any(isinstance(x,dict) and x.get('spellID')==sid for x in rows.values()): raise ValueError('增益与紧急不支持重复技能ID')
-            if self.selected_plan[0]=='列表循环':
+            if self.selected_plan[0]=='增益与紧急': row=self.maintenance_row(sid)
+            elif self.selected_plan[0]=='列表循环':
                 name=simpledialog.askstring('添加技能','输入技能名称（供显示）：',parent=self.root)
                 if not name or len(name.encode('utf-8'))>128 or any(ord(c)<32 or c=='|' for c in name): raise ValueError('技能名称无效')
                 row={'name':name,'spellID':sid,'matchIDs':{1:sid},'repeatCount':1,'usagePolicy':'always','enabled':True}
@@ -476,18 +650,45 @@ class App:
         except ValueError as exc: messagebox.showerror('无法添加',str(exc))
     def toggle_row(self):
         row=self.active_row()
-        if row is not None: row['enabled']=not row.get('enabled',True); self.refresh_rows()
+        if row is not None:
+            selected=self.tables[self.selected_plan[0]].selection()[0]
+            if '.' in selected:
+                parent_id,child_id=map(int,selected.split('.')); rows=self.selected_plan[3]; parent=rows[parent_id]
+                steps=copy.deepcopy(parent['group']['steps']); steps[child_id]['enabled']=not row.get('enabled',True)
+                rows[parent_id]=replace_group(parent,{},steps); row=rows[parent_id]['group']['steps'][child_id]; self._selected_row_id=row
+            else: row['enabled']=not row.get('enabled',True)
+            self.inspector.show(row); self.refresh_rows()
     def move_row(self,delta):
         if not self.active_plan(): return
         table=self.tables[self.selected_plan[0]]; selection=table.selection()
-        if not selection or not selection[0].isdecimal(): return
+        if not selection: return
+        if '.' in selection[0]:
+            parent_id,child_id=map(int,selection[0].split('.')); rows=self.selected_plan[3]; parent=rows[parent_id]
+            try:
+                steps=copy.deepcopy(sequence(parent['group']['steps'],36)); other=child_id+delta
+                if other not in steps: return
+                steps[child_id],steps[other]=steps[other],steps[child_id]; rows[parent_id]=replace_group(parent,{},steps)
+                self.refresh_rows(); table.selection_set(f'{parent_id}.{other}'); self.select_row()
+            except ValueError as exc: messagebox.showerror('无法排序',str(exc))
+            return
+        if not selection[0].isdecimal(): return
         rows=self.selected_plan[3]; key=int(selection[0]); other=key+delta
         if key not in rows or other not in rows: return
         rows[key],rows[other]=rows[other],rows[key]; self.refresh_rows(); table.selection_set(str(other))
     def delete_row(self):
         if not self.active_plan(): return
         table=self.tables[self.selected_plan[0]]; selection=table.selection()
-        if not selection or not selection[0].isdecimal(): return
+        if not selection: return
+        if '.' in selection[0]:
+            parent_id,child_id=map(int,selection[0].split('.')); rows=self.selected_plan[3]; parent=rows[parent_id]
+            try:
+                steps=sequence(parent['group']['steps'],36)
+                if len(steps)<=1: raise ValueError('技能组至少保留一个步骤')
+                values=[copy.deepcopy(value) for key,value in steps.items() if key!=child_id]
+                rows[parent_id]=replace_group(parent,{}, {i+1:value for i,value in enumerate(values)}); self.refresh_rows(); table.selection_set(str(parent_id)); self.select_row()
+            except ValueError as exc: messagebox.showerror('无法删除',str(exc))
+            return
+        if not selection[0].isdecimal(): return
         rows=self.selected_plan[3]; key=int(selection[0])
         if any(type(k) is not int for k in rows) or sorted(rows)!=list(range(1,len(rows)+1)): messagebox.showerror('无法删除','列表索引异常，已保留原始数据。'); return
         del rows[key]
@@ -499,8 +700,24 @@ class App:
         if item['kind']=='item': messagebox.showerror('无法添加','原版技能方案没有确认的物品条目格式，已保留物品身份。'); return
         match={'spellID':item['id'],'name':item['name']}
         rows=self.selected_plan[3]
+        selected=self.tables[self.selected_plan[0]].selection()
+        parent_key=int(selected[0].split('.')[0]) if selected and selected[0].split('.')[0].isdecimal() else None
+        parent=rows.get(parent_key) if parent_key is not None else None
+        if isinstance(parent,dict) and isinstance(parent.get('group'),dict):
+            try:
+                steps=copy.deepcopy(sequence(parent['group'].get('steps'),36))
+                if len(steps)>=36: raise ValueError('技能组最多36步')
+                name=match['name']; sid=match['spellID']
+                if name=='名称未知': raise ValueError('技能名称未知，请先使用高级编辑器添加精确技能。')
+                steps[len(steps)+1]={'name':name,'spellID':sid,'matchIDs':{1:sid},'repeatCount':1,'usagePolicy':'always','enabled':True}
+                rows[parent_key]=replace_group(parent,{},steps); self.refresh_rows(); return
+            except ValueError as exc: messagebox.showerror('无法添加组内技能',str(exc)); return
         if any(type(k) is not int for k in rows) or sorted(rows)!=list(range(1,len(rows)+1)) or len(rows)>=16:
             messagebox.showerror('无法添加','列表索引异常或已达到 16 项上限。'); return
+        if self.selected_plan[0]=='增益与紧急':
+            if any(isinstance(r,dict) and r.get('spellID')==match['spellID'] for r in rows.values()): messagebox.showerror('无法添加','增益与紧急不支持重复技能ID。'); return
+            if match['spellID']==7268: messagebox.showerror('无法添加','该技能ID不可用于方案。'); return
+            rows[len(rows)+1]=self.maintenance_row(match['spellID']); self.refresh_rows(); return
         row=None
         for kind,_,_,source in self.plans:
             if kind != self.selected_plan[0]: continue
@@ -517,14 +734,31 @@ class App:
                 row={'name':name,'spellID':sid,'matchIDs':{1:sid},'repeatCount':1,'usagePolicy':'always','enabled':True}
             else: row={'spellID':sid,'enabled':True}
         rows[len(rows)+1]=row; self.refresh_rows()
+    @staticmethod
+    def maintenance_row(spell_id):
+        condition={'kind':'lossOfControl','control':'stun','value':True} if spell_id==1259718 else {'kind':'cdmBuff','value':False,'spellID':spell_id}
+        return {'spellID':spell_id,'enabled':True,'strategies':{1:{'mode':'use','conditions':{1:condition}}}}
     def toggle(self):
         if self.diag.winfo_manager(): self.diag.pack_forget()
         else: self.diag.pack(fill='x',before=self.bottom)
     def save(self):
         self.draft.name=self.name.get()
-        try: self.draft.save(); self.name.set(self.draft.name); messagebox.showinfo('保存工作区','实验工作区和导入方案草稿已保存；原版配置未修改。')
+        try: self.draft.save(); self.name.set(self.draft.name); self.draft_status.config(text='草稿已保存'); messagebox.showinfo('保存工作区','实验工作区和导入方案草稿已保存；原版配置未修改。')
         except (OSError, ValueError) as e: messagebox.showerror('保存失败',str(e))
-    def cancel(self): self.draft.cancel(); self.name.set(self.draft.name); self.refresh_plans()
+    def cancel(self):
+        self.draft.cancel(); self.name.set(self.draft.name); self.undo_stack.clear(); self.redo_stack.clear(); self._selected_row_id=None; self.inspector.show(None); self.refresh_plans(); self.draft_status.config(text='草稿已保存')
+
+def _record_mutation(method):
+    def wrapped(self,*args,**kwargs):
+        before=(copy.deepcopy(self.draft.imported),self.name.get())
+        result=method(self,*args,**kwargs)
+        if before!=(self.draft.imported,self.name.get()):
+            self.undo_stack.append(before); self.undo_stack=self.undo_stack[-100:]; self.redo_stack.clear(); self.draft_status.config(text='草稿未保存')
+        return result
+    return wrapped
+
+for _name in ('import_original','import_plan','rename_plan','toggle_plan','select_active_plan','add_group','add_id','toggle_row','move_row','delete_row','add_skill'):
+    setattr(App,_name,_record_mutation(getattr(App,_name)))
 
 def main():
     root=tk.Tk(); app=App(root)

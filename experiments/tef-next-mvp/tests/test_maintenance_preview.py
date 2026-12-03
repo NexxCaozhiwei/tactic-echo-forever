@@ -1,0 +1,35 @@
+import sys
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tek_next'))
+from maintenance_preview import evaluate_row, preview, aura_candidate
+
+def row(mode,kind,value=False):
+    return {'spellID':10157,'strategies':{1:{'mode':mode,'conditions':{1:{'kind':kind,'value':value}}}}}
+
+def test_cdm_missing_is_unknown_not_absent():
+    result,reason=evaluate_row(row('use','cdmBuff'),{})
+    assert result is None and '未知' in reason
+    assert evaluate_row(row('use','cdmBuff'),{'cdm_buff':{10157:False}})[0] is True
+    assert evaluate_row(row('use','cdmBuff'),{'cdm_buff':{10157:True}})[0] is False
+
+def test_unrelated_aura_visual_cannot_satisfy_cdm():
+    assert evaluate_row(row('use','cdmBuff'),{'光环10157':False})[0] is None
+    assert evaluate_row(row('use','cdmBuff'),{'光环可视观察':[{'spellID':10157,'value':False,'quality':'NATIVE_VISUAL'}]})[0] is None
+
+def test_skip_unknown_blocks_and_disabled_does_not_preview():
+    assert evaluate_row(row('skip','cdmBuff'),{})[0] is None
+    assert preview({1:row('use','cdmBuff')},{},False)['status']=='DISABLED'
+
+def test_unsupported_internal_cd_never_assumed_ready():
+    r={'spellID':10157,'strategies':{1:{'mode':'use','conditions':{1:{'kind':'internalCooldown','threshold':5}}}}}
+    assert evaluate_row(r,{})[0] is None
+
+def test_native_aura_candidate_is_exact_fresh_and_not_cdm():
+    visual=[{'spellID':10157,'condition':'presence','value':False,'quality':'NATIVE_VISUAL','observed_at':10.0}]
+    actions=[{'kind':'spell','id':10157,'key':17}]
+    assert aura_candidate(10157,visual,actions,10.2)['key']==17
+    assert aura_candidate(10157,visual,actions,10.6)['result'] is None
+    assert aura_candidate(10157,visual,[{'kind':'macro','id':10157,'key':17}],10.2)['result'] is None
+    assert aura_candidate(10157,visual,actions+[{'kind':'spell','id':10157,'key':18}],10.2)['result'] is None
+    assert aura_candidate(10157,[dict(visual[0],quality='UNKNOWN')],actions,10.2)['result'] is None
+    assert aura_candidate(10157,visual,[{'kind':'spell','id':10157,'key':21}],10.2)['result'] is None

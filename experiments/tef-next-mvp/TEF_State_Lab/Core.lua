@@ -1,7 +1,7 @@
 local _, lab = ...
 local U = 255
 local state = { mode = 0, tick = 0, session = math.random(1, 255), event = 0,
-    samples = 0, draws = 0, errors = 0, dirty = true, world = false, observations = {}, spellEvents = {0,0,0}, eventBySpell={}, batchPage=0, batchRound=0, targetRevision=0 }
+    samples = 0, draws = 0, errors = 0, dirty = true, world = false, observations = {}, spellEvents = {0,0,0}, eventBySpell={}, batchPage=0, batchRound=0, targetRevision=0, receiptSequence=0, receiptKind=0, receiptSpell=0, receiptQueue={} }
 local frame = CreateFrame("Frame", nil, UIParent)
 lab.SignalFrame = frame
 frame:SetFrameStrata("TOOLTIP")
@@ -9,7 +9,7 @@ frame:SetMovable(false)
 frame:SetClampedToScreen(true)
 frame:EnableMouse(false)
 local cells, previous = {}, {}
-for i = 0, 1119 do
+for i = 0, 1183 do
     local t = frame:CreateTexture(nil, "ARTWORK")
     t:SetPoint("TOPLEFT", frame, "TOPLEFT", (i % 32) * 3, -math.floor(i / 32) * 3)
     t:SetSize(3, 3)
@@ -202,6 +202,26 @@ local function draw()
     for i=1,3 do state.spellEvents[i]=state.eventBySpell[state.activeSpells[i]] or 0 end
     local b = {84,83,76,9,state.session,state.tick,state.mode}
     for i = 8, 126 do b[i] = 0 end
+    -- 独立事件扩展：零基145～154；校验绑定会话和心跳，不改变基础帧。
+    local seq=state.receiptSequence
+    local eventBytes={212,math.floor(seq/65536)%256,math.floor(seq/256)%256,seq%256,state.receiptKind,
+        math.floor(state.receiptSpell/65536)%256,math.floor(state.receiptSpell/256)%256,state.receiptSpell%256}
+    local ea,eb=0,0
+    for _,v in ipairs(eventBytes) do ea=(ea+v)%256; eb=(eb+ea)%255 end
+    ea=(ea+state.session)%256; eb=(eb+ea)%255; ea=(ea+state.tick)%256; eb=(eb+ea)%255
+    eventBytes[9],eventBytes[10]=ea,eb
+    for i=1,10 do b[145+i]=eventBytes[i] end
+    -- 末尾两行中的39格：最近8条事件，按序排列，校验绑定会话与心跳。
+    local queue={213,math.floor(seq/65536)%256,math.floor(seq/256)%256,seq%256,#state.receiptQueue}
+    for i=1,8 do
+        local entry=state.receiptQueue[i] or {0,0}; local id=entry[2]
+        queue[#queue+1]=entry[1]; queue[#queue+1]=math.floor(id/65536)%256; queue[#queue+1]=math.floor(id/256)%256; queue[#queue+1]=id%256
+    end
+    ea,eb=0,0
+    for _,v in ipairs(queue) do ea=(ea+v)%256; eb=(eb+ea)%255 end
+    ea=(ea+state.session)%256; eb=(eb+ea)%255; ea=(ea+state.tick)%256; eb=(eb+ea)%255
+    queue[38],queue[39]=ea,eb
+    for i=1,39 do b[1120+i]=queue[i] end
     local page
     if state.tick%4==0 then page=10
     elseif state.tick%4==2 then page=14
@@ -334,7 +354,7 @@ local function draw()
     local a, c = 0, 0
     for i = 1, 126 do a = (a + b[i]) % 256; c = (c + a) % 255 end
     b[127], b[128] = a, c
-    for i = 1, 1120 do
+    for i = 1, 1184 do
         local v = b[i] or 0
         if previous[i] ~= v then
             cells[i]:SetColorTexture(v / 255, (255-v) / 255, (v % 16) / 15, 1)
@@ -356,7 +376,7 @@ local function refresh()
         lab.Resources.visible(false)
         lab.Cooldowns.visible(false)
         local edges = {0, 1, 15, 16, 127, 128, 254, 255}
-        for i = 1, 1120 do
+        for i = 1, 1184 do
             local value = state.pattern == 1 and 0 or state.pattern == 2 and ((i % 2) * 255)
                 or state.pattern == 3 and edges[(i - 1) % 8 + 1] or state.pattern == 4 and ((i - 1) % 256)
                 or 255
@@ -387,7 +407,8 @@ local function configure()
     if db.mode ~= 1 then db.mode = 0 end
     local layout = lab.PixelGeometry.Layout
     db.scale, db.x, db.y = layout.matrixCell, layout.matrixX, -layout.matrixY
-    if type(db.interval) ~= "number" or db.interval < 0.1 or db.interval > 1 then db.interval = 0.2 end
+    -- 对齐正式版 ConditionSampleInterval；旧保存值不应继续覆盖本次实验频率。
+    db.interval = 0.05
     if type(db.spells) ~= "table" then db.spells = {} end
     for i = 1, 3 do
         local id = db.spells[i]
@@ -403,7 +424,7 @@ local function configure()
     frame:ClearAllPoints()
     if type(db.x) == "number" and type(db.y) == "number" then frame:SetPoint("TOPLEFT", UIParent, "TOPLEFT", db.x*units, db.y*units)
     else frame:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 40*units, -40*units) end
-    frame:SetSize(cell*32, cell*35)
+    frame:SetSize(cell*32, cell*37)
     for i, texture in ipairs(cells) do
         texture:ClearAllPoints()
         texture:SetPoint("TOPLEFT", frame, "TOPLEFT", ((i-1)%32)*cell, -math.floor((i-1)/32)*cell)
@@ -467,9 +488,15 @@ frame:SetScript("OnEvent", function(_, event, unit, castGUID, spellID)
             local who, known = safe(unit, "string")
             if not known or who ~= "player" then return end
             local id, valid = safe(spellID, "number")
-            if valid and id then
+            state.receiptSequence=state.receiptSequence+1
+            if state.receiptSequence>16777215 then state.receiptSequence=1; state.session=state.session%255+1; state.receiptQueue={} end
+            state.receiptKind=0; state.receiptSpell=0
+            if valid and id and id>=1 and id<=16777215 and id%1==0 then
                 state.eventBySpell[id]=events[event]
+                state.receiptKind=events[event]; state.receiptSpell=id
             end
+            state.receiptQueue[#state.receiptQueue+1]={state.receiptKind,state.receiptSpell}
+            if #state.receiptQueue>8 then table.remove(state.receiptQueue,1) end
         end
         state.event = events[event]; state.dirty = true
     end
@@ -492,7 +519,7 @@ frame:SetScript("OnUpdate", function(_, dt)
     end
     elapsed = elapsed + dt
     if elapsed >= TEF_StateLabDB.interval then
-        elapsed = 0
+        elapsed = elapsed % TEF_StateLabDB.interval
         refresh(); state.dirty = false
     end
 end)
@@ -509,7 +536,7 @@ SlashCmdList.TEFSTATELAB = function(msg)
         state.event = 0; lab.Auras.reset(); state.spellEvents = {0,0,0}; state.observations = {}; state.session = state.session % 255 + 1; if frame:IsShown() then refresh() end
     elseif cmd == "scale" then
         print("TEF 状态实验：固定3×3物理像素，位置为客户区16、128，不再接受手动布局。")
-    elseif cmd == "interval" and tonumber(arg) and tonumber(arg) >= 0.1 and tonumber(arg) <= 1 then TEF_StateLabDB.interval = tonumber(arg)
+    elseif cmd == "interval" then print("TEF 状态实验：当前刷新间隔固定为 0.05 秒。")
     elseif cmd == "pattern" and tonumber(arg) and tonumber(arg) >= 0 and tonumber(arg) <= 5 and tonumber(arg) % 1 == 0 then
         state.pattern = tonumber(arg) ~= 0 and tonumber(arg) or nil
         state.session = state.session % 255 + 1
@@ -549,6 +576,6 @@ SlashCmdList.TEFSTATELAB = function(msg)
         local scaleOK, scaleRaw = pcall(UIParent.GetEffectiveScale, UIParent)
         local scale = scaleOK and safe(scaleRaw, "number") or nil
         print("UI有效缩放：", scale or "未知", "；CPU统计需确认客户端分析已开启")
-    else print("TEF 状态实验：show / hide / sim / live / scale 3（固定） / interval 0.1-1 / pattern 0-5 / spell 槽位 ID / auras / status") end
+    else print("TEF 状态实验：show / hide / sim / live / scale 3（固定） / interval（固定 0.05 秒） / pattern 0-5 / spell 槽位 ID / auras / status") end
 end
 frame:Hide()
