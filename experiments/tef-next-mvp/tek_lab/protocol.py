@@ -42,6 +42,9 @@ class Observation:
     action_buttons: tuple = ()
     name_fragment: tuple = ()
     layout_complete: bool = False
+    action_quality: str = "UNKNOWN"
+    name_quality: str = "UNKNOWN"
+    environment_quality: str = "UNKNOWN"
 
 
 def checksum(data):
@@ -117,14 +120,18 @@ def decode(image, size=3):
     cd_status=tuple(data[39:42]) if data[42]==1 else (0,0,0)
     cd_visual=decode_cooldowns(image,size,cd_status)
     fixed=(decode_fixed_skills(image,size,batch[1]) if image.height<34*size else ((None,None,None,None),)*batch[1]) if batch else ()
+    environment_quality="SIMULATED" if mode!=1 else "INVALID"
     try:
         tail=[image.getpixel(((i%32)*size+size//2,(i//32)*size+size//2)) for i in range(1021,1024)]
         header,low,check=decode_pixels(pixels[:4]+tail)[4:]
         page=header//16
         env=(page,(header%16)*256+low) if page<=14 and check==(header+low+tick+71)%256 and mode==1 else ()
+        if env: environment_quality="VALID"
     except ValueError:
         env=()
     slot_tokens=(); action_buttons=(); name_fragment=()
+    action_quality=name_quality="TRUNCATED" if image.height<35*size else ("SIMULATED" if mode!=1 else "NOT_CONFIGURED" if not batch else "INVALID")
+    if batch and mode==1 and image.height>=35*size: name_quality="BLOCKED"
     if batch and mode==1 and image.height>=35*size:
         try:
             def pixel(index): return image.getpixel(((index%32)*size+size//2,(index//32)*size+size//2))
@@ -134,7 +141,11 @@ def decode(image, size=3):
             if raw[408:]==[184,batch[0],a,b]:
                 from visual_colors import decode_action_states
                 states=decode_action_states(image,size)
-                action_buttons=tuple((raw[i*4]*65536+raw[i*4+1]*256+raw[i*4+2],raw[i*4+3],states[i],bool(raw[384+i//8] & (1 << (i%8))),bool(raw[396+i//8] & (1 << (i%8)))) for i in range(96))
+                candidate=tuple((raw[i*4]*65536+raw[i*4+1]*256+raw[i*4+2],raw[i*4+3],states[i],bool(raw[384+i//8] & (1 << (i%8))),bool(raw[396+i//8] & (1 << (i%8)))) for i in range(96))
+                if any((row[3] and row[4]) or ((row[3] or row[4]) and not row[0]) for row in candidate): raise ValueError('动作类型与身份冲突')
+                action_quality="VALID"
+                name_quality="INVALID"
+                action_buttons=candidate
                 slot_tokens=tuple(row[1] for row in action_buttons)
                 try:
                     name=decode_pixels(pixels[:4]+[pixel(i) for i in range(1100,1120)])[4:]
@@ -143,11 +154,14 @@ def decode(image, size=3):
                     is_item=marker==202
                     if marker in (201,202) and identity and 0<length<=240 and part*12<length and tuple(name[18:20])==checksum(name[:18]+[session,tick]) and any(row[0]==identity and row[4]==is_item for row in action_buttons):
                         name_fragment=(is_item,identity,part,length,bytes(name[6:18]))
+                        name_quality="VALID"
+                    elif all(value==0 for value in name):
+                        name_quality="EMPTY"
                 except ValueError:
                     pass
         except ValueError:
             pass
-    return Observation(session, tick, mode, v, ids, resource_reasons, skill_details, auras,data[19],native,tuple(data[22:25]),bands,data[25],contexts,cd_status,cd_visual,batch,fixed,target_revision,decode_arcane_probe(image,size,ready=data[19]==1),decode_arcane_probe(image,size,ready=data[19]==1,start=890,count=4),decode_target_health(image,size,v[5]) if mode==1 else None,decode_cast_signals(image,size,valid=mode==1),env,slot_tokens,action_buttons,name_fragment,image.height>=35*size)
+    return Observation(session, tick, mode, v, ids, resource_reasons, skill_details, auras,data[19],native,tuple(data[22:25]),bands,data[25],contexts,cd_status,cd_visual,batch,fixed,target_revision,decode_arcane_probe(image,size,ready=data[19]==1),decode_arcane_probe(image,size,ready=data[19]==1,start=890,count=4),decode_target_health(image,size,v[5]) if mode==1 else None,decode_cast_signals(image,size,valid=mode==1),env,slot_tokens,action_buttons,name_fragment,image.height>=35*size,action_quality,name_quality,environment_quality)
 
 def describe_cast_only(obs):
     states=obs.cast_signals if len(obs.cast_signals)==126 else ("UNKNOWN",)*126

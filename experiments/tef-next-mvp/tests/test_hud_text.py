@@ -13,12 +13,13 @@ from test_runtime import runtime, snapshot
 
 
 @pytest.fixture(scope="module")
-def root():
-    root = tk.Tk()
+def root(tk_session):
+    old_scaling=tk_session.tk.call('tk','scaling')
+    root = tk.Toplevel(tk_session)
     try:
         yield root
     finally:
-        root.destroy()
+        root.destroy(); tk_session.tk.call('tk','scaling',old_scaling)
 
 
 @pytest.mark.parametrize("scaling", [1.0, 2.5])

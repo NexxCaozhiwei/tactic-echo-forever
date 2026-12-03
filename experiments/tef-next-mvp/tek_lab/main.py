@@ -351,7 +351,7 @@ class Monitor:
             first=(obs.batch[-1]-1)*30+1
             fixed=[{"index":r.index,"spell_id":r.spell_id,"states":self.batch_catalog.signals(r.index,time.monotonic())}
                    for r in self.batch_catalog.ordered() if first<=r.index<first+30]
-        summary = {"mode": obs.mode, "session": obs.session, "layout_complete": obs.layout_complete, "values": obs.values,
+        summary = {"mode": obs.mode, "session": obs.session, "layout_complete": obs.layout_complete, "action_quality":obs.action_quality,"name_quality":obs.name_quality,"environment_quality":obs.environment_quality, "values": obs.values,
                    "resource_reasons": obs.resource_reasons, "skill_ids": obs.spells,
                    "skills": obs.skill_details, "public_aura_diagnostics": tuple((item[0], *v) for item, v in zip(AURAS, obs.auras)),
                    "native_status":obs.native_status, "aura_states":effective_auras(obs), "arcane_probe":obs.arcane_probe, "arcane_cdm":obs.arcane_cdm,
@@ -583,7 +583,9 @@ class Monitor:
                 self.visible = True
                 self.hud_rect = hudrect
                 geometry = "（区域不足，扩展不可用）" if quality == "VALID" and not obs.layout_complete else ""
-                self.status.set(quality + geometry + ("（调试）" if self.args.debug else ""))
+                states={"VALID":"有效","TRUNCATED":"区域不足","SIMULATED":"模拟","NOT_CONFIGURED":"未配置","INVALID":"校验失败或不可识别","EMPTY":"无名称片段","BLOCKED":"等待动作扩展","UNKNOWN":"未知"}
+                extension=(f'；动作扩展：{states.get(obs.action_quality,"未知")}；名称：{states.get(obs.name_quality,"未知")}；环境：{states.get(obs.environment_quality,"未知")}' if quality=="VALID" else "")
+                self.status.set(quality + geometry + extension + ("（调试）" if self.args.debug else ""))
         except Exception as exc:
             self.invalid += 1
             if not isinstance(exc, ValueError): self.errors += 1

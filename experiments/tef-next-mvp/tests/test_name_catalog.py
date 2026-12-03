@@ -43,6 +43,33 @@ def test_name_fragment_rejects_corruption_and_wrong_identity():
     obs=decode(image,1); assert obs.name_fragment[:2]==(True,123)
     image.putpixel((1106%32,1106//32),(44,211,204))
     assert decode(image,1).name_fragment==()
+
+def test_frame_and_extension_quality_are_separate_and_invalidate():
+    from state_store import StateStore
+    image=frame(True,123,0,'物品')
+    for height in (32,34):
+        obs=decode(image.crop((0,0,32,height)),1)
+        assert not obs.layout_complete and obs.action_quality=='TRUNCATED' and obs.name_quality=='TRUNCATED'
+    good=decode(image,1)
+    assert good.layout_complete and good.action_quality=='VALID' and good.name_quality=='VALID'
+    broken=image.copy(); broken.putpixel((1074%32,1074//32),(1,254,17))
+    invalid=decode(broken,1)
+    assert invalid.layout_complete and invalid.action_quality=='INVALID' and invalid.name_quality=='BLOCKED' and not invalid.action_buttons
+    broken=image.copy(); broken.putpixel((1106%32,1106//32),(44,211,204))
+    invalid_name=decode(broken,1)
+    assert invalid_name.action_quality=='VALID' and invalid_name.name_quality=='INVALID'
+    conflict=image.copy()
+    def read(index): return conflict.getpixel((index%32,index//32))[0]
+    def put(index,value): conflict.putpixel((index%32,index//32),(value,255-value,value%16*17))
+    put(1076,1)
+    def pos(i): return 160+i if i<720 else 1024+i-720
+    raw=[read(pos(i*8+j)) for i in range(96) for j in range(4)]+[read(i) for i in range(1076,1100)]
+    a,b=checksum(raw); put(1074,a); put(1075,b)
+    assert decode(conflict,1).action_quality=='INVALID'
+    store=StateStore(); store.accept(good,0); store.accept(replace(good,tick=(good.tick+1)%256),0.2)
+    assert store.extension_quality['动作扩展']=='VALID'
+    store.invalidate('DISCONNECTED','测试')
+    assert not store.extension_quality
     image=frame(True,123,0,'物品')
     # 改变名称分片身份后重算名称校验，但与动作栏身份不符。
     pixels=list(image.getdata()); vals=[pixels[i][0] for i in range(1100,1120)]

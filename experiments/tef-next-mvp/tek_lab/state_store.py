@@ -18,6 +18,7 @@ class StateStore:
     def __init__(self):
         self.frame_status = "DISCONNECTED"
         self.layout_complete = None
+        self.extension_quality = {}
         self.observation = None
         self.fields = {}
         self.modules = {}
@@ -50,6 +51,7 @@ class StateStore:
             return self.frame_status
         self.session, self.observation, self.frame_status = obs.session, obs, "VALID"
         self.layout_complete = obs.layout_complete
+        self.extension_quality = {"动作扩展":obs.action_quality,"名称分片":obs.name_quality,"环境页":obs.environment_quality}
         self.valid += 1
         source = "模拟" if obs.mode == 0 else "游戏公开接口"
         names = ("职业", "等级", "玩家存活", "战斗", "移动", "目标存在", "目标敌对", "目标存活", "施法", "生命", "资源", "事件", "世界", "检测器", "技能1", "技能2", "技能3")
@@ -120,6 +122,7 @@ class StateStore:
         if status in ("INVALID", "DISCONNECTED"): self.invalid += 1
         self.frame_status, self.last_error = status, reason
         self.layout_complete = None
+        self.extension_quality = {}
         self.visual = None
         self.visual_colors = None
         self.native_conditions = {}
