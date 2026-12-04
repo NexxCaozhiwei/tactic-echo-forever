@@ -76,3 +76,50 @@ def test_gdi_pixels_keep_top_down_order_and_release_handles():
     image=capture.capture((0,0,1,2))
     assert image.getpixel((0,0))==(255,0,0) and image.getpixel((0,1))==(0,0,255)
     assert calls==['bitmap','dc','release']
+
+def test_configured_cdm_log_preserves_raw_and_visual_status(tmp_path,monkeypatch):
+    class Store:
+        def __init__(self): self.last_error=None; self.fields={}; self.native_conditions={}
+        def accept(self,obs,now): return 'VALID'
+        def invalidate(self,*args): pass
+    ticks=iter(range(1,5))
+    monkeypatch.setattr(bridge,'StateStore',Store)
+    monkeypatch.setattr(bridge,'GDIMatrixCapture',lambda:SimpleNamespace(capture=lambda _:object()))
+    monkeypatch.setattr(bridge,'game_window',lambda:(0,0,1000,1000))
+    def sample(*args):
+        return SimpleNamespace(mode=1,layout_complete=True,session=7,tick=next(ticks),action_quality='INVALID',
+            spell_event_quality='INVALID',configured_quality='VALID',configured_visual='MATCHED',
+            configured_observation=(1,1,1,2,1,0,8,10157,199349,2,0))
+    monkeypatch.setattr(bridge,'decode',sample)
+    observer=bridge.Observer(); observer.log=SessionLog(tmp_path,max_bytes=100000)
+    calls=[]
+    def wait(_):
+        calls.append(1)
+        if len(calls)==4: observer.stop_event.set()
+    monkeypatch.setattr(observer.stop_event,'wait',wait); observer.run()
+    rows=[json.loads(line) for line in observer.log.path.read_text(encoding='utf8').splitlines()]
+    records=[row for row in rows if row['event']=='configured_cdm']
+    assert len(records)==2 and records[0]['value'] is None
+    assert records[1]['cooldownID']==199349 and records[1]['spellID']==10157
+    assert records[1]['visual']=='MATCHED' and records[1]['quality']=='NATIVE_VISUAL' and records[1]['value'] is True
+
+def test_configured_aura_log_does_not_mislabel_flags_as_cdm_category(tmp_path,monkeypatch):
+    class Store:
+        def __init__(self): self.last_error=None; self.fields={}; self.native_conditions={}
+        def accept(self,obs,now): return 'VALID'
+        def invalidate(self,*args): pass
+    ticks=iter(range(1,5))
+    monkeypatch.setattr(bridge,'StateStore',Store)
+    monkeypatch.setattr(bridge,'GDIMatrixCapture',lambda:SimpleNamespace(capture=lambda _:object()))
+    monkeypatch.setattr(bridge,'game_window',lambda:(0,0,1000,1000))
+    monkeypatch.setattr(bridge,'decode',lambda *args:SimpleNamespace(mode=1,layout_complete=True,session=7,tick=next(ticks),action_quality='INVALID',spell_event_quality='INVALID',configured_quality='VALID',configured_visual='MATCHED',configured_observation=(1,1,1,1,1,0,9,10157,0,0,0)))
+    observer=bridge.Observer(); observer.log=SessionLog(tmp_path,max_bytes=100000)
+    calls=[]
+    def wait(_):
+        calls.append(1)
+        if len(calls)==4: observer.stop_event.set()
+    monkeypatch.setattr(observer.stop_event,'wait',wait); observer.run()
+    rows=[json.loads(line) for line in observer.log.path.read_text(encoding='utf8').splitlines()]
+    records=[row for row in rows if row['event']=='configured_aura']
+    assert len(records)==2 and records[-1]['value'] is True and records[-1]['quality']=='NATIVE_VISUAL'
+    assert records[-1]['category'] is None and records[-1]['cooldownID'] is None

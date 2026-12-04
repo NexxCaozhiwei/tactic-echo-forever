@@ -29,6 +29,7 @@ function P.write(db,class,profile)
   local profiles,known=inspect(root.observationProfiles); if not known then return false,"职业目录不可写入" end
   if not profiles then profiles={}; root.observationProfiles=profiles end
   profiles[class]=clean
+  if lab.ActiveObservationPlan then lab.ActiveObservationPlan.invalidate() end
   return true
  end)
  if not ok then return false,"职业配置写入失败" end

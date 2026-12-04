@@ -222,6 +222,25 @@ local function draw()
     ea=(ea+state.session)%256; eb=(eb+ea)%255; ea=(ea+state.tick)%256; eb=(eb+ea)%255
     queue[38],queue[39]=ea,eb
     for i=1,39 do b[1120+i]=queue[i] end
+
+    -- 配置观察分页：保留原有固定格位；身份和状态绑定同一心跳校验。
+    local entry,revision,total,value,why,index
+    if lab.ActiveObservationPlan then
+        local ok,a,b,c,d,e,f=pcall(lab.ActiveObservationPlan.next,TEF_StateLabDB)
+        if ok then entry,revision,total,value,why,index=a,b,c,d,e,f
+        else revision,total,why=lab.ActiveObservationPlan.revision,0,7; if not revision or revision<1 then revision=1 end end
+    else revision,total,why=1,0,7 end
+    local row=entry and entry.row or {}; local spell=row.spellID or 0; local cooldown=row.cooldownID or 0
+    local flags=entry and entry.kind=="aura" and ((row.unit=="target" and 1 or 0)+(row.filter=="HARMFUL" and 2 or 0)+(row.mode=="threshold" and 4 or row.mode=="unresolved" and 8 or 0)) or (row.category or 0)
+    local bytes={214,math.floor(revision/256),revision%256,index or 0,total,entry and (entry.kind=="aura" and 1 or 2) or 0,
+      entry and entry.enabled and 1 or 0,value or 0,why or (entry and 1 or 7),math.floor(spell/65536)%256,math.floor(spell/256)%256,spell%256,
+      math.floor(cooldown/65536)%256,math.floor(cooldown/256)%256,cooldown%256,flags,row.threshold or 0}
+    local ca,cb=0,0
+    for _,v in ipairs(bytes) do ca=(ca+v)%256; cb=(cb+ca)%255 end
+    ca=(ca+state.session)%256; cb=(cb+ca)%255; ca=(ca+state.tick)%256; cb=(cb+ca)%255
+    bytes[18],bytes[19]=ca,cb
+    for i=1,19 do b[1159+i]=bytes[i] end
+
     local page
     if state.tick%4==0 then page=10
     elseif state.tick%4==2 then page=14

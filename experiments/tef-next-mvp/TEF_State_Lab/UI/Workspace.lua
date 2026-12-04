@@ -152,7 +152,7 @@ local function build()
     ok,why=model:addCDM(class(),row)
    end
    if not ok then setStatus("未添加："..(why or "目录项不可用")); return end
-   refresh(); setStatus("已加入草稿；保存后仍不改变当前 AP 信号。")
+   refresh(); setStatus("已加入草稿；保存后尝试应用当前角色配置，未支持项保持未知。")
   end)
   f.selectedRows[i]=button(content,"",332,-100-(i-1)*32,288,function(self)
    if self.entryIndex then selectedIndex=self.entryIndex; refresh() end
@@ -184,7 +184,7 @@ local function build()
   local known=false
   for _,row in ipairs(lab.Config.frozenSlots()) do if row.id==value then known=true; break end end
   catalogSearch=""; f.catalogSearch:SetText(""); f.catalogSearch:ClearFocus()
-  refresh(); setStatus(known and "已加入草稿；实际信号不变。" or "已加入待定义光环；观察方式未知，尚未监控。")
+  refresh(); setStatus(known and "已加入草稿；实际信号不变。" or "已加入草稿；保存后按玩家有益／有害存在性观察。")
  end)
  f.addCDMID=button(content,"添加 CDM ID",170,-328,126,function()
   local value=tonumber(f.catalogSearch:GetText())
@@ -266,7 +266,7 @@ local function build()
  end)
  button(f,"保存配置",704,-514,120,function()
   local ok,why=model:save(class()); if not ok then setStatus("保存失败："..(why or "配置无效")); return end
-  removed=nil; refresh(); setStatus("当前配置已保存；不改变格式 9 的实际观察。")
+  removed=nil; refresh(); setStatus("当前配置已保存；当前角色观察将更新，不支持的条目保持未知。")
  end)
  f:Hide()
 end
@@ -297,7 +297,7 @@ refresh=function()
    .."战斗："..textQuality(o["战斗"],"boolean").."    移动："..textQuality(o["移动"],"boolean").."\n"
    .."目标存在："..textQuality(o["目标存在"],"boolean").."    敌对："..textQuality(o["目标敌对"],"boolean").."\n"
    .."玩家施法："..textQuality(o["施法"],"cast").."\n\n"
-   .."Format 9：32 × 35 格，每格 3 × 3 物理像素。\n"
+   .."Format 9：32 × 37 格，每格 3 × 3 物理像素。\n"
    .."当前职业观察草稿：光环 "..#p.draft.aura.."，CDM "..#p.draft.cdm.."。"
  elseif page==2 then
   details="沿用现有目录：96 个原生按钮，动作槽扫描范围 1～180。\n"
@@ -330,7 +330,7 @@ refresh=function()
  elseif page==4 then
   details=""
  elseif page==5 then
-  details="当前实验信号：Format 9，32 × 35，共 1120 格。\n"
+  details="当前实验信号：Format 9，32 × 37，共 1184 格。\n"
    .."每格 3 × 3 物理像素；客户区坐标 16、128。\n"
    .."现有显示／隐藏命令保持原行为，隐藏不等于关闭本窗口。\n\n"
    .."候选预览（仅算术模拟，不绘制信号）：\n"
@@ -391,7 +391,7 @@ refresh=function()
    if row then
     local name=lab.ObservationNames.observation(kind,row) or "名称未知"
     local id=kind=="aura" and row.spellID or row.cooldownID
-    local category=kind=="cdm" and (" · "..(cdmCategoryNames[row.category] or "未知分类")) or (row.mode=="unresolved" and " · 待定义" or "")
+    local category=kind=="cdm" and (" · "..(cdmCategoryNames[row.category] or "未知分类")) or (row.mode=="unresolved" and " · 玩家有益／有害存在" or "")
     sb.entryIndex=index; sb:SetText((selectedIndex==index and "已选 " or "")..index..". "..name.." · "..id..category..(row.enabled and "" or " · 已停用"))
     lab.UITheme.select(sb,selectedIndex==index); sb:Show()
    else sb.entryIndex=nil; hideRow(sb) end

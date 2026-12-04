@@ -23,8 +23,12 @@ if not getattr(sys, 'frozen', False):
 from bridge import Observer, read_tef_db, encode, collections, library, key_label
 from editors import RowEditor
 from inspector import Inspector
-from maintenance_preview import preview as preview_maintenance, aura_candidate
+from maintenance_preview import preview as preview_maintenance, aura_candidate, cdm_state
 from input_protection import InputProtection
+from maintenance_dispatch import SingleAttempt, attempt_once
+from maintenance_lease import MaintenanceLease, formal_tek_clear
+from maintenance_journal import PendingJournal
+from diagnostics import SessionLog
 from plan_model import sequence, replace_group
 from plan_exchange import dumps as export_pack, loads as import_pack, bundle_from_db, apply_bundle, parse_json, decode_payload, MAX_BYTES
 from tef_share import loads as load_tef_code, dumps as dump_tef_code, validate_plan, validate_policy, validate_bundle
@@ -83,9 +87,9 @@ class App:
     def __init__(self, root, path=FILE):
         self.root, self.draft = root, Draft(path)
         self.observer=Observer(Path(path).parent/'logs'); self.plans=[]; self.selected_plan=None; self.observed_actions=[]; self.library_entries=[]; self.observed_fields=None
-        self.undo_stack=[]; self.redo_stack=[]; self._selected_row_id=None; self.protection=None
+        self.undo_stack=[]; self.redo_stack=[]; self._selected_row_id=None; self.protection=None; self.maintenance_run=SingleAttempt(); self.maintenance_config=None; self.maintenance_lease=None; self.maintenance_audit=None; self.maintenance_journal=PendingJournal(); self.maintenance_last_block=None
         root.protocol('WM_DELETE_WINDOW', self.close)
-        root.title('TEK Next · 战术配置工作台')
+        root.title('TEK Next · 战术配置工作台（候选版）')
         root.geometry('1280x800'); root.minsize(960, 600); root.configure(bg=BG)
         style = ttk.Style(root); style.theme_use('clam')
         style.configure('.', font=('Microsoft YaHei UI', 10), background=BG, foreground='#22252a')
@@ -153,6 +157,7 @@ class App:
             table.bind('<Button-3>',lambda e,t=table:self.table_menu(e,t))
             ttk.Label(page,text='选择左侧方案；编辑仅影响实验草稿，保存工作区后生效。',foreground=MUTED).pack(anchor='w',pady=8)
         self.inspector=Inspector(right,self.commit_inspector); self.inspector.pack(fill='both',expand=True)
+        self.tabs.bind('<<NotebookTabChanged>>',self.on_tab_changed)
         bottom=ttk.Frame(root,padding=(10,4)); bottom.pack(fill='x',side='bottom'); self.bottom=bottom
         self.status=ttk.Label(bottom,text='AP：未连接    |    协议：未确认    |    最后有效时间：无',foreground=MUTED); self.status.pack(side='left')
         ttk.Button(bottom,text='诊断 ▸',command=self.toggle).pack(side='right')
@@ -162,18 +167,106 @@ class App:
         ttk.Button(protection_bar,text='启动输入保护检测',command=self.start_protection).pack(side='left')
         ttk.Button(protection_bar,text='停止检测',command=self.stop_protection).pack(side='left',padx=4)
         self.protection_label=ttk.Label(protection_bar,text='输入保护：未启动',foreground=MUTED); self.protection_label.pack(side='left',padx=6)
+        run_bar=ttk.Frame(self.diag); run_bar.pack(fill='x')
+        ttk.Button(run_bar,text='启动增益单次实验',command=self.arm_maintenance).pack(side='left')
+        ttk.Button(run_bar,text='停止增益实验',command=self.stop_maintenance).pack(side='left',padx=4)
+        ttk.Button(run_bar,text='核查后解除旧锁定',command=self.clear_maintenance_lock).pack(side='left',padx=4)
+        self.maintenance_status=ttk.Label(run_bar,text='增益实验：已停止',foreground=MUTED); self.maintenance_status.pack(side='left',padx=6)
         self.diag_text=ttk.Label(self.diag,text='观察尚未启动；等待有效公开数据。\n原版配置可导入实验草稿，不会回写游戏。',justify='left',foreground=MUTED)
         self.diag_text.pack(anchor='w')
+        self.config_label=ttk.Label(self.diag,text='配置观察：等待数据',justify='left',foreground=MUTED,wraplength=1000); self.config_label.pack(anchor='w')
         self.refresh_plans(); root.after(200,self.poll_observe)
+        root.bind_all('<FocusIn>',self.focus_disarms,add='+')
         root.bind('<Control-s>',lambda e:self._shortcut(self.save)); root.bind('<Control-z>',lambda e:self._shortcut(self.undo)); root.bind('<Control-y>',lambda e:self._shortcut(self.redo))
         root.bind('<Control-d>',lambda e:self._shortcut(self.copy_row,True)); root.bind('<Delete>',lambda e:self._shortcut(self.delete_row,True))
         if self.draft.error: self.diag_text.configure(text='工作区文件读取失败，已阻止覆盖：'+self.draft.error); self.diag.pack(fill='x',before=bottom)
 
+    def focus_disarms(self,event=None):
+        if self.maintenance_run.phase=='ARMED': self.stop_maintenance('工作台获得焦点')
+    def arm_maintenance(self):
+        try:
+            if self.draft.error or not isinstance(self.draft.saved.get('imported'),dict): raise ValueError('请先导入并保存原版方案')
+            saved=decode_payload(self.draft.saved['imported'])
+            current=self.draft.imported if isinstance(self.draft.imported,dict) else {}
+            config=(saved.get('maintenance') or {}).get('MAGE')
+            if config!=(current.get('maintenance') or {}).get('MAGE'): raise ValueError('增益草稿有未保存修改')
+            if not formal_tek_clear(): raise ValueError('正式 TEK 正在运行或进程状态未知')
+            if self.maintenance_journal.exists(): raise ValueError('存在未关联的旧尝试，请先核查并解除锁定')
+            if not self.maintenance_run.arm(config,'MAGE'): raise ValueError(self.maintenance_run.reason)
+            if not self.maintenance_lease: self.maintenance_lease=MaintenanceLease()
+            if not self.maintenance_lease.acquire(): raise ValueError('另一实验实例已启用增益输入')
+            self.maintenance_audit=SessionLog(self.draft.path.parent/'maintenance-audit',max_bytes=1024*1024)
+            if not self.maintenance_audit.write('maintenance_armed',class_token='MAGE',mode='one_attempt'):
+                raise ValueError('审计日志不可写')
+            if not self.protection: self.protection=InputProtection()
+            if not self.protection.start():
+                self.protection.stop(); raise ValueError('输入监控启动失败')
+            self.maintenance_config=copy.deepcopy(config)
+            if not self.observer.thread or not self.observer.thread.is_alive(): self.start_observe()
+            self.maintenance_last_block=None
+            self.maintenance_audit.write('maintenance_ready')
+            self.maintenance_status.config(text='增益实验：已手动启用，仅允许一次尝试；等待游戏前台与条件')
+        except (ValueError,TypeError,RuntimeError) as exc:
+            if self.maintenance_audit: self.maintenance_audit.write('maintenance_start_failed',reason=str(exc))
+            self.maintenance_run.stop(); self.maintenance_config=None
+            if self.maintenance_lease and not self.maintenance_run.attempted: self.maintenance_lease.close()
+            self.maintenance_status.config(text='增益实验未启用：'+str(exc))
+    def clear_maintenance_lock(self):
+        if self.maintenance_run.phase=='ARMED': self.maintenance_status.config(text='请先停止增益实验'); return
+        if not self.maintenance_journal.exists(): self.maintenance_status.config(text='没有跨进程待核查记录'); return
+        if self.protection and self.protection.dispatcher.recovery_pending():
+            self.maintenance_status.config(text='存在待恢复按键，不能解除'); return
+        if not self.maintenance_lease: self.maintenance_lease=MaintenanceLease()
+        if not self.maintenance_lease.acquire(): self.maintenance_status.config(text='另一实验实例正在运行'); return
+        if not messagebox.askyesno('核查旧尝试','请先检查游戏及审计日志，并确认相关按键已经释放。解除锁定不会证明旧施法成功。确定手动解除吗？',parent=self.root):
+            if not self.maintenance_run.attempted: self.maintenance_lease.close()
+            return
+        if not self.maintenance_audit:
+            self.maintenance_audit=SessionLog(self.draft.path.parent/'maintenance-audit',max_bytes=1024*1024)
+        if not self.maintenance_audit.write('maintenance_manual_unlock',note='用户确认已核查；不推断旧请求成功'):
+            self.maintenance_status.config(text='审计日志不可写，不能解除锁定'); return
+        if not self.maintenance_journal.clear(): self.maintenance_status.config(text='锁定记录无法清除'); return
+        self.maintenance_run=SingleAttempt(); self.maintenance_lease.close()
+        self.maintenance_status.config(text='旧尝试已由用户手动核查并解除；未推断成功')
+    def stop_maintenance(self,reason='手动或配置操作停止'):
+        was_armed=self.maintenance_run.phase=='ARMED'
+        self.maintenance_run.stop()
+        if was_armed and self.maintenance_audit: self.maintenance_audit.write('maintenance_stopped',reason=reason)
+        if self.maintenance_lease and not self.maintenance_run.attempted: self.maintenance_lease.close()
+        self.maintenance_status.config(text='增益实验：'+self.maintenance_run.reason)
+    def tick_maintenance(self,fields,actions):
+        if self.maintenance_run.phase!='ARMED': return
+        current=self.draft.imported if isinstance(self.draft.imported,dict) else {}
+        if (current.get('maintenance') or {}).get('MAGE')!=self.maintenance_config:
+            self.stop_maintenance(); self.maintenance_status.config(text='增益配置已修改，实验已停止'); return
+        if not self.protection or not self.protection.started: self.maintenance_run.stop(); return
+        log=self.maintenance_audit
+        if not log or log.error or log.stopped:
+            self.stop_maintenance(); self.maintenance_status.config(text='增益实验已停止：诊断日志不可用'); return
+        def audit(decision):
+            if not self.maintenance_journal.seal(decision): return False
+            return log.write('maintenance_attempt_sealed',spellID=decision.spell_id,token=decision.token,
+                ap_session=decision.session,ap_tick=decision.tick,observed_at=decision.observed_at)
+        try:
+            result,reason=attempt_once(self.maintenance_run,fields,actions,time.monotonic(),self.protection,lambda:self.observer.latest,time.monotonic,audit,formal_tek_clear)
+        except Exception as exc:
+            self.stop_maintenance(); log.write('maintenance_error',error=type(exc).__name__)
+            self.maintenance_status.config(text='增益实验已停止：内部异常 '+type(exc).__name__); return
+        self.maintenance_status.config(text='增益实验：'+reason)
+        if result is None and reason!=self.maintenance_last_block:
+            log.write('maintenance_waiting',reason=reason)
+            self.maintenance_last_block=reason
+        if result is not None:
+            if not log.write('maintenance_attempt',spellID=self.maintenance_run.attempted_spell_id,input_sent=result,reason=reason,receipt='UNKNOWN'):
+                self.maintenance_status.config(text='增益实验已锁定：结果日志写入失败；输入结果需人工核查')
     def close(self):
+        self.maintenance_run.stop()
         if self.protection:
             ok,reason=self.protection.stop()
             if not ok: messagebox.showerror('输入保护尚未停止',reason,parent=self.root); return
-        self.observer.stop(); self.root.destroy()
+        self.observer.stop()
+        if self.maintenance_lease: self.maintenance_lease.close()
+        self.root.destroy()
     def start_protection(self):
         try:
             if self.protection is None: self.protection=InputProtection()
@@ -181,14 +274,16 @@ class App:
             self.protection_label.config(text='输入保护：等待采集新帧' if ok else '输入保护：监控未就绪或启动失败')
         except Exception as exc: self.protection_label.config(text='输入保护启动失败：'+str(exc))
     def stop_protection(self):
+        self.stop_maintenance()
         if not self.protection: return
         ok,reason=self.protection.stop(); self.protection_label.config(text='输入保护：'+reason)
         if not ok: messagebox.showerror('不能停止检测',reason,parent=self.root)
     def start_observe(self):
         self.observer.start(); self.ap_label.config(text='● AP 等待游戏',foreground=MUTED)
     def stop_observe(self):
+        self.stop_maintenance()
         self.observer.stop(); self.ap_label.config(text='● AP 已停止',foreground=MUTED)
-        self.observed_actions=[]; self.observed_fields=None; self.refresh_library()
+        self.observed_actions=[]; self.observed_fields=None; self.config_label.config(text='配置观察：已停止'); self.refresh_library()
         self.status.config(text='观察已停止 | 当前状态未知'); self.diag_text.config(text='观察已停止；当前数据已清除。')
     def poll_observe(self):
         log=self.observer.log
@@ -209,9 +304,20 @@ class App:
                 self.status.config(text='AP：'+labels.get(status,status)+' | 协议：'+('Format 9' if status=='VALID' else '未确认')+' | '+reason)
                 shown={k:v for k,v in fields.items() if k!='动作目录'} if isinstance(fields,dict) else None
                 self.observed_fields=shown if status=='VALID' else None
+                records=fields.get('配置观察',[]) if isinstance(fields,dict) else []
+                reasons={1:'已禁用',2:'尚不支持',3:'查询未知或受限',4:'接口或条目不可用',5:'隐藏或状态未知',6:'身份或状态冲突',7:'配置不可读取',8:'CDM 原生布尔染色',9:'配置光环原生染色','STALE':'已过期'}
+                lines=[]
+                for item in records:
+                    val=item.get('value'); state=('活动／存在' if val is True else '不活动／不存在' if val is False else '未知')
+                    lines.append(f"{'光环' if item.get('kind')=='aura' else 'CDM'} 技能ID {item.get('spellID') or '未知'} 冷却ID {item.get('cooldownID') or '—'}：{state}（{item.get('quality')}，{reasons.get(item.get('reason'),item.get('reason'))}）")
+                meta=fields.get('配置观察诊断',{}) if isinstance(fields,dict) else {}
+                quality=fields.get('配置观察质量','UNKNOWN') if isinstance(fields,dict) else 'UNKNOWN'
+                empty='配置读取失败或容量超限' if meta.get('reason')==7 else ('无已配置条目' if meta.get('total')==0 and meta.get('revision') else '等待完整配置分页')
+                self.config_label.config(text=f"配置观察：代次 {meta.get('revision') or '未知'}，共 {meta.get('total','未知')} 项，质量 {quality}；"+('；'.join(lines) if lines else empty))
                 self.diag_text.config(text=('公开字段：'+str(shown)+'；动作目录：'+str(len(fields.get('动作目录',[])))+'项') if shown is not None else ('观察状态：'+labels.get(status,status)+'；'+reason))
                 self.update_maintenance_preview()
                 actions=fields.get('动作目录',[]) if isinstance(fields,dict) else []
+                if status=='VALID' and isinstance(fields,dict): self.tick_maintenance(fields,actions)
                 if actions!=self.observed_actions:
                     self.observed_actions=actions; self.refresh_library()
                     if self.selected_plan:
@@ -406,16 +512,53 @@ class App:
         if kind=='列表循环': self.draft.imported['classProfiles'][cls].setdefault(scene,rows)
         elif kind=='优先级推荐': self.draft.imported['apl']['custom'][cls[:-5]].setdefault(scene,rows)
         elif kind=='增益与紧急':
-            maintenance=self.draft.imported.setdefault('maintenance',{})
-            if not isinstance(maintenance,dict): messagebox.showerror('无法打开','增益配置格式未知，已保留原数据。'); return
-            maintenance.setdefault(cls[:-5],{'enabled':False,'rows':rows})
+            maintenance=self.draft.imported.get('maintenance')
+            if maintenance is not None and not isinstance(maintenance,dict): messagebox.showerror('无法打开','增益配置格式未知，已保留原数据。'); return
         self.refresh_plan_status()
         self.tabs.select(self.pages[kind]); self.refresh_rows()
+    def sync_tab_plan(self):
+        """切换页签时只关联可唯一确定职业的方案，绝不更改运行方案。"""
+        current=self.tabs.select()
+        kind=next((name for name,page in self.pages.items() if str(page)==current),None)
+        if not kind or kind=='技能组': return False
+        if self.selected_plan and self.selected_plan[0]==kind: return True
+        selected_class=self.selected_plan[1] if self.selected_plan else None
+        if not selected_class and isinstance(self.observed_fields,dict):
+            tokens={1:'WARRIOR',2:'PALADIN',3:'HUNTER',4:'ROGUE',5:'PRIEST',6:'DEATHKNIGHT',7:'SHAMAN',8:'MAGE',9:'WARLOCK',10:'MONK',11:'DRUID',12:'DEMONHUNTER',13:'EVOKER'}
+            class_id=self.observed_fields.get('职业')
+            token=tokens.get(class_id) if type(class_id) is int else None
+            if token: selected_class=token+':base'
+        candidates=[i for i,p in enumerate(self.plans) if p[0]==kind and (not selected_class or p[1]==selected_class)]
+        if len(candidates)!=1: return False
+        index=candidates[0]
+        self.tree.selection_set(str(index)); self.tree.see(str(index)); self.select_plan()
+        return True
+    def on_tab_changed(self,event=None):
+        if self.tabs.select()==str(self.pages['技能组']): return
+        if not self.sync_tab_plan() and hasattr(self,'plan_status'):
+            self.plan_status.config(text='请在左侧选择当前职业的对应方案')
+    def require_active_plan(self):
+        if self.active_plan() or self.sync_tab_plan(): return True
+        messagebox.showinfo('请选择方案','请先在左侧选择当前职业的对应方案，再添加技能。',parent=self.root)
+        return False
+    def ensure_maintenance_config(self):
+        if not self.selected_plan or self.selected_plan[0]!='增益与紧急': raise ValueError('请选择增益与紧急方案')
+        _,cls,_,rows=self.selected_plan
+        maintenance=self.draft.imported.setdefault('maintenance',{})
+        if not isinstance(maintenance,dict): raise ValueError('增益配置格式未知')
+        key=cls[:-5]
+        if key not in maintenance: maintenance[key]={'enabled':False,'rows':rows}
+        config=maintenance[key]
+        if not isinstance(config,dict) or config.get('rows') is not rows or type(config.get('enabled')) is not bool:
+            raise ValueError('增益配置已变化，请重新选择方案')
+        return config
     def refresh_plan_status(self):
         if not self.selected_plan: self.plan_status.config(text='未选择方案'); return
         kind,_,scene,_=self.selected_plan
         if kind=='增益与紧急':
-            class_name=self.selected_plan[1].split(':')[0]; config=(self.draft.imported.get('maintenance') or {}).get(class_name,{})
+            class_name=self.selected_plan[1].split(':')[0]; config=(self.draft.imported.get('maintenance') or {}).get(class_name)
+            if config is None:
+                self.plan_status.config(text='尚未创建增益配置；添加后默认停用（仅草稿）'); return
             value=config.get('enabled') if isinstance(config,dict) else None
             self.plan_status.config(text=('维护已启用' if value is True else '维护已停用' if value is False else '维护启用状态未知')+'（仅草稿）'); self.update_maintenance_preview(); return
         if kind not in ('列表循环','优先级推荐'): return
@@ -430,8 +573,8 @@ class App:
         if not self.selected_plan: return
         kind,_,scene,_=self.selected_plan
         if kind=='增益与紧急':
-            class_name=self.selected_plan[1].split(':')[0]; config=(self.draft.imported.get('maintenance') or {}).get(class_name)
-            if not isinstance(config,dict) or type(config.get('enabled')) is not bool: messagebox.showerror('无法更改','维护启用状态未知，已保留原配置。'); return
+            try: config=self.ensure_maintenance_config()
+            except (ValueError,TypeError,AttributeError) as exc: messagebox.showerror('无法更改',str(exc)); return
             config['enabled']=not config['enabled']; self.refresh_plan_status(); return
         if kind not in ('列表循环','优先级推荐'): return
         try:
@@ -460,6 +603,7 @@ class App:
         for source,key in (('战斗','combat'),('移动','moving')):
             value=fields.get(source)
             if type(value) is int and value in (0,1): state[key]=bool(value)
+        state.update(cdm_state(fields.get("配置观察",()),time.monotonic(),expected_total=(fields.get("配置观察诊断") or {}).get("total")))
         result=preview_maintenance(rows,state,enabled)
         lines=[f"{entry.get('index')} · ID {entry.get('spellID','?')}："+('满足' if entry['result'] is True else '不满足' if entry['result'] is False else '未知')+' · '+entry['reason'] for entry in result['rows']]
         visual=self.observer.visual_observations if self.observed_fields is not None else ()
@@ -537,9 +681,11 @@ class App:
         else: updated=value
         self.checkpoint(); rows[key]=updated; self._selected_row_id=value; self.inspector.show(value); self.refresh_rows(); self.draft_status.config(text='草稿未保存')
     def checkpoint(self):
+        if self.maintenance_run.phase=='ARMED': self.stop_maintenance()
         self.undo_stack.append((copy.deepcopy(self.draft.imported),self.name.get())); self.undo_stack=self.undo_stack[-100:]; self.redo_stack.clear()
     def _restore(self,source,destination):
         if not source: return
+        if self.maintenance_run.phase=='ARMED': self.stop_maintenance()
         destination.append((copy.deepcopy(self.draft.imported),self.name.get())); self.draft.imported,name=source.pop(); self.name.set(name)
         plan=self.tree.selection(); row=self.tables[self.selected_plan[0]].selection() if self.selected_plan else ()
         self.refresh_plans()
@@ -631,7 +777,7 @@ class App:
             rows[len(rows)+1]=parent; self.refresh_rows()
         except ValueError as exc: messagebox.showerror('无法新建',str(exc))
     def add_id(self):
-        if not self.active_plan(): return
+        if not self.require_active_plan(): return
         rows=self.selected_plan[3]
         try:
             sequence(rows,16)
@@ -640,7 +786,7 @@ class App:
             if sid is None: return
             if sid==7268: raise ValueError('该技能ID不可用于方案')
             if self.selected_plan[0]=='增益与紧急' and any(isinstance(x,dict) and x.get('spellID')==sid for x in rows.values()): raise ValueError('增益与紧急不支持重复技能ID')
-            if self.selected_plan[0]=='增益与紧急': row=self.maintenance_row(sid)
+            if self.selected_plan[0]=='增益与紧急': self.ensure_maintenance_config(); row=self.maintenance_row(sid)
             elif self.selected_plan[0]=='列表循环':
                 name=simpledialog.askstring('添加技能','输入技能名称（供显示）：',parent=self.root)
                 if not name or len(name.encode('utf-8'))>128 or any(ord(c)<32 or c=='|' for c in name): raise ValueError('技能名称无效')
@@ -695,7 +841,9 @@ class App:
         for i in range(key+1,len(rows)+2): rows[i-1]=rows.pop(i)
         self.refresh_rows()
     def add_skill(self):
-        if not self.active_plan() or not self.library.curselection(): return
+        if not self.require_active_plan(): return
+        if not self.library.curselection():
+            messagebox.showinfo('请选择技能','请先在左侧技能库选择条目，或使用“添加ID”。',parent=self.root); return
         item=self.library_entries[self.library.curselection()[0]]
         if item['kind']=='item': messagebox.showerror('无法添加','原版技能方案没有确认的物品条目格式，已保留物品身份。'); return
         match={'spellID':item['id'],'name':item['name']}
@@ -717,6 +865,8 @@ class App:
         if self.selected_plan[0]=='增益与紧急':
             if any(isinstance(r,dict) and r.get('spellID')==match['spellID'] for r in rows.values()): messagebox.showerror('无法添加','增益与紧急不支持重复技能ID。'); return
             if match['spellID']==7268: messagebox.showerror('无法添加','该技能ID不可用于方案。'); return
+            try: self.ensure_maintenance_config()
+            except (ValueError,TypeError,AttributeError) as exc: messagebox.showerror('无法添加',str(exc)); return
             rows[len(rows)+1]=self.maintenance_row(match['spellID']); self.refresh_rows(); return
         row=None
         for kind,_,_,source in self.plans:
@@ -746,10 +896,12 @@ class App:
         try: self.draft.save(); self.name.set(self.draft.name); self.draft_status.config(text='草稿已保存'); messagebox.showinfo('保存工作区','实验工作区和导入方案草稿已保存；原版配置未修改。')
         except (OSError, ValueError) as e: messagebox.showerror('保存失败',str(e))
     def cancel(self):
+        if self.maintenance_run.phase=='ARMED': self.stop_maintenance()
         self.draft.cancel(); self.name.set(self.draft.name); self.undo_stack.clear(); self.redo_stack.clear(); self._selected_row_id=None; self.inspector.show(None); self.refresh_plans(); self.draft_status.config(text='草稿已保存')
 
 def _record_mutation(method):
     def wrapped(self,*args,**kwargs):
+        if self.maintenance_run.phase=='ARMED': self.stop_maintenance()
         before=(copy.deepcopy(self.draft.imported),self.name.get())
         result=method(self,*args,**kwargs)
         if before!=(self.draft.imported,self.name.get()):

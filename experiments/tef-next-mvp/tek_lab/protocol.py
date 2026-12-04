@@ -49,6 +49,9 @@ class Observation:
     spell_event_quality: str = "UNKNOWN"
     spell_event_queue: tuple = ()
     spell_queue_quality: str = "UNKNOWN"
+    configured_observation: tuple = ()
+    configured_quality: str = "UNKNOWN"
+    configured_visual: str = "UNKNOWN"
 
 
 def checksum(data):
@@ -143,6 +146,30 @@ def decode(image, size=3):
                 if count<=8 and count<=serial and all((k==0 and sid==0) or (k in (4,5,6,7,8,9) and sid>0) for k,sid in entries[:count]) and all(k==0 and sid==0 for k,sid in entries[count:]):
                     spell_event_queue=tuple((serial-count+1+i,k,sid) for i,(k,sid) in enumerate(entries[:count])); spell_queue_quality='VALID' if mode==1 else 'SIMULATED'
         except (ValueError,IndexError): pass
+    configured=(); configured_quality='TRUNCATED' if image.height<37*size else 'INVALID'
+    if image.height>=37*size:
+        try:
+            ext=[image.getpixel(((i%32)*size+size//2,(i//32)*size+size//2)) for i in range(1159,1178)]
+            raw=decode_pixels(pixels[:4]+ext)[4:]
+            if all(v==0 for v in raw): configured_quality='NOT_CONFIGURED'
+            elif raw[0]==214 and tuple(raw[17:19])==checksum(raw[:17]+[session,tick]):
+                revision=raw[1]*256+raw[2]; index,total,kind,enabled,value,reason=raw[3:9]
+                spell=raw[9]*65536+raw[10]*256+raw[11]; cooldown=raw[12]*65536+raw[13]*256+raw[14]
+                flags,threshold=raw[15:17]
+                valid=(revision>0 and ((index==0 and total==0 and kind==0 and enabled==0 and value==0 and reason in (0,7) and not spell and not cooldown and not flags and not threshold)
+                    or (1<=index<=total<=255 and kind in (1,2) and enabled in (0,1) and value in (0,1,2) and reason in (*range(7),8,9)
+                        and ((value==0 and reason!=0) or (enabled==1 and value in (1,2) and reason==0))
+                        and ((kind==1 and spell>0 and cooldown==0 and flags<=11) or (kind==2 and cooldown>0 and flags<=3 and threshold==0)))))
+                if valid:
+                    configured=(revision,index,total,kind,enabled,value,reason,spell,cooldown,flags,threshold)
+                    configured_quality='VALID' if mode==1 else 'SIMULATED'
+        except (ValueError,IndexError): pass
+    configured_visual='UNKNOWN'
+    if configured_quality=='VALID' and configured and configured[5]==0:
+        if configured[3]==2 and configured[6]==8:
+            configured_visual=decode_arcane_probe(image,size,ready=True,start=1178,count=1)[0]
+        elif configured[3]==1 and configured[6]==9:
+            configured_visual=decode_arcane_probe(image,size,ready=True,start=1179,count=1)[0]
     bands=decode_resources(image,size,data[22:25])
     cd_status=tuple(data[39:42]) if data[42]==1 else (0,0,0)
     cd_visual=decode_cooldowns(image,size,cd_status)
@@ -188,7 +215,7 @@ def decode(image, size=3):
                     pass
         except ValueError:
             pass
-    return Observation(session, tick, mode, v, ids, resource_reasons, skill_details, auras,data[19],native,tuple(data[22:25]),bands,data[25],contexts,cd_status,cd_visual,batch,fixed,target_revision,decode_arcane_probe(image,size,ready=data[19]==1),decode_arcane_probe(image,size,ready=data[19]==1,start=890,count=4),decode_target_health(image,size,v[5]) if mode==1 else None,decode_cast_signals(image,size,valid=mode==1),env,slot_tokens,action_buttons,name_fragment,image.height>=35*size,action_quality,name_quality,environment_quality,spell_event,spell_event_quality,spell_event_queue,spell_queue_quality)
+    return Observation(session, tick, mode, v, ids, resource_reasons, skill_details, auras,data[19],native,tuple(data[22:25]),bands,data[25],contexts,cd_status,cd_visual,batch,fixed,target_revision,decode_arcane_probe(image,size,ready=data[19]==1),decode_arcane_probe(image,size,ready=data[19]==1,start=890,count=4),decode_target_health(image,size,v[5]) if mode==1 else None,decode_cast_signals(image,size,valid=mode==1),env,slot_tokens,action_buttons,name_fragment,image.height>=35*size,action_quality,name_quality,environment_quality,spell_event,spell_event_quality,spell_event_queue,spell_queue_quality,configured,configured_quality,configured_visual)
 
 def describe_cast_only(obs):
     states=obs.cast_signals if len(obs.cast_signals)==126 else ("UNKNOWN",)*126

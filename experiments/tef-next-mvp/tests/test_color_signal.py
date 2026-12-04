@@ -25,6 +25,7 @@ def runtime(setup=""):
       function methods:SetValue(value) self.value=value end
       function methods:SetFillStyle(v) self.fillStyle=v end
       function methods:SetScale(v) self.scale=v end
+      function methods:SetAlpha(v) self.alpha=v end
       function methods:SetPoint(...) self.point={...} end
       function methods:ClearAllPoints() end
       function methods:SetFrameStrata() end; function methods:SetMovable() end
@@ -181,3 +182,94 @@ def test_unknown_combat_waits_without_guessing():
 def test_missing_loader_hides_entire_signal():
     lua=runtime("C_AddOns=nil")
     lua.execute('assert(#slots==0 and lab.Native.status==3)')
+
+def test_configured_boolean_uses_native_curve_and_resets_on_error():
+    lua=runtime('''
+      secret={}; recorded=nil
+      function CreateColor(r,g,b,a) return {r=r,g=g,b=b,a=a} end
+      C_CurveUtil={EvaluateColorFromBoolean=function(value,yes,no)
+        recorded=value
+        return {GetRGBA=function() return yes.r,yes.g,yes.b,yes.a end}
+      end}
+    ''')
+    lua.execute('''
+      assert(lab.Native.paintConfiguredBoolean(secret))
+      assert(recorded==secret)
+      C_CurveUtil.EvaluateColorFromBoolean=function() error("unavailable") end
+      assert(not lab.Native.paintConfiguredBoolean(secret))
+    ''')
+
+def test_configured_aura_container_reuses_exact_identity_and_defers_new_in_combat():
+    lua=runtime()
+    lua.execute('''
+      local a={spellID=777,unit="player",filter="HELPFUL",mode="presence"}
+      assert(lab.Native.selectConfiguredAura(a)); local count=#slots
+      assert(slots[count].id==777 and slots[count].filter=="HELPFUL")
+      assert(lab.Native.selectConfiguredAura(a) and #slots==count)
+      assert(lab.Native.resetConfiguredAura())
+      combat=true
+      assert(not lab.Native.selectConfiguredAura({spellID=778,unit="player",filter="HELPFUL",mode="presence"}))
+      assert(#slots==count)
+      assert(lab.Native.selectConfiguredAura(a) and #slots==count)
+      assert(not lab.Native.selectConfiguredAura({spellID=777,unit="target",filter="HELPFUL",mode="presence"}))
+    ''')
+
+def test_configured_aura_hide_failure_never_reassigns_visual_identity():
+    lua=runtime()
+    lua.execute('''
+      local a={spellID=777,unit="player",filter="HELPFUL",mode="presence"}
+      assert(lab.Native.selectConfiguredAura(a))
+      local gate=slots[#slots].parent
+      gate.SetAlpha=function() error("受保护") end
+      assert(not lab.Native.selectConfiguredAura({spellID=778,unit="player",filter="HELPFUL",mode="presence"}))
+      assert(not lab.Native.selectConfiguredAura({spellID=778,unit="player",filter="HELPFUL",mode="presence"}))
+    ''')
+
+def test_unresolved_user_id_observes_player_both_filters_without_guessing_type():
+    lua=runtime()
+    lua.execute('''
+      local before=#slots
+      assert(lab.Native.selectConfiguredAura({spellID=888,mode="unresolved"}))
+      assert(#slots==before+2)
+      assert(slots[before+1].id==888 and slots[before+1].filter=="HELPFUL")
+      assert(slots[before+2].id==888 and slots[before+2].filter=="HARMFUL")
+      assert(lab.Native.selectConfiguredAura({spellID=888,mode="unresolved"}) and #slots==before+2)
+    ''')
+
+def test_configured_aura_world_transition_requires_successful_refresh():
+    lua=runtime()
+    lua.execute('''
+      local row={spellID=777,unit="player",filter="HELPFUL",mode="presence"}
+      assert(lab.Native.selectConfiguredAura(row))
+      local c=slots[#slots]; local old=c.UpdateAllAuras
+      c.UpdateAllAuras=function() error("世界刷新失败") end
+      frames[2].scripts.OnEvent(frames[2],"PLAYER_LEAVING_WORLD")
+      frames[2].scripts.OnEvent(frames[2],"PLAYER_ENTERING_WORLD")
+      assert(not lab.Native.selectConfiguredAura(row))
+      c.UpdateAllAuras=old
+      frames[2].scripts.OnEvent(frames[2],"PLAYER_REGEN_ENABLED")
+      assert(lab.Native.selectConfiguredAura(row))
+    ''')
+
+def test_configured_aura_threshold_is_applied_to_native_bar():
+    lua=runtime()
+    lua.execute('''
+      local row={spellID=400625,unit="player",filter="HELPFUL",mode="threshold",threshold=3}
+      assert(lab.Native.selectConfiguredAura(row))
+      local c=slots[#slots]; c:Activate()
+      assert(c.button.range.minApplications==3 and c.button.range.maxApplications==3)
+    ''')
+
+def test_failed_dynamic_aura_creation_is_not_retried_every_frame():
+    lua=runtime()
+    lua.execute('''
+      local row={spellID=777,unit="player",filter="HELPFUL",mode="presence"}
+      failAt=#slots+1
+      assert(not lab.Native.selectConfiguredAura(row))
+      local count=#frames
+      for i=1,8 do assert(not lab.Native.selectConfiguredAura(row)) end
+      assert(#frames==count)
+      failAt=nil
+      frames[2].scripts.OnEvent(frames[2],"PLAYER_REGEN_ENABLED")
+      assert(lab.Native.selectConfiguredAura(row))
+    ''')

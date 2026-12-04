@@ -252,3 +252,63 @@ def test_background_window_detection_and_ambiguity(monkeypatch):
     def two(cb,_): cb(1,None); cb(2,None)
     monkeypatch.setattr(bridge.win32gui,'EnumWindows',two)
     with pytest.raises(ValueError,match='多个游戏窗口'): bridge.game_window()
+
+def test_switching_to_maintenance_tab_selects_current_class_and_adds_id(tmp_path,tk_session,monkeypatch):
+    root=tk.Toplevel(tk_session); root.withdraw()
+    monkeypatch.setattr(studio.simpledialog,'askinteger',lambda *args,**kwargs:10157)
+    try:
+        app=studio.App(root,tmp_path/'workspace.json')
+        app.draft.imported={'apl':{'custom':{'MAGE':{'single':{}}}},'classProfiles':{'WARRIOR:base':{'single':{}}}}
+        app.refresh_plans()
+        index=next(i for i,p in enumerate(app.plans) if p[:3]==('优先级推荐','MAGE:base','single'))
+        app.tree.selection_set(str(index)); app.select_plan()
+        app.tabs.select(app.pages['增益与紧急'])
+        app.add_id()
+        assert app.selected_plan[:2]==('增益与紧急','MAGE:base')
+        assert app.draft.imported['maintenance']['MAGE']['rows'][1]['spellID']==10157
+        assert 'WARRIOR' not in app.draft.imported['maintenance']
+    finally: root.destroy()
+
+def test_add_without_unambiguous_class_shows_guidance(tmp_path,tk_session,monkeypatch):
+    root=tk.Toplevel(tk_session); root.withdraw(); messages=[]
+    monkeypatch.setattr(studio.messagebox,'showinfo',lambda *a,**k:messages.append(a))
+    try:
+        app=studio.App(root,tmp_path/'workspace.json')
+        app.draft.imported={'classProfiles':{'MAGE:base':{'single':{}},'WARRIOR:base':{'single':{}}}}
+        app.refresh_plans(); app.tabs.select(app.pages['增益与紧急']); app.add_id()
+        assert messages and '左侧' in messages[-1][1]
+        assert app.draft.imported.get('maintenance') is None
+    finally: root.destroy()
+
+def test_selecting_maintenance_does_not_create_unsaved_configuration(tmp_path,tk_session):
+    root=tk.Toplevel(tk_session); root.withdraw()
+    try:
+        app=studio.App(root,tmp_path/'workspace.json')
+        app.draft.imported={'apl':{'custom':{'MAGE':{'single':{}}}}}; app.refresh_plans()
+        index=next(i for i,p in enumerate(app.plans) if p[:2]==('增益与紧急','MAGE:base'))
+        app.tree.selection_set(str(index)); app.select_plan()
+        assert 'maintenance' not in app.draft.imported
+    finally: root.destroy()
+
+def test_notebook_tab_change_updates_selected_maintenance_plan(tmp_path,tk_session):
+    root=tk.Toplevel(tk_session)
+    try:
+        app=studio.App(root,tmp_path/'workspace.json')
+        app.draft.imported={'apl':{'custom':{'MAGE':{'single':{}}}}}; app.refresh_plans()
+        index=next(i for i,p in enumerate(app.plans) if p[:3]==('优先级推荐','MAGE:base','single'))
+        app.tree.selection_set(str(index)); app.select_plan(); root.update()
+        app.tabs.select(app.pages['增益与紧急']); root.update()
+        assert app.selected_plan[:2]==('增益与紧急','MAGE:base')
+        assert 'maintenance' not in app.draft.imported
+    finally: root.destroy()
+
+def test_adding_without_library_selection_shows_help(tmp_path,tk_session,monkeypatch):
+    root=tk.Toplevel(tk_session); root.withdraw(); messages=[]
+    monkeypatch.setattr(studio.messagebox,'showinfo',lambda *a,**k:messages.append(a))
+    try:
+        app=studio.App(root,tmp_path/'workspace.json')
+        app.draft.imported={'maintenance':{'MAGE':{'enabled':False,'rows':{}}}}; app.refresh_plans()
+        app.tree.selection_set('0'); app.select_plan(); app.add_skill()
+        assert messages and '技能库' in messages[-1][1]
+        assert app.draft.imported['maintenance']['MAGE']['rows']=={}
+    finally: root.destroy()

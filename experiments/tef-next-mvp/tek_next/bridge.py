@@ -9,6 +9,7 @@ from asset_manifest import _Parser, MAX_BYTES
 from layout import MATRIX_X, MATRIX_Y, MATRIX_CELL
 from protocol import decode
 from state_store import StateStore
+from configured_observations import ConfiguredObservations, attach_native
 from name_catalog import NameCatalog
 from diagnostics import SessionLog
 from spell_event import SpellEventTracker
@@ -23,7 +24,7 @@ from PIL import ImageGrab
 
 WOW_EXECUTABLES = frozenset(('wow.exe','wowb.exe','wowclassic.exe','wowclassicb.exe'))
 SAMPLE_INTERVAL_SECONDS=0.020
-KEY_CODES={1:'Q',2:'E',3:'R',4:'F',5:'1',6:'2',7:'3',8:'4',9:'5',10:'Z',11:'X',12:'C',13:'V',14:'T',15:'G',16:'F1',17:'F2',18:'F3',19:'F4',20:'`',24:'6',25:'7',26:'8',27:'9',28:'0',29:'-',30:'='}
+from binding_codes import KEY_CODES, binding_from_token
 
 def key_label(token):
     if type(token) is not int or not 0<=token<256: return None
@@ -118,8 +119,9 @@ def library(plans):
 
 class Observer:
     def __init__(self,log_directory=None):
-        self.events=queue.Queue(maxsize=1); self.stop_event=threading.Event(); self.thread=None; self.visual_observations=(); self.log_directory=log_directory; self.log=None
+        self.events=queue.Queue(maxsize=1); self.stop_event=threading.Event(); self.thread=None; self.visual_observations=(); self.latest=None; self.log_directory=log_directory; self.log=None
     def post(self,value):
+        self.latest=value
         try: self.events.get_nowait()
         except queue.Empty: pass
         try: self.events.put_nowait(value)
@@ -133,12 +135,14 @@ class Observer:
             try: self.events.get_nowait()
             except queue.Empty: break
         self.log=SessionLog(self.log_directory,max_bytes=2*1024*1024) if self.log_directory else None
+        self.latest=None
         self.stop_event.clear(); self.thread=threading.Thread(target=self.run,daemon=True); self.thread.start()
-    def stop(self): self.stop_event.set(); self.visual_observations=()
+    def stop(self): self.stop_event.set(); self.visual_observations=(); self.latest=None
     def run(self):
         store=StateStore()
+        configured=ConfiguredObservations()
         names=NameCatalog()
-        tracker=SpellEventTracker(); previous_status=None; previous_extension=None; previous_reason=None; previous_queue=None
+        tracker=SpellEventTracker(); configured_logged={}; previous_status=None; previous_extension=None; previous_reason=None; previous_queue=None
         sample_last=None; sample_count=0; sample_sum=0.0; sample_max=0.0; sample_report=time.monotonic()
         capture_count=0; capture_sum=0.0; decode_sum=0.0; capture_mode='gdi'; capture_failure=None
         try: capture=GDIMatrixCapture()
@@ -157,7 +161,7 @@ class Observer:
                 if not rect:
                     frame_status='DISCONNECTED'
                     frame_reason='未发现可见游戏窗口，或窗口已最小化'
-                    self.visual_observations=()
+                    self.visual_observations=(); configured.reset()
                     store.invalidate('DISCONNECTED','未发现可见游戏窗口，或窗口已最小化'); self.post(('DISCONNECTED','未发现可见游戏窗口，或窗口已最小化',None))
                 else:
                     x=rect[0]+MATRIX_X; y=rect[1]+MATRIX_Y; s=MATRIX_CELL
@@ -184,11 +188,23 @@ class Observer:
                         queue_quality=getattr(obs,'spell_queue_quality',None)
                         frame_reason=store.last_error
                         fields={k:f.value for k,f in store.fields.items() if f.quality=='PUBLIC'} if quality=='VALID' else None
+                        if fields is not None and hasattr(obs,'spells') and hasattr(obs,'skill_details'):
+                            fields['当前精确技能资格']={sid:True for i,sid in enumerate(obs.spells)
+                                if type(sid) is int and sid>0 and obs.values[14+i]==1
+                                and obs.skill_details[i][6]==1 and obs.skill_details[i][7]==0
+                                and obs.skill_details[i][0]==1 and obs.skill_details[i][2]==0 and obs.skill_details[i][5]==0
+                                and len(obs.skill_context)>i and obs.skill_context[i][0]==0 and obs.skill_context[i][1]==0}
                         if fields is not None and hasattr(obs,'session') and hasattr(obs,'tick'):
                             fields['采集帧身份']={'session':obs.session,'tick':obs.tick,'observed_at':captured,'bounds':rect}
                         if fields is not None and getattr(obs,'spell_event_quality',None)=='VALID':
                             sequence,kind,spell_id=obs.spell_event
                             fields['施法事件扩展']={'session':obs.session,'sequence':sequence,'kind':kind,'spellID':spell_id}
+                        if fields is not None and hasattr(obs,'configured_quality'):
+                            configured.accept(obs,time.monotonic())
+                            fields['配置观察']=attach_native(configured.snapshot(time.monotonic()),getattr(store,'native_conditions',{}))
+                            fields['配置观察质量']=getattr(obs,'configured_quality','UNKNOWN')
+                            fields['配置观察诊断']={'revision':configured.revision,'total':configured.total,'reason':configured.reason}
+                        else: configured.reset()
                         if fields is not None and hasattr(obs,'spell_queue_quality'):
                             fields['施法事件队列质量']=obs.spell_queue_quality
                         self.visual_observations=tuple({'spellID':sid,'condition':kind,'minimum':minimum,'value':entry.value,'quality':entry.quality,'observed_at':entry.observed_at}
@@ -205,8 +221,24 @@ class Observer:
                         self.post((quality,reason,fields))
             except Exception as exc:
                 frame_reason=type(exc).__name__+': '+str(exc)
-                self.visual_observations=()
+                self.visual_observations=(); configured.reset()
                 store.invalidate('INVALID',type(exc).__name__); self.post(('INVALID','AP 识别失败，可能被遮挡或隐藏：'+str(exc),None))
+            if frame_status!='VALID': configured.reset(); configured_logged.clear()
+            if self.log and frame_status=='VALID' and observation is not None:
+                page=getattr(observation,'configured_observation',())
+                page_quality=getattr(observation,'configured_quality','UNKNOWN')
+                if page_quality=='VALID' and page and page[1] and page[3] in (1,2):
+                    revision,index,total,kind,enabled,value,why,spell,cooldown,flags,threshold=page
+                    row=next((r for r in configured.snapshot(time.monotonic()) if r['index']==index),None)
+                    signature=(revision,index,total,enabled,value,why,spell,cooldown,flags,getattr(observation,'configured_visual','UNKNOWN'),row.get('quality') if row else None,row.get('value') if row else None)
+                    if configured_logged.get(index)!=signature:
+                        configured_logged[index]=signature
+                        self.log.write('configured_aura' if kind==1 else 'configured_cdm',ap_session=observation.session,ap_tick=observation.tick,
+                            revision=revision,index=index,total=total,enabled=bool(enabled),category=flags if kind==2 else None,flags=flags,threshold=threshold or None,
+                            cooldownID=cooldown or None,spellID=spell or None,raw_status=value,reason=why,
+                            visual=getattr(observation,'configured_visual','UNKNOWN'),
+                            quality=row.get('quality') if row else 'UNKNOWN',value=row.get('value') if row else None)
+                elif page_quality!='VALID': configured_logged.clear()
             if self.log:
                 if frame_status!=previous_status or ext_quality!=previous_extension or frame_reason!=previous_reason or queue_quality!=previous_queue:
                     self.log.write('frame_quality',status=frame_status,spell_event_quality=ext_quality,spell_queue_quality=queue_quality,reason=frame_reason)

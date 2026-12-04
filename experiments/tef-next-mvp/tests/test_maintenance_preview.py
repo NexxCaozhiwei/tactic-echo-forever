@@ -33,3 +33,16 @@ def test_native_aura_candidate_is_exact_fresh_and_not_cdm():
     assert aura_candidate(10157,visual,actions+[{'kind':'spell','id':10157,'key':18}],10.2)['result'] is None
     assert aura_candidate(10157,[dict(visual[0],quality='UNKNOWN')],actions,10.2)['result'] is None
     assert aura_candidate(10157,visual,[{'kind':'spell','id':10157,'key':21}],10.2)['result'] is None
+
+def test_cdm_strategy_uses_fresh_exact_unambiguous_observation():
+    from maintenance_preview import cdm_state
+    record={'kind':'cdm','flags':2,'cooldownID':199349,'spellID':10157,'enabled':True,'value':False,'quality':'PUBLIC','observed_at':10.0}
+    state=cdm_state([record],10.2)
+    assert evaluate_row(row('use','cdmBuff'),state)[0] is True
+    assert evaluate_row(row('use','cdmBuff'),cdm_state([record],10.6))[0] is None
+    assert evaluate_row(row('use','cdmBuff'),cdm_state([record,dict(record,cooldownID=199350)],10.2))[0] is None
+    assert evaluate_row(row('use','cdmBuff'),cdm_state([dict(record,cooldownID=199350,quality='NATIVE_VISUAL')],10.2))[0] is None
+    assert evaluate_row(row('use','cdmBuff'),cdm_state([dict(record,quality='NATIVE_VISUAL')],10.2))[0] is None
+    assert evaluate_row(row('use','cdmBuff'),cdm_state([dict(record,quality='UNKNOWN')],10.2))[0] is None
+    assert evaluate_row(row('use','cdmBuff'),cdm_state([dict(record,enabled=False)],10.2))[0] is None
+    assert evaluate_row(row('use','cdmBuff'),cdm_state([dict(record,value=True,quality='NATIVE_VISUAL')],10.2))[0] is False

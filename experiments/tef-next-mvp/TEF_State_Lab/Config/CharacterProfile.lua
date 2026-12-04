@@ -37,6 +37,7 @@ function C.write(class,profile)
   local old,reason=C.read({},class); if not old then return false,reason end
  end
  local ok=pcall(function() TEF_StateLabCharacterDB={version=1,class=class,profile=clean} end)
+ if ok and lab.ActiveObservationPlan then lab.ActiveObservationPlan.invalidate() end
  if not ok then return false,"角色配置写入失败" end
  return true
 end

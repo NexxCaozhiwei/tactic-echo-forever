@@ -10,6 +10,7 @@ Observation\ObservationValidator.lua
 Config\ProfileManager.lua
 Observation\ObservationManager.lua
 Config\CharacterProfile.lua
+Observation\ActiveObservationPlan.lua
 Observation\Names.lua
 Observation\CDMCatalog.lua
 Observation\AssetCatalog.lua

@@ -186,7 +186,7 @@ def test_manual_aura_id_adds_unresolved_without_fabricating_parameters():
     lua=runtime()
     lua.execute('''
       click("光环管理"); edit(1,"999999"); click("添加光环 ID")
-      assert(contains("观察方式未知，尚未监控"))
+      assert(contains("按玩家有益／有害存在性观察"))
       click("保存配置")
       local row=lab.ObservationManager.read(db,"MAGE").aura[12]
       assert(row.mode=="unresolved" and row.unit==nil and row.filter==nil and row.threshold==nil)

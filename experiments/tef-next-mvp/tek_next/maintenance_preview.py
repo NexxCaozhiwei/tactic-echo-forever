@@ -4,6 +4,33 @@ import math
 
 # 此映射仅用于显式的光环存在性实验，不改写原版 CDM 策略语义。
 VERIFIED_AURAS={10157,22783}
+# 仅纳入用户确认及日志身份对应的视觉条件；其他条目仍待逐项验证。
+VERIFIED_CDM_VISUAL={(2,199349,10157)}
+
+def cdm_state(records,now,expected_total=None):
+    result={'cdm_buff':{},'cdm_cooldown':{}}
+    if not isinstance(records,(list,tuple)) or type(now) not in (int,float) or not math.isfinite(now): return result
+    if expected_total is not None:
+        if type(expected_total) is not int or not 1<=expected_total<=255 or len(records)!=expected_total: return result
+        indices=[r.get('index') if isinstance(r,dict) else None for r in records]
+        if any(type(i) is not int for i in indices) or set(indices)!=set(range(1,expected_total+1)): return result
+    grouped={}
+    for item in records:
+        if not isinstance(item,dict) or item.get('kind')!='cdm': continue
+        sid=item.get('spellID'); cat=item.get('flags'); cooldown=item.get('cooldownID')
+        if type(sid) is not int or sid<=0 or type(cat) is not int or cat not in range(4) or type(cooldown) is not int or cooldown<=0: continue
+        bucket='cdm_buff' if cat>=2 else 'cdm_cooldown'
+        grouped.setdefault((bucket,sid),[]).append(item)
+    for (bucket,sid),items in grouped.items():
+        if len(items)!=1: continue
+        item=items[0]; stamp=item.get('observed_at'); value=item.get('value'); quality=item.get('quality')
+        if item.get('enabled') is not True or type(value) is not bool: continue
+        if type(stamp) not in (int,float) or not math.isfinite(stamp) or now<stamp or now-stamp>0.5: continue
+        if quality=='NATIVE_VISUAL' and ((item.get('flags'),item.get('cooldownID'),sid) not in VERIFIED_CDM_VISUAL or value is not True): continue
+        if quality not in ('PUBLIC','NATIVE_VISUAL'): continue
+        result[bucket][sid]=value
+    return result
+
 
 def aura_candidate(spell_id,observations,actions,now):
     if type(spell_id) is not int or spell_id not in VERIFIED_AURAS: return {'result':None,'reason':'光环身份尚未列入实验映射'}
