@@ -25,6 +25,7 @@ from PIL import ImageGrab
 WOW_EXECUTABLES = frozenset(('wow.exe','wowb.exe','wowclassic.exe','wowclassicb.exe'))
 SAMPLE_INTERVAL_SECONDS=0.020
 from binding_codes import KEY_CODES, binding_from_token
+from public_skill_state import public_skill_state
 
 def key_label(token):
     if type(token) is not int or not 0<=token<256: return None
@@ -144,6 +145,7 @@ class Observer:
         names=NameCatalog()
         tracker=SpellEventTracker(); configured_logged={}; previous_status=None; previous_extension=None; previous_reason=None; previous_queue=None
         sample_last=None; sample_count=0; sample_sum=0.0; sample_max=0.0; sample_report=time.monotonic()
+        heartbeat_identity=None; heartbeat_time=None; heartbeat_repeat=0; heartbeat_changes=0; heartbeat_sum=0.0; heartbeat_max=0.0; heartbeat_sessions=0
         capture_count=0; capture_sum=0.0; decode_sum=0.0; capture_mode='gdi'; capture_failure=None
         try: capture=GDIMatrixCapture()
         except Exception as exc: capture=None; capture_mode='pillow'; capture_failure=type(exc).__name__
@@ -188,7 +190,10 @@ class Observer:
                         queue_quality=getattr(obs,'spell_queue_quality',None)
                         frame_reason=store.last_error
                         fields={k:f.value for k,f in store.fields.items() if f.quality=='PUBLIC'} if quality=='VALID' else None
+                        if fields is not None:
+                            fields['字段质量诊断']={k:{'quality':f.quality,'source':getattr(f,'source',None),'reason':getattr(f,'reason',None),'observed_at':getattr(f,'observed_at',None)} for k,f in store.fields.items()}
                         if fields is not None and hasattr(obs,'spells') and hasattr(obs,'skill_details'):
+                            fields['技能公开状态']=public_skill_state(obs)
                             fields['当前精确技能资格']={sid:True for i,sid in enumerate(obs.spells)
                                 if type(sid) is int and sid>0 and obs.values[14+i]==1
                                 and obs.skill_details[i][6]==1 and obs.skill_details[i][7]==0
@@ -223,8 +228,19 @@ class Observer:
                 frame_reason=type(exc).__name__+': '+str(exc)
                 self.visual_observations=(); configured.reset()
                 store.invalidate('INVALID',type(exc).__name__); self.post(('INVALID','AP 识别失败，可能被遮挡或隐藏：'+str(exc),None))
-            if frame_status!='VALID': configured.reset(); configured_logged.clear()
+            if frame_status!='VALID':
+                configured.reset(); configured_logged.clear(); heartbeat_identity=None; heartbeat_time=None
             if self.log and frame_status=='VALID' and observation is not None:
+                identity=(getattr(observation,'session',None),getattr(observation,'tick',None))
+                if all(type(v) is int for v in identity):
+                    if identity==heartbeat_identity: heartbeat_repeat+=1
+                    elif heartbeat_identity is not None and identity[0]==heartbeat_identity[0] and heartbeat_time is not None:
+                        delta=sample_now-heartbeat_time
+                        if delta>=0: heartbeat_changes+=1; heartbeat_sum+=delta; heartbeat_max=max(heartbeat_max,delta)
+                        heartbeat_time=sample_now
+                    else:
+                        heartbeat_sessions+=1; heartbeat_time=sample_now
+                    heartbeat_identity=identity
                 page=getattr(observation,'configured_observation',())
                 page_quality=getattr(observation,'configured_quality','UNKNOWN')
                 if page_quality=='VALID' and page and page[1] and page[3] in (1,2):
@@ -253,6 +269,9 @@ class Observer:
                 else: tracker.reset()
                 if sample_now-sample_report>=5 and sample_count:
                     self.log.write('sampling_stats',samples=sample_count,mean_interval_ms=round(sample_sum*1000/sample_count,1),max_interval_ms=round(sample_max*1000,1),backend=capture_mode,capture_samples=capture_count,mean_capture_ms=round(capture_sum*1000/capture_count,1) if capture_count else None,mean_decode_ms=round(decode_sum*1000/capture_count,1) if capture_count else None)
+                    pages=configured.snapshot(sample_now)
+                    self.log.write('observation_stats',repeated_heartbeats=heartbeat_repeat,heartbeat_changes=heartbeat_changes,session_starts=heartbeat_sessions,mean_heartbeat_ms=round(heartbeat_sum*1000/heartbeat_changes,1) if heartbeat_changes else None,max_heartbeat_ms=round(heartbeat_max*1000,1) if heartbeat_changes else None,configuration_revision=configured.revision,configuration_total=configured.total,configuration_received=len(pages),configuration_stale=sum(1 for p in pages if p.get('reason')=='STALE'),configuration_unknown=sum(1 for p in pages if p.get('quality')=='UNKNOWN'))
+                    heartbeat_repeat=heartbeat_changes=heartbeat_sessions=0; heartbeat_sum=heartbeat_max=0.0
                     sample_count=0; sample_sum=0.0; sample_max=0.0; sample_report=sample_now; capture_count=0; capture_sum=0.0; decode_sum=0.0
                 self.log.maintain()
             self.stop_event.wait(max(0.0,SAMPLE_INTERVAL_SECONDS-(time.monotonic()-sample_now)))

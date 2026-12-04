@@ -1,5 +1,6 @@
 """增益维护只读预览：缺乏公开证据时保留未知，不执行输入。"""
 from plan_model import sequence
+from strategy_validation import clean_condition
 import math
 
 # 此映射仅用于显式的光环存在性实验，不改写原版 CDM 策略语义。
@@ -7,7 +8,7 @@ VERIFIED_AURAS={10157,22783}
 # 仅纳入用户确认及日志身份对应的视觉条件；其他条目仍待逐项验证。
 VERIFIED_CDM_VISUAL={(2,199349,10157)}
 
-def cdm_state(records,now,expected_total=None):
+def cdm_state(records,now,expected_total=None,*,public_only=False):
     result={'cdm_buff':{},'cdm_cooldown':{}}
     if not isinstance(records,(list,tuple)) or type(now) not in (int,float) or not math.isfinite(now): return result
     if expected_total is not None:
@@ -24,6 +25,7 @@ def cdm_state(records,now,expected_total=None):
     for (bucket,sid),items in grouped.items():
         if len(items)!=1: continue
         item=items[0]; stamp=item.get('observed_at'); value=item.get('value'); quality=item.get('quality')
+        if public_only and quality!='PUBLIC': continue
         if item.get('enabled') is not True or type(value) is not bool: continue
         if type(stamp) not in (int,float) or not math.isfinite(stamp) or now<stamp or now-stamp>0.5: continue
         if quality=='NATIVE_VISUAL' and ((item.get('flags'),item.get('cooldownID'),sid) not in VERIFIED_CDM_VISUAL or value is not True): continue
@@ -54,18 +56,83 @@ def _and(values):
     if False in values: return False
     return None if None in values else True
 
+def distance_compare(state,op,threshold):
+    if op=='any': return True
+    if type(threshold) not in (int,float) or not math.isfinite(threshold): return None
+    distance=state.get('distance')
+    if distance is not None:
+        if type(distance) not in (int,float) or not math.isfinite(distance): return None
+        return {'lt':lambda:distance<threshold,'le':lambda:distance<=threshold,'eq':lambda:distance==threshold,'ne':lambda:distance!=threshold,'ge':lambda:distance>=threshold,'gt':lambda:distance>threshold}.get(op,lambda:None)()
+    low,high=state.get('distance_low'),state.get('distance_high')
+    if type(low) not in (int,float) or not math.isfinite(low) or (high is not None and (type(high) not in (int,float) or not math.isfinite(high))): return None
+    if op=='lt': return True if high is not None and high<threshold else False if low>=threshold else None
+    if op=='le': return True if high is not None and high<=threshold else False if low>=threshold else None
+    if op=='gt': return True if low>=threshold else False if high is not None and high<=threshold else None
+    if op=='ge': return True if low>=threshold else False if high is not None and high<threshold else None
+    if op in ('eq','ne') and (threshold<=low or (high is not None and threshold>high)): return op=='ne'
+    return None
+
 def condition(c, row, state):
     kind=c.get('kind'); value=None
+    if kind=='internalCooldown':
+        threshold=c.get('threshold'); values=state.get('internal_cooldown_ready',{})
+        value=values.get((row.get('spellID'),threshold)) if isinstance(values,dict) and type(threshold) in (int,float) else None
+        return _bool(value),'' if type(value) is bool else '人工内置 CD 时间未知'
     if kind=='combat': value=_bool(state.get('combat'))
     elif kind=='moving': value=_bool(state.get('moving'))
-    elif kind=='usable': value=_bool(state.get('usable',{}).get(row.get('spellID')))
+    elif kind=='usable':
+        usable=_bool(state.get('usable',{}).get(row.get('spellID')))
+        power=_bool(state.get('power_ok',{}).get(row.get('spellID')))
+        value=False if usable is False or power is False else True if usable is True and power is True else None
     elif kind=='cooldown': value=_bool(state.get('cooldown_active',{}).get(row.get('spellID')))
+    elif kind=='range': value=_bool(state.get('in_range',{}).get(row.get('spellID')))
+    elif kind=='lossOfControl':
+        probe=state.get('control_probe'); control=c.get('control')
+        if not isinstance(probe,dict): return None,'公开状态未知：lossOfControl'
+        types=probe.get('types',{})
+        if not isinstance(types,dict): return None,'公开状态未知：lossOfControl'
+        groups={'stun':('STUN','STUN_MECHANIC'),'fear':('FEAR','FEAR_MECHANIC'),'confuse':('CONFUSE',)}
+        if control=='any': matched=bool(types)
+        elif control in groups: matched=any(types.get(k) not in (None,False) for k in groups[control])
+        else: return None,'公开状态未知：lossOfControl'
+        value=True if matched else False if probe.get('complete') is True else None
+    elif kind in ('learned','succeeded'):
+        value=_bool(state.get(kind,{}).get(c.get('spellID') or row.get('spellID')))
+    elif kind=='targetType':
+        target=state.get('target_type')
+        if target is None or target is False: return None,'公开状态未知：targetType'
+        return target==c.get('target'),''
+    elif kind=='distance':
+        if c.get('op') is not None:
+            result=distance_compare(state,c.get('op'),c.get('threshold'))
+        else:
+            lower=True if c.get('min') is None else distance_compare(state,'ge',c.get('min'))
+            upper=True if c.get('max') is None else distance_compare(state,'le',c.get('max'))
+            result=_and([lower,upper])
+        return result,'' if result is not None else '公开状态未知：distance'
+    elif kind in ('nearbyEnemies','rangedEnemies'):
+        records=state.get('nearby_enemies',{}); record=records.get(c.get('radius') or 10) if isinstance(records,dict) else None
+        if not isinstance(record,dict) or record.get('state')!='PUBLIC_BOUNDS': return None,'公开状态未知：'+kind
+        low,high,minimum,maximum=record.get('lower'),record.get('upper'),c.get('min'),c.get('max')
+        if any(type(v) not in (int,float) or not math.isfinite(v) for v in (low,high)) or low<0 or high>40 or low>high or any(v is not None and (type(v) not in (int,float) or not math.isfinite(v)) for v in (minimum,maximum)):
+            return None,'公开状态未知：'+kind
+        if (minimum is not None and high<minimum) or (maximum is not None and low>maximum): return False,''
+        if (minimum is None or low>=minimum) and (maximum is None or high<=maximum): return True,''
+        return None,'公开状态未知：'+kind
+    elif kind in ('enemies','arcaneBlastStacks','comboPoints'):
+        value=state.get({'enemies':'enemy_count','arcaneBlastStacks':'arcane_blast_stacks','comboPoints':'combo_points'}[kind])
+        if kind=='comboPoints' and state.get('class_token')!='ROGUE': return None,'公开状态未知：comboPoints'
+        if type(value) not in (int,float) or not math.isfinite(value) or (kind=='comboPoints' and (value<0 or value>10 or value%1!=0)):
+            return None,'公开状态未知：'+kind
+        low,high=c.get('min'),c.get('max')
+        if any(v is not None and (type(v) not in (int,float) or not math.isfinite(v)) for v in (low,high)): return None,'条件参数无效：'+kind
+        return (low is None or value>=low) and (high is None or value<=high),''
     elif kind in ('cdmBuff','cdmCooldown'):
         key='cdm_buff' if kind=='cdmBuff' else 'cdm_cooldown'
         value=_bool(state.get(key,{}).get(c.get('spellID') or row.get('spellID')))
     else: return None, '条件未接入公开观察：'+str(kind)
     if value is None: return None, '公开状态未知：'+str(kind)
-    expected=c.get('value',True)
+    expected=c.get('value')
     if type(expected) is not bool: return None, '条件值无效：'+str(kind)
     return value==expected, ''
 
@@ -74,6 +141,22 @@ def evaluate_row(row,state):
     if type(row.get('enabled',True)) is not bool: return None,'条目启用状态未知'
     try: strategies=sequence(row.get('strategies') or {},8)
     except ValueError: return None,'策略格式未知'
+    cds=[]
+    for strategy in strategies.values():
+        if not isinstance(strategy,dict) or set(strategy)-{'mode','conditions'} or strategy.get('mode') not in ('use','skip'): return None,'策略类型未知'
+        try: conditions=sequence(strategy.get('conditions'),8)
+        except ValueError: return None,'条件格式未知'
+        if not conditions: return None,'策略条件为空'
+        for c in conditions.values():
+            try: clean_condition(c)
+            except (ValueError,TypeError): return None,'条件配置无效'
+            if c.get('kind')=='internalCooldown':
+                n=c.get('threshold')
+                if type(n) not in (int,float) or not math.isfinite(n) or n<=0 or n>86400: return None,'人工内置 CD 参数无效'
+                cds.append(n)
+    if cds:
+        ready,_=condition({'kind':'internalCooldown','threshold':max(cds)},row,state)
+        if ready is not True: return ready,'人工内置 CD 未就绪' if ready is False else '人工内置 CD 时间未知'
     use=[]; skip=[]; reasons=[]
     for strategy in strategies.values():
         if not isinstance(strategy,dict) or strategy.get('mode') not in ('use','skip'): return None,'策略类型未知'
@@ -83,9 +166,10 @@ def evaluate_row(row,state):
         results=[]
         for c in conditions.values():
             if not isinstance(c,dict): return None,'条件格式未知'
+            if c.get('kind')=='internalCooldown': continue
             result,reason=condition(c,row,state); results.append(result)
             if reason: reasons.append(reason)
-        (use if strategy['mode']=='use' else skip).append(_and(results))
+        if results: (use if strategy['mode']=='use' else skip).append(_and(results))
     if True in skip: return False,'跳过策略满足'
     if False in use: return False,'使用策略未满足'
     if None in skip or None in use: return None, next(iter(reasons),'策略状态未知')

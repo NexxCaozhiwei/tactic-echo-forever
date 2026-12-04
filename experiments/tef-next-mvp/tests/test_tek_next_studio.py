@@ -201,7 +201,9 @@ def test_observer_exposes_only_public_fields(monkeypatch):
     monkeypatch.setattr(bridge.ImageGrab,'grab',lambda **kw:object())
     monkeypatch.setattr(bridge,'decode',lambda image,s:SimpleNamespace(mode=1,layout_complete=True))
     o=bridge.Observer(); monkeypatch.setattr(o.stop_event,'wait',lambda *_:o.stop_event.set())
-    o.run(); status,reason,fields=o.events.get_nowait(); assert status=='VALID' and '基础帧有效' in reason and fields=={'公开':42}
+    o.run(); status,reason,fields=o.events.get_nowait(); assert status=='VALID' and '基础帧有效' in reason and fields['公开']==42
+    quality=fields.pop('字段质量诊断'); assert fields=={'公开':42}
+    assert quality['染色']['quality']=='NATIVE_VISUAL' and 'value' not in quality['染色']
 
 
 def test_observer_rejects_simulation_and_truncated(monkeypatch):

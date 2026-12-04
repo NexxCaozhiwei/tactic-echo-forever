@@ -131,3 +131,7 @@ CDM 页增加独立的 ID 添加按钮，输入冷却 ID 或法术 ID 时只接�
 - [增益列表优先级单次派发](PRIORITY_DISPATCH_2026-12-04.md)：按数字序号选择，并保留资格、输入门禁和单次锁定；完整 APL 与实机派发待验证。
 
 - [增益派发工程求助记录](DISPATCH_ENGINEERING_HANDOFF_2026-12-04.md)：记录实测未发送证据、末次复核、分页时效、锁定和回执等待研究问题。
+
+- [派发失败根因审查](DISPATCH_FAILURE_ROOT_CAUSE_REVIEW.md)、[状态观察诊断](STATE_OBSERVATION_DIAGNOSTICS.md)、[持久记录生命周期审查](JOURNAL_LIFECYCLE_TEST_REPORT.md)和[原版运行架构差异](ORIGINAL_RUNTIME_GAP_ANALYSIS.md)：记录本轮证据及未验证边界。
+
+- [原版策略条件离线对照](STRATEGY_DIFFERENTIAL_2026-12-04.md)：直接调用原 Lua 对照策略条件、配置清洗及部分生命周期，记录观察服务拆分、回归结果与尚未等价的实际执行链。

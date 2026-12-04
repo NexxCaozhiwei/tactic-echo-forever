@@ -1,0 +1,112 @@
+"""与原版 Custom.CleanStrategies 对照的离线条件校验。"""
+import math
+import copy
+
+KINDS={'arcaneBlastStacks','comboPoints','lossOfControl','usable','range','distance','moving','enemies','cdmCooldown','cdmBuff','cooldown','combat','targetType','learned','succeeded','cdmStacks','rangedEnemies','nearbyEnemies','internalCooldown'}
+FIELDS={'kind','value','min','max','spellID','op','threshold','target','radius','control'}
+RANGES={'arcaneBlastStacks':4,'comboPoints':10,'distance':2000,'enemies':40,'rangedEnemies':40,'cdmStacks':255,'nearbyEnemies':40}
+
+def _number(v): return type(v) in (int,float) and math.isfinite(v)
+
+def _sequence(value,limit):
+    if not isinstance(value,dict) or len(value)>limit or any(type(k) is not int for k in value) or sorted(value)!=list(range(1,len(value)+1)):
+        raise ValueError('策略列表索引或容量无效')
+    return value
+
+def clean_condition(raw):
+    if not isinstance(raw,dict) or set(raw)-FIELDS or raw.get('kind') not in KINDS: raise ValueError('条件格式无效')
+    kind=raw['kind']; out={'kind':kind}
+    if kind=='internalCooldown':
+        n=raw.get('threshold')
+        if not _number(n) or not 0<n<=86400: raise ValueError('人工内置 CD 参数无效')
+        out['threshold']=n
+    elif kind in RANGES:
+        op=raw.get('op'); threshold=raw.get('threshold')
+        if op is not None:
+            if kind!='distance' or op not in ('lt','le','eq','ne','ge','gt') or not _number(threshold) or not 0<=threshold<=2000: raise ValueError('距离比较无效')
+            out.update(op=op,threshold=threshold)
+        for key in ('min','max'):
+            n=raw.get(key)
+            if n is not None:
+                if not _number(n) or not 0<=n<=RANGES[kind] or (kind!='distance' and n%1!=0): raise ValueError('条件范围无效')
+                out[key]=n
+        if not any(k in out for k in ('min','max','op')) or ('min' in out and 'max' in out and out['min']>out['max']): raise ValueError('条件范围缺失或倒置')
+    elif kind=='targetType':
+        if raw.get('target') not in ('enemy','friendly','self','none'): raise ValueError('目标类型无效')
+        out['target']=raw['target']
+    else:
+        if type(raw.get('value')) is not bool: raise ValueError('条件布尔值未知')
+        out['value']=raw['value']
+    if kind=='lossOfControl':
+        if raw.get('control') not in ('any','stun','fear','confuse'): raise ValueError('控制类型无效')
+        out['control']=raw['control']
+    if kind in ('nearbyEnemies','rangedEnemies'):
+        radius=raw.get('radius',10 if kind=='rangedEnemies' else None)
+        if not _number(radius) or not 0<radius<=40: raise ValueError('半径无效')
+        out['radius']=radius
+    if kind in ('cdmCooldown','cdmBuff','cdmStacks','learned','succeeded','rangedEnemies') and raw.get('spellID') is not None:
+        sid=raw['spellID']
+        if not _number(sid) or sid%1!=0 or not 1<=sid<=2147483647: raise ValueError('技能身份无效')
+        out['spellID']=sid
+    if kind=='rangedEnemies': out['kind']='nearbyEnemies'; out.pop('spellID',None)
+    return out
+
+def clean_strategies(raw):
+    if raw is None: return None
+    strategies=_sequence(raw,8); out={}
+    for index in sorted(strategies):
+        strategy=strategies[index]
+        if not isinstance(strategy,dict) or set(strategy)-{'mode','conditions'} or strategy.get('mode') not in ('use','skip'):
+            raise ValueError('策略类型无效')
+        conditions=_sequence(strategy.get('conditions'),8)
+        if not conditions: raise ValueError('策略条件为空')
+        out[index]={'mode':strategy['mode'],'conditions':{i:clean_condition(conditions[i]) for i in sorted(conditions)}}
+    return out
+
+def clean_behavior(row):
+    if not isinstance(row,dict): raise ValueError('条目无效')
+    behavior=row.get('behavior')
+    if behavior is None: return None
+    fields={'trigger','scope','emergency','after','preempt','preemptChannel'}
+    if not isinstance(behavior,dict) or set(behavior)-fields: raise ValueError('触发行为无效')
+    trigger=behavior.get('trigger') if behavior.get('trigger') is not None else 'continuous'
+    scope=behavior.get('scope') if behavior.get('scope') is not None else 'entry'
+    after=behavior.get('after') if behavior.get('after') is not None else 'resume'
+    if trigger not in ('continuous','edge','target','combat') or scope not in ('entry','spell') or after not in ('resume','exit'): raise ValueError('触发行为无效')
+    if scope=='spell' and (trigger=='edge' or row.get('group') is not None): raise ValueError('触发范围无效')
+    for field in ('emergency','preempt','preemptChannel'):
+        if behavior.get(field) is not None and type(behavior[field]) is not bool: raise ValueError('触发开关无效')
+    preempt=behavior.get('preempt') is True
+    return {'trigger':trigger,'scope':scope,'emergency':behavior.get('emergency') is True,'after':after,'preempt':preempt,'preemptChannel':preempt and behavior.get('preemptChannel') is True}
+
+def upgrade_legacy(raw):
+    """镜像原版旧字段升级；返回副本以保护未保存草稿。"""
+    if not isinstance(raw,dict): raise ValueError('策略条目无效')
+    row=copy.deepcopy(raw); conditions=[]
+    moving=row.get('moving')
+    if moving and moving!='any': conditions.append({'kind':'moving','value':moving=='yes'}); row['moving']='any'
+    activity=row.get('activity')
+    if activity and activity!='any': conditions.append({'kind':'cooldown','value':activity=='active'}); row['activity']='any'
+    op=row.get('distanceOp')
+    if op and op!='any':
+        item={'kind':'distance','op':op}
+        if row.get('distanceValue') is not None: item['threshold']=row['distanceValue']
+        conditions.append(item); row['distanceOp']='any'; row.pop('distanceValue',None)
+    kind=row.get('cdmKind')
+    if kind and kind!='none':
+        item={'kind':'cdmBuff' if kind=='buff' else 'cdmCooldown','value':row.get('cdmState')=='active'}
+        if row.get('cdmSpellID') is not None: item['spellID']=row['cdmSpellID']
+        conditions.append(item); row['cdmKind']='none'; row.pop('cdmSpellID',None)
+    if row.get('experimentalEnemies') and (row.get('enemyMin') is not None or row.get('enemyMax') is not None):
+        item={'kind':'enemies'}
+        for key,old in (('min','enemyMin'),('max','enemyMax')):
+            if row.get(old) is not None: item[key]=row[old]
+            row.pop(old,None)
+        conditions.append(item)
+    strategies=row.get('strategies')
+    if strategies is None: strategies={}; row['strategies']=strategies
+    if not isinstance(strategies,dict) or sorted(strategies)!=list(range(1,len(strategies)+1)): raise ValueError('策略列表无效')
+    if conditions:
+        if len(strategies)>=8: row['invalid']='CUSTOM_STRATEGY_CAPACITY'
+        else: strategies[len(strategies)+1]={'mode':'use','conditions':{i+1:c for i,c in enumerate(conditions)}}
+    return row

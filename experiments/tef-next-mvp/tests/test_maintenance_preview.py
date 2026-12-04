@@ -24,6 +24,15 @@ def test_unsupported_internal_cd_never_assumed_ready():
     r={'spellID':10157,'strategies':{1:{'mode':'use','conditions':{1:{'kind':'internalCooldown','threshold':5}}}}}
     assert evaluate_row(r,{})[0] is None
 
+def test_invalid_range_condition_cannot_become_unconditional():
+    r={'spellID':10157,'strategies':{1:{'mode':'use','conditions':{1:{'kind':'enemies'}}}}}
+    result,reason=evaluate_row(r,{'enemy_count':1})
+    assert result is None and '无效' in reason
+
+def test_unknown_strategy_fields_never_become_eligible():
+    r=row('use','combat',True); r['strategies'][1]['future']=1
+    assert evaluate_row(r,{'combat':True})[0] is None
+
 def test_native_aura_candidate_is_exact_fresh_and_not_cdm():
     visual=[{'spellID':10157,'condition':'presence','value':False,'quality':'NATIVE_VISUAL','observed_at':10.0}]
     actions=[{'kind':'spell','id':10157,'key':17}]

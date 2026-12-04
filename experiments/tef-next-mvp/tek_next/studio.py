@@ -28,6 +28,7 @@ from input_protection import InputProtection
 from maintenance_dispatch import SingleAttempt, attempt_once
 from maintenance_lease import MaintenanceLease, formal_tek_clear
 from maintenance_journal import PendingJournal
+from observation_presenter import observation_summary, current_actions
 from diagnostics import SessionLog
 from plan_model import sequence, replace_group
 from plan_exchange import dumps as export_pack, loads as import_pack, bundle_from_db, apply_bundle, parse_json, decode_payload, MAX_BYTES
@@ -175,6 +176,7 @@ class App:
         self.diag_text=ttk.Label(self.diag,text='观察尚未启动；等待有效公开数据。\n原版配置可导入实验草稿，不会回写游戏。',justify='left',foreground=MUTED)
         self.diag_text.pack(anchor='w')
         self.config_label=ttk.Label(self.diag,text='配置观察：等待数据',justify='left',foreground=MUTED,wraplength=1000); self.config_label.pack(anchor='w')
+        self.quality_label=ttk.Label(self.diag,text='字段质量：等待数据',justify='left',foreground=MUTED,wraplength=1000); self.quality_label.pack(anchor='w')
         self.refresh_plans(); root.after(200,self.poll_observe)
         root.bind_all('<FocusIn>',self.focus_disarms,add='+')
         root.bind('<Control-s>',lambda e:self._shortcut(self.save)); root.bind('<Control-z>',lambda e:self._shortcut(self.undo)); root.bind('<Control-y>',lambda e:self._shortcut(self.redo))
@@ -252,12 +254,14 @@ class App:
         except Exception as exc:
             self.stop_maintenance(); log.write('maintenance_error',error=type(exc).__name__)
             self.maintenance_status.config(text='增益实验已停止：内部异常 '+type(exc).__name__); return
-        self.maintenance_status.config(text='增益实验：'+reason)
-        if result is None and reason!=self.maintenance_last_block:
-            log.write('maintenance_waiting',reason=reason)
-            self.maintenance_last_block=reason
+        detail=self.maintenance_run.diagnostic
+        self.maintenance_status.config(text='增益实验：'+reason+('；'+detail['category']+'：'+detail['detail'] if detail else ''))
+        block=(reason,repr(detail))
+        if result is None and block!=self.maintenance_last_block:
+            log.write('maintenance_waiting',reason=reason,diagnostic=detail)
+            self.maintenance_last_block=block
         if result is not None:
-            if not log.write('maintenance_attempt',spellID=self.maintenance_run.attempted_spell_id,input_sent=result,reason=reason,receipt='UNKNOWN'):
+            if not log.write('maintenance_attempt',spellID=self.maintenance_run.attempted_spell_id,input_sent=result,reason=reason,receipt='UNKNOWN',diagnostic=self.maintenance_run.diagnostic):
                 self.maintenance_status.config(text='增益实验已锁定：结果日志写入失败；输入结果需人工核查')
     def close(self):
         self.maintenance_run.stop()
@@ -302,21 +306,13 @@ class App:
                 labels={'VALID':'已连接','WAITING':'等待心跳','DISCONNECTED':'未连接','STALE':'已过期','INVALID':'识别失败','SIMULATED':'模拟帧','INCOMPLETE':'区域不足'}
                 self.ap_label.config(text='● AP '+labels.get(status,status),foreground='#16813b' if status=='VALID' else MUTED)
                 self.status.config(text='AP：'+labels.get(status,status)+' | 协议：'+('Format 9' if status=='VALID' else '未确认')+' | '+reason)
-                shown={k:v for k,v in fields.items() if k!='动作目录'} if isinstance(fields,dict) else None
+                shown={k:v for k,v in fields.items() if k not in ('动作目录','字段质量诊断')} if status=='VALID' and isinstance(fields,dict) else None
                 self.observed_fields=shown if status=='VALID' else None
-                records=fields.get('配置观察',[]) if isinstance(fields,dict) else []
-                reasons={1:'已禁用',2:'尚不支持',3:'查询未知或受限',4:'接口或条目不可用',5:'隐藏或状态未知',6:'身份或状态冲突',7:'配置不可读取',8:'CDM 原生布尔染色',9:'配置光环原生染色','STALE':'已过期'}
-                lines=[]
-                for item in records:
-                    val=item.get('value'); state=('活动／存在' if val is True else '不活动／不存在' if val is False else '未知')
-                    lines.append(f"{'光环' if item.get('kind')=='aura' else 'CDM'} 技能ID {item.get('spellID') or '未知'} 冷却ID {item.get('cooldownID') or '—'}：{state}（{item.get('quality')}，{reasons.get(item.get('reason'),item.get('reason'))}）")
-                meta=fields.get('配置观察诊断',{}) if isinstance(fields,dict) else {}
-                quality=fields.get('配置观察质量','UNKNOWN') if isinstance(fields,dict) else 'UNKNOWN'
-                empty='配置读取失败或容量超限' if meta.get('reason')==7 else ('无已配置条目' if meta.get('total')==0 and meta.get('revision') else '等待完整配置分页')
-                self.config_label.config(text=f"配置观察：代次 {meta.get('revision') or '未知'}，共 {meta.get('total','未知')} 项，质量 {quality}；"+('；'.join(lines) if lines else empty))
+                config_text,quality_text=observation_summary(status,fields,labels)
+                self.config_label.config(text=config_text); self.quality_label.config(text=quality_text)
                 self.diag_text.config(text=('公开字段：'+str(shown)+'；动作目录：'+str(len(fields.get('动作目录',[])))+'项') if shown is not None else ('观察状态：'+labels.get(status,status)+'；'+reason))
                 self.update_maintenance_preview()
-                actions=fields.get('动作目录',[]) if isinstance(fields,dict) else []
+                actions=current_actions(status,fields)
                 if status=='VALID' and isinstance(fields,dict): self.tick_maintenance(fields,actions)
                 if actions!=self.observed_actions:
                     self.observed_actions=actions; self.refresh_library()
@@ -600,6 +596,8 @@ class App:
         kind,cls,_,rows=self.selected_plan; config=(self.draft.imported.get('maintenance') or {}).get(cls.split(':')[0],{})
         enabled=config.get('enabled') if isinstance(config,dict) else None
         fields=self.observed_fields or {}; state={}
+        skill_state=fields.get('技能公开状态')
+        if isinstance(skill_state,dict): state.update(skill_state)
         for source,key in (('战斗','combat'),('移动','moving')):
             value=fields.get(source)
             if type(value) is int and value in (0,1): state[key]=bool(value)

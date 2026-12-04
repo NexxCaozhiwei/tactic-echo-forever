@@ -24,6 +24,14 @@ def test_unknown_condition_or_conflicting_input_blocks():
     fields['配置观察'][0]['value']=False; fields['当前精确技能资格']={}; assert run.choose(fields,actions,10.2) is None
     fields['当前精确技能资格']={10157:True}; actions.append({'kind':'item','id':1,'key':6}); assert run.choose(fields,actions,10.2) is None
 
+def test_native_visual_is_not_an_input_condition():
+    config,fields,actions=data()
+    fields['配置观察'][0].update(quality='NATIVE_VISUAL',value=True)
+    config['rows'][1]['strategies'][1]['conditions'][1]['value']=True
+    run=SingleAttempt(); assert run.arm(config,'MAGE')
+    assert run.choose(fields,actions,10.2) is None
+    assert '未知' in run.reason
+
 def test_unsupported_legacy_fields_do_not_get_ignored():
     config,fields,actions=data(); config['rows'][1]['unknownCondition']=True
     run=SingleAttempt(); assert run.arm(config,'MAGE'); assert run.choose(fields,actions,10.2) is None
@@ -119,6 +127,21 @@ def test_input_blocked_when_conditions_change_during_audit():
         def recheck(self,permit): return True,'ok'
     result,reason=attempt_once(run,fields,actions,10.2,Protection(),lambda:next(values),lambda:10.2,lambda _:True,lambda:True)
     assert result is False and run.phase=='LOCKED' and '未发送' in reason
+    assert run.diagnostic=={'stage':'末次复核','category':'条件不满足','detail':'没有符合策略的增益'}
+
+def test_recheck_preserves_unknown_reason_without_sending():
+    from maintenance_dispatch import attempt_once
+    from types import SimpleNamespace
+    import copy
+    config,fields,actions=data(); fields['动作目录']=actions; fields['采集帧身份']['bounds']=(0,0,100,100)
+    changed=copy.deepcopy(fields); changed['当前精确技能资格']={}
+    run=SingleAttempt(); assert run.arm(config,'MAGE')
+    class Protection:
+        dispatcher=SimpleNamespace(dispatch=lambda _: (_ for _ in ()).throw(AssertionError('禁止发送')))
+        def preflight(self,binding): return object(),'ok'
+    result,_=attempt_once(run,fields,actions,10.2,Protection(),lambda:('VALID','',changed),lambda:10.2,lambda _:True,lambda:True)
+    assert result is None and run.diagnostic['category']=='状态未知'
+    assert '可用性未知' in run.diagnostic['detail']
 
 def test_formal_tek_blocks_before_any_input():
     from maintenance_dispatch import attempt_once

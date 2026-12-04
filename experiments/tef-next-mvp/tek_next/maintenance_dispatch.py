@@ -9,6 +9,12 @@ from tek.src.input_planner import plan_binding
 
 ALLOWED_FIELDS={'spellID','enabled','activity','behavior','distanceOp','cdmState','moving','cdmKind','experimentalEnemies','strategies','targetMode','name','matchIDs'}
 ALLOWED_BEHAVIOR={'emergency','after','trigger','preemptChannel','preempt','scope'}
+def diagnostic_category(reason):
+    if '过期' in reason: return '观察过期或身份未知'
+    if '目录' in reason or '按键冲突' in reason or '动作身份不唯一' in reason: return '目录异常'
+    if '没有符合策略' in reason: return '条件不满足'
+    if '未知' in reason or '未完整' in reason or '无效' in reason: return '状态未知'
+    return '条件或资格阻断'
 @dataclass(frozen=True)
 class Decision:
     spell_id:int
@@ -21,7 +27,7 @@ class Decision:
 class SingleAttempt:
     """仅一个受控输入尝试；无精确回执时锁定，不重试、不自动推进。"""
     def __init__(self):
-        self.rows=None; self.phase='STOPPED'; self.reason='未启用'; self.attempted=False; self.attempted_spell_id=None
+        self.rows=None; self.phase='STOPPED'; self.reason='未启用'; self.attempted=False; self.attempted_spell_id=None; self.diagnostic=None
     def arm(self,config,class_token):
         if self.attempted: self.reason='本次进程已有在途尝试，缺少精确回执'; return False
         if class_token!='MAGE' or not isinstance(config,dict) or config.get('enabled') is not True:
@@ -50,7 +56,7 @@ class SingleAttempt:
         records=fields.get('配置观察',())
         if not isinstance(records,(list,tuple)) or len(records)!=metadata.get('total') or any(not isinstance(r,dict) or r.get('revision')!=metadata['revision'] for r in records):
             self.reason='观察配置尚未完整接收'; return None
-        state=cdm_state(records,now,expected_total=metadata.get('total'))
+        state=cdm_state(records,now,expected_total=metadata.get('total'),public_only=True)
         for name,key in (('战斗','combat'),('移动','moving')):
             v=fields.get(name)
             if type(v) is int and v in (0,1): state[key]=bool(v)
@@ -91,21 +97,25 @@ class SingleAttempt:
 
 def attempt_once(run,fields,actions,now,protection,latest,clock,audit,external_clear):
     """封存一次身份后才调用独立输入实例；失败与未知均锁定，不推测成功。"""
+    run.diagnostic=None
     if not callable(external_clear) or external_clear() is not True: return None,'正式 TEK 正在运行或进程状态未知'
     initial=run.choose(fields,actions,now)
     if initial is None: return None,run.reason
     permit,reason=protection.preflight(initial.binding)
-    if permit is None: return None,reason
+    if permit is None:
+        run.diagnostic={'stage':'输入保护预检','category':'保护检查失败','detail':reason}; return None,reason
     latest_frame=latest()
     if not isinstance(latest_frame,tuple) or len(latest_frame)!=3 or latest_frame[0]!='VALID' or not isinstance(latest_frame[2],dict): return None,'最新观察帧未知'
     fresh=latest_frame[2]; refreshed=run.choose(fresh,fresh.get('动作目录'),clock())
     if refreshed is None or (refreshed.spell_id,refreshed.token,refreshed.binding,refreshed.session)!=(initial.spell_id,initial.token,initial.binding,initial.session):
+        run.diagnostic={'stage':'复核','category':diagnostic_category(run.reason) if refreshed is None else '动作身份变化','detail':run.reason if refreshed is None else '技能、按键或会话身份不一致'}
         return None,'复核时条件或动作身份已变化'
     frame=fresh.get('采集帧身份')
     if not isinstance(frame,dict): return None,'复核帧身份未知'
     protection.observe_frame(frame.get('session'),frame.get('tick'),True,observed_at=frame.get('observed_at'),source_bounds=frame.get('bounds'))
     valid,reason=protection.recheck(permit)
-    if not valid: return None,reason
+    if not valid:
+        run.diagnostic={'stage':'输入保护复核','category':'保护检查失败','detail':reason}; return None,reason
     try: plan=plan_binding(refreshed.binding)
     except (ValueError,TypeError): return None,'按键计划无效'
     if not run.seal(refreshed): return None,run.reason
@@ -118,13 +128,16 @@ def attempt_once(run,fields,actions,now,protection,latest,clock,audit,external_c
         run.reason='末次观察不可用，已锁定且未发送'; return False,run.reason
     final=final_frame[2]; final_decision=run.choose(final,final.get('动作目录'),clock(),verify_locked=True)
     if final_decision is None or (final_decision.spell_id,final_decision.token,final_decision.binding,final_decision.session)!=(refreshed.spell_id,refreshed.token,refreshed.binding,refreshed.session):
+        run.diagnostic={'stage':'末次复核','category':diagnostic_category(run.reason) if final_decision is None else '动作身份变化','detail':run.reason if final_decision is None else '技能、按键或会话身份不一致'}
         run.reason='末次条件或动作已变化，已锁定且未发送'; return False,run.reason
     frame=final.get('采集帧身份')
     if not isinstance(frame,dict): run.reason='末次帧身份未知，已锁定且未发送'; return False,run.reason
     protection.observe_frame(frame.get('session'),frame.get('tick'),True,observed_at=frame.get('observed_at'),source_bounds=frame.get('bounds'))
     if external_clear() is not True: run.reason='正式 TEK 状态变化，已锁定且未发送'; return False,run.reason
     valid,reason=protection.recheck(permit)
-    if not valid: run.reason='末次保护复核失败，已锁定且未发送：'+reason; return False,run.reason
+    if not valid:
+        run.diagnostic={'stage':'末次输入保护复核','category':'保护检查失败','detail':reason}
+        run.reason='末次保护复核失败，已锁定且未发送：'+reason; return False,run.reason
     try:
         result=protection.dispatcher.dispatch(plan)
     except Exception as exc:
