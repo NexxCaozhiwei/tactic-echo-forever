@@ -48,6 +48,25 @@ class ConfiguredObservations:
         return out
 
 
+class IndependentVisuals:
+    """只读原生颜色需同身份连续三个不同心跳；不提升为公开值。"""
+    def __init__(self): self.session=None; self.revision=None; self.tick=None; self.entries={}
+    def update(self,obs):
+        if getattr(obs,'independent_quality',None)!='VALID' or len(getattr(obs,'independent_visual',()))!=32:
+            self.__init__(); return {}
+        revision=obs.configured_observation[0]
+        if (self.session,self.revision)!=(obs.session,revision): self.__init__(); self.session=obs.session; self.revision=revision
+        if self.tick==obs.tick: return {i:v[2] for i,v in self.entries.items() if v[3]>=3}
+        self.tick=obs.tick
+        for i,(row,color) in enumerate(zip(obs.independent_slots,obs.independent_visual)):
+            identity=(row['kind'],row['enabled'],row['spellID'],row['cooldownID'],row['flags'],row['threshold'],row['reason'])
+            if not row['enabled'] or row['reason'] not in (8,9) or color not in ('MATCHED','UNMATCHED'):
+                self.entries.pop(i,None); continue
+            previous=self.entries.get(i); count=previous[3]+1 if previous and previous[:3]==(identity,revision,color) else 1
+            self.entries[i]=(identity,revision,color,count)
+        return {i:v[2] for i,v in self.entries.items() if v[3]>=3}
+
+
 def attach_native(rows,native):
     """只连接固定目录中身份、单位、过滤和阈值完全一致的原生视觉结果。"""
     ids={10157,10220,22783,460939,10937,14818,400670,400589,12536,400573}

@@ -9,7 +9,7 @@ from asset_manifest import _Parser, MAX_BYTES
 from layout import MATRIX_X, MATRIX_Y, MATRIX_CELL
 from protocol import decode
 from state_store import StateStore
-from configured_observations import ConfiguredObservations, attach_native
+from configured_observations import ConfiguredObservations, IndependentVisuals, attach_native
 from name_catalog import NameCatalog
 from diagnostics import SessionLog
 from spell_event import SpellEventTracker
@@ -141,9 +141,9 @@ class Observer:
     def stop(self): self.stop_event.set(); self.visual_observations=(); self.latest=None
     def run(self):
         store=StateStore()
-        configured=ConfiguredObservations()
+        configured=ConfiguredObservations(); independent_visuals=IndependentVisuals()
         names=NameCatalog()
-        tracker=SpellEventTracker(); configured_logged={}; previous_status=None; previous_extension=None; previous_reason=None; previous_queue=None
+        tracker=SpellEventTracker(); configured_logged={}; independent_logged={}; previous_status=None; previous_extension=None; previous_reason=None; previous_queue=None
         sample_last=None; sample_count=0; sample_sum=0.0; sample_max=0.0; sample_report=time.monotonic()
         heartbeat_identity=None; heartbeat_time=None; heartbeat_repeat=0; heartbeat_changes=0; heartbeat_sum=0.0; heartbeat_max=0.0; heartbeat_sessions=0
         capture_count=0; capture_sum=0.0; decode_sum=0.0; capture_mode='gdi'; capture_failure=None
@@ -167,8 +167,8 @@ class Observer:
                     store.invalidate('DISCONNECTED','未发现可见游戏窗口，或窗口已最小化'); self.post(('DISCONNECTED','未发现可见游戏窗口，或窗口已最小化',None))
                 else:
                     x=rect[0]+MATRIX_X; y=rect[1]+MATRIX_Y; s=MATRIX_CELL
-                    if x+32*s>rect[2] or y+37*s>rect[3]: raise ValueError('游戏客户区小于实验矩阵')
-                    bounds=(x,y,x+32*s,y+37*s); capture_start=time.monotonic()
+                    if x+32*s>rect[2] or y+54*s>rect[3]: raise ValueError('游戏客户区小于实验矩阵')
+                    bounds=(x,y,x+32*s,y+54*s); capture_start=time.monotonic()
                     if capture is not None:
                         try: image=capture.capture(bounds)
                         except Exception as exc:
@@ -199,6 +199,14 @@ class Observer:
                                 and obs.skill_details[i][6]==1 and obs.skill_details[i][7]==0
                                 and obs.skill_details[i][0]==1 and obs.skill_details[i][2]==0 and obs.skill_details[i][5]==0
                                 and len(obs.skill_context)>i and obs.skill_context[i][0]==0 and obs.skill_context[i][1]==0}
+                            q=getattr(obs,'arcane_qualification',())
+                            fields['当前精确技能资格'].pop(10157,None)
+                            if len(q)==8:
+                                skill=fields['技能公开状态']
+                                for key,value,reason,invert in (('learned',q[0],q[1],False),('usable',q[4],q[5],False),('power_ok',q[6],q[7],True)):
+                                    skill[key].pop(10157,None)
+                                    if value in (0,1) and reason==0: skill[key][10157]=not bool(value) if invert else bool(value)
+                                if q==(1,0,1,0,1,0,0,0): fields['当前精确技能资格'][10157]=True
                         if fields is not None and hasattr(obs,'session') and hasattr(obs,'tick'):
                             fields['采集帧身份']={'session':obs.session,'tick':obs.tick,'observed_at':captured,'bounds':rect}
                         if fields is not None and getattr(obs,'spell_event_quality',None)=='VALID':
@@ -209,6 +217,14 @@ class Observer:
                             fields['配置观察']=attach_native(configured.snapshot(time.monotonic()),getattr(store,'native_conditions',{}))
                             fields['配置观察质量']=getattr(obs,'configured_quality','UNKNOWN')
                             fields['配置观察诊断']={'revision':configured.revision,'total':configured.total,'reason':configured.reason}
+                            independent=getattr(obs,'independent_slots',())
+                            if getattr(obs,'independent_quality',None)=='VALID':
+                                live=[(slot,row) for slot,row in enumerate(independent) if row.get('kind') in (1,2)]
+                                if len(live)==configured.total:
+                                    visual=independent_visuals.update(obs)
+                                    fields['配置观察']=[dict(index=i+1,slot=slot+1,revision=configured.revision,kind='aura' if row['kind']==1 else 'cdm',enabled=row['enabled'],value=True if row['status']==1 else False if row['status']==2 else (visual.get(slot)=='MATCHED' if slot in visual else None),quality='PUBLIC' if row['status'] in (1,2) else 'NATIVE_VISUAL' if slot in visual else 'UNKNOWN',reason=row['reason'],spellID=row['spellID'] or None,cooldownID=row['cooldownID'] or None,flags=row['flags'],threshold=row['threshold'] or None,observed_at=captured) for i,(slot,row) in enumerate(live)]
+                                else: fields['配置观察质量']='INVALID'; fields['配置观察诊断']['reason']='独立槽数量不匹配'
+                            else: fields['配置观察质量']='INVALID'; fields['配置观察诊断']['reason']='独立槽扩展无效'
                         else: configured.reset()
                         if fields is not None and hasattr(obs,'spell_queue_quality'):
                             fields['施法事件队列质量']=obs.spell_queue_quality
@@ -242,6 +258,16 @@ class Observer:
                         heartbeat_sessions+=1; heartbeat_time=sample_now
                     heartbeat_identity=identity
                 page=getattr(observation,'configured_observation',())
+                independent_fields=fields if isinstance(fields,dict) else {}
+                independent_rows=independent_fields.get('配置观察',()) if independent_fields.get('配置观察质量')=='VALID' else ()
+                if getattr(observation,'independent_quality',None)=='VALID':
+                    for row in independent_rows:
+                        if not isinstance(row,dict) or 'slot' not in row: continue
+                        slot=row['slot']; signature=tuple(row.get(k) for k in ('revision','kind','enabled','spellID','cooldownID','flags','threshold','quality','value','reason'))
+                        if independent_logged.get(slot)!=signature:
+                            independent_logged[slot]=signature
+                            self.log.write('independent_slot',ap_session=observation.session,ap_tick=observation.tick,**{k:v for k,v in row.items() if k!='observed_at'})
+                else: independent_logged.clear()
                 page_quality=getattr(observation,'configured_quality','UNKNOWN')
                 if page_quality=='VALID' and page and page[1] and page[3] in (1,2):
                     revision,index,total,kind,enabled,value,why,spell,cooldown,flags,threshold=page

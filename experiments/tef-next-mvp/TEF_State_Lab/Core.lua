@@ -9,7 +9,7 @@ frame:SetMovable(false)
 frame:SetClampedToScreen(true)
 frame:EnableMouse(false)
 local cells, previous = {}, {}
-for i = 0, 1183 do
+for i = 0, 1727 do
     local t = frame:CreateTexture(nil, "ARTWORK")
     t:SetPoint("TOPLEFT", frame, "TOPLEFT", (i % 32) * 3, -math.floor(i / 32) * 3)
     t:SetSize(3, 3)
@@ -240,6 +240,30 @@ local function draw()
     ca=(ca+state.session)%256; cb=(cb+ca)%255; ca=(ca+state.tick)%256; cb=(cb+ca)%255
     bytes[18],bytes[19]=ca,cb
     for i=1,19 do b[1159+i]=bytes[i] end
+    -- 独立槽扩展绑定同一会话、心跳及配置代次；任何编码错误整帧失效。
+    local independent,slotRevision
+    if lab.IndependentSlots and lab.ActiveObservationPlan and lab.ActiveObservationPlan.independent then independent,slotRevision=lab.ActiveObservationPlan.independent(TEF_StateLabDB) end
+    if not independent or slotRevision~=revision then independent={aura={},cdm={}} end
+    for slot=0,31 do if lab.IndependentSlots then
+        local group=slot<16 and independent.aura or independent.cdm
+        local row=group[slot%16+1] or {kind=0,enabled=false,status=0}
+        local encoded=lab.IndependentSlots.encode(row,state.session,state.tick,revision,slot)
+        if not encoded then error("INDEPENDENT_SLOT_INVALID") end
+        for j=1,15 do b[1184+slot*15+j]=encoded[j] end
+    end end
+    -- 奥术智慧专项资格；与动作目录轮换无关，严格保留受限和未知。
+    local sid=10157
+    local learned,learnedOK,learnedReason=read("IsPlayerSpell","boolean",sid)
+    local known=learnedOK and learned~=nil and (learned and 1 or 0) or U
+    local usable,_,usableReason,_,shortage,shortageReason=spellRead(sid)
+    local identity,identityReason=spellIdentity(sid)
+    local q={215,0,39,173,known,learnedReason or 5,identity,identityReason,usable,usableReason,shortage,shortageReason}
+    if state.mode~=1 then q={215,0,39,173,U,5,U,5,U,5,U,5} end
+    local qa,qb=0,0
+    for _,v in ipairs(q) do qa=(qa+v)%256; qb=(qb+qa)%255 end
+    for _,v in ipairs({state.session,state.tick}) do qa=(qa+v)%256; qb=(qb+qa)%255 end
+    q[13],q[14]=qa,qb
+    for i=1,14 do b[1696+i]=q[i] end
 
     local page
     if state.tick%4==0 then page=10
@@ -373,7 +397,7 @@ local function draw()
     local a, c = 0, 0
     for i = 1, 126 do a = (a + b[i]) % 256; c = (c + a) % 255 end
     b[127], b[128] = a, c
-    for i = 1, 1184 do
+    for i = 1, 1728 do
         local v = b[i] or 0
         if previous[i] ~= v then
             cells[i]:SetColorTexture(v / 255, (255-v) / 255, (v % 16) / 15, 1)
@@ -395,7 +419,7 @@ local function refresh()
         lab.Resources.visible(false)
         lab.Cooldowns.visible(false)
         local edges = {0, 1, 15, 16, 127, 128, 254, 255}
-        for i = 1, 1184 do
+        for i = 1, 1728 do
             local value = state.pattern == 1 and 0 or state.pattern == 2 and ((i % 2) * 255)
                 or state.pattern == 3 and edges[(i - 1) % 8 + 1] or state.pattern == 4 and ((i - 1) % 256)
                 or 255
@@ -443,7 +467,7 @@ local function configure()
     frame:ClearAllPoints()
     if type(db.x) == "number" and type(db.y) == "number" then frame:SetPoint("TOPLEFT", UIParent, "TOPLEFT", db.x*units, db.y*units)
     else frame:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 40*units, -40*units) end
-    frame:SetSize(cell*32, cell*37)
+    frame:SetSize(cell*32, cell*54)
     for i, texture in ipairs(cells) do
         texture:ClearAllPoints()
         texture:SetPoint("TOPLEFT", frame, "TOPLEFT", ((i-1)%32)*cell, -math.floor((i-1)/32)*cell)

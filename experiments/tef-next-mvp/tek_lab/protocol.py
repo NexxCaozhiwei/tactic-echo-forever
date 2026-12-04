@@ -4,6 +4,7 @@ from aura_catalog import AURAS, NATIVE_CONDITIONS
 from display_colors import decode_pixels
 from visual_colors import decode_colors, decode_cooldowns, decode_fixed_skills, decode_arcane_probe, decode_cast_signals
 from resource_colors import decode_resources, decode_target_health, LABELS
+from independent_slots import decode_slot
 
 CLASSES = {1: "战士", 2: "圣骑士", 3: "猎人", 4: "潜行者", 5: "牧师", 6: "死亡骑士",
            7: "萨满祭司", 8: "法师", 9: "术士", 10: "武僧", 11: "德鲁伊", 12: "恶魔猎手", 13: "唤魔师"}
@@ -52,6 +53,10 @@ class Observation:
     configured_observation: tuple = ()
     configured_quality: str = "UNKNOWN"
     configured_visual: str = "UNKNOWN"
+    independent_slots: tuple = ()
+    independent_quality: str = "TRUNCATED"
+    independent_visual: tuple = ()
+    arcane_qualification: tuple = ()
 
 
 def checksum(data):
@@ -170,6 +175,16 @@ def decode(image, size=3):
             configured_visual=decode_arcane_probe(image,size,ready=True,start=1178,count=1)[0]
         elif configured[3]==1 and configured[6]==9:
             configured_visual=decode_arcane_probe(image,size,ready=True,start=1179,count=1)[0]
+    independent_slots=(); independent_quality='TRUNCATED'
+    if image.height>=52*size:
+        independent_quality='INVALID'
+        try:
+            if configured_quality!='VALID' or not configured: raise ValueError('配置代次未知')
+            slotpixels=[image.getpixel(((i%32)*size+size//2,(i//32)*size+size//2)) for i in range(1184,1664)]
+            rawslots=decode_pixels(pixels[:4]+slotpixels)[4:]
+            independent_slots=tuple(decode_slot(bytes(rawslots[i*15:(i+1)*15]),session,tick,configured[0],i) for i in range(32))
+            independent_quality='VALID'
+        except (ValueError,IndexError,TypeError): independent_slots=()
     bands=decode_resources(image,size,data[22:25])
     cd_status=tuple(data[39:42]) if data[42]==1 else (0,0,0)
     cd_visual=decode_cooldowns(image,size,cd_status)
@@ -215,7 +230,16 @@ def decode(image, size=3):
                     pass
         except ValueError:
             pass
-    return Observation(session, tick, mode, v, ids, resource_reasons, skill_details, auras,data[19],native,tuple(data[22:25]),bands,data[25],contexts,cd_status,cd_visual,batch,fixed,target_revision,decode_arcane_probe(image,size,ready=data[19]==1),decode_arcane_probe(image,size,ready=data[19]==1,start=890,count=4),decode_target_health(image,size,v[5]) if mode==1 else None,decode_cast_signals(image,size,valid=mode==1),env,slot_tokens,action_buttons,name_fragment,image.height>=35*size,action_quality,name_quality,environment_quality,spell_event,spell_event_quality,spell_event_queue,spell_queue_quality,configured,configured_quality,configured_visual)
+    independent_visual=decode_arcane_probe(image,size,ready=True,start=1664,count=32) if independent_quality=='VALID' and image.height>=53*size else ()
+    arcane_qualification=()
+    if mode==1 and image.height>=54*size:
+        try:
+            qp=[image.getpixel(((i%32)*size+size//2,(i//32)*size+size//2)) for i in range(1696,1710)]
+            q=decode_pixels(pixels[:4]+qp)[4:]
+            if q[:4]==[215,0,39,173] and tuple(q[12:14])==checksum(q[:12]+[session,tick]) and all(q[i] in (0,1,255) for i in (4,6,8,10)):
+                arcane_qualification=tuple(q[4:12])
+        except (ValueError,IndexError): pass
+    return Observation(session, tick, mode, v, ids, resource_reasons, skill_details, auras,data[19],native,tuple(data[22:25]),bands,data[25],contexts,cd_status,cd_visual,batch,fixed,target_revision,decode_arcane_probe(image,size,ready=data[19]==1),decode_arcane_probe(image,size,ready=data[19]==1,start=890,count=4),decode_target_health(image,size,v[5]) if mode==1 else None,decode_cast_signals(image,size,valid=mode==1),env,slot_tokens,action_buttons,name_fragment,image.height>=35*size,action_quality,name_quality,environment_quality,spell_event,spell_event_quality,spell_event_queue,spell_queue_quality,configured,configured_quality,configured_visual,independent_slots,independent_quality,independent_visual,arcane_qualification)
 
 def describe_cast_only(obs):
     states=obs.cast_signals if len(obs.cast_signals)==126 else ("UNKNOWN",)*126

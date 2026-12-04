@@ -37,7 +37,8 @@ function P.current(db)
  return P.plan
 end
 local viewers={[0]="EssentialCooldownViewer",[1]="UtilityCooldownViewer",[2]="BuffIconCooldownViewer",[3]="BuffBarCooldownViewer"}
-local function activeCDM(row)
+local activeAura
+local function activeCDM(row,publicOnly,slot)
  if type(C_CooldownViewer)~="table" or type(C_CooldownViewer.GetCooldownViewerCategorySet)~="function" then return 0,4 end
  local catalogOK,rawCatalog=pcall(C_CooldownViewer.GetCooldownViewerCategorySet,row.category,true)
  local catalog=catalogOK and public(rawCatalog,"table")
@@ -80,11 +81,12 @@ local function activeCDM(row)
  local secretOK,secret=pcall(issecretvalue,rawValue)
  if not secretOK or type(secret)~="boolean" then return 0,5 end
  if not secret and type(rawValue)~="boolean" then return 0,5 end
- if shown==true and lab.Native and lab.Native.paintConfiguredBoolean then
+ if not publicOnly and shown==true and lab.Native and lab.Native.paintConfiguredBoolean then
   if lab.Native.paintConfiguredBoolean(rawValue) then return 0,8 end
  end
  local value
  if not secret then value=rawValue end
+ if publicOnly and secret and shown==true and slot and lab.Native and lab.Native.paintIndependentBoolean and lab.Native.paintIndependentBoolean(slot,rawValue) then return 0,8 end
  if shown==true and value~=nil then return value and 1 or 2,0 end
  if shown==false and row.category>=2 and value==false then
   local fOK,hide,allow=pcall(function() return match.hideWhenInactive,match.allowHideWhenInactive end)
@@ -92,7 +94,26 @@ local function activeCDM(row)
  end
  return 0,5
 end
-local function activeAura(row)
+-- 每类最多16个独立槽；受限值不转为公开状态。
+function P.independent(db)
+ local plan=P.current(db)
+ if not plan then return nil,P.revision end
+ local groups={aura={},cdm={}}
+ if lab.Native then for slot=0,31 do if slot<16 and lab.Native.clearIndependentAura then lab.Native.clearIndependentAura(slot) elseif lab.Native.resetIndependent then lab.Native.resetIndependent(slot) end end end
+ for _,entry in ipairs(plan.entries) do
+  if entry.index>16 then return nil,P.revision end
+  local row=entry.row; local value,why=0,1
+  if entry.enabled then
+   if entry.kind=="aura" then
+    if lab.Native and lab.Native.selectIndependentAura and lab.Native.selectIndependentAura(row,entry.index-1) then value,why=0,9 else value,why=activeAura(row) end
+   else value,why=activeCDM(row,true,15+entry.index) end
+  end
+  local flags=entry.kind=="aura" and ((row.unit=="target" and 1 or 0)+(row.filter=="HARMFUL" and 2 or 0)+(row.mode=="threshold" and 4 or row.mode=="unresolved" and 8 or 0)) or (row.category or 0)
+  groups[entry.kind][entry.index]={kind=entry.kind=="aura" and 1 or 2,enabled=entry.enabled==true,status=value,flags=flags,reason=why,spellID=row.spellID or 0,cooldownID=row.cooldownID or 0,threshold=row.threshold or 0}
+ end
+ return groups,P.revision
+end
+activeAura=function(row)
  if row.mode=="unresolved" or row.unit~="player" or row.mode~="presence" then return 0,2 end
  if type(C_UnitAuras)~="table" or type(C_UnitAuras.GetPlayerAuraBySpellID)~="function" then return 0,4 end
  local ok,raw=pcall(C_UnitAuras.GetPlayerAuraBySpellID,row.spellID)

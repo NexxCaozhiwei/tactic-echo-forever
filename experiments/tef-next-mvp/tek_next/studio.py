@@ -25,7 +25,8 @@ from editors import RowEditor
 from inspector import Inspector
 from maintenance_preview import preview as preview_maintenance, aura_candidate, cdm_state
 from input_protection import InputProtection
-from maintenance_dispatch import SingleAttempt, attempt_once
+from maintenance_dispatch import SingleAttempt, attempt_once, arcane_only_config
+from arcane_diagnostic import describe as describe_arcane
 from maintenance_lease import MaintenanceLease, formal_tek_clear
 from maintenance_journal import PendingJournal
 from observation_presenter import observation_summary, current_actions
@@ -43,6 +44,7 @@ class Draft:
         self.saved = {'version': 1, 'workspace_name': '我的工作区'}
         self.error = None
         self.imported = None
+        self.saved_imported = None
         if self.path.exists():
             try:
                 if self.path.stat().st_size>32*1024*1024: raise ValueError('工作区文件过大')
@@ -53,6 +55,7 @@ class Draft:
                     imported=decode_payload(value['imported'])
                     if not isinstance(imported,dict): raise ValueError('导入配置格式无效')
                     self.imported=imported
+                    self.saved_imported=copy.deepcopy(imported)
                 self.saved = value
             except (OSError, ValueError, TypeError, RecursionError) as exc:
                 self.error = str(exc)
@@ -78,6 +81,7 @@ class Draft:
         finally:
             if tmp and os.path.exists(tmp): os.unlink(tmp)
         self.saved = value
+        self.saved_imported=copy.deepcopy(self.imported)
         self.name = name
 
     def cancel(self):
@@ -159,7 +163,7 @@ class App:
             ttk.Label(page,text='选择左侧方案；编辑仅影响实验草稿，保存工作区后生效。',foreground=MUTED).pack(anchor='w',pady=8)
         self.inspector=Inspector(right,self.commit_inspector); self.inspector.pack(fill='both',expand=True)
         self.tabs.bind('<<NotebookTabChanged>>',self.on_tab_changed)
-        bottom=ttk.Frame(root,padding=(10,4)); bottom.pack(fill='x',side='bottom'); self.bottom=bottom
+        bottom=ttk.Frame(root,padding=(10,4)); bottom.pack(fill='x',side='bottom',before=body); self.bottom=bottom
         self.status=ttk.Label(bottom,text='AP：未连接    |    协议：未确认    |    最后有效时间：无',foreground=MUTED); self.status.pack(side='left')
         ttk.Button(bottom,text='诊断 ▸',command=self.toggle).pack(side='right')
         self.diag=ttk.Frame(root,padding=8)
@@ -173,6 +177,8 @@ class App:
         ttk.Button(run_bar,text='停止增益实验',command=self.stop_maintenance).pack(side='left',padx=4)
         ttk.Button(run_bar,text='核查后解除旧锁定',command=self.clear_maintenance_lock).pack(side='left',padx=4)
         self.maintenance_status=ttk.Label(run_bar,text='增益实验：已停止',foreground=MUTED); self.maintenance_status.pack(side='left',padx=6)
+        self.arcane_label=ttk.Label(self.diag,text='奥术智慧专项：等待公开观察',justify='left',foreground=MUTED,wraplength=1200)
+        self.arcane_label.pack(anchor='w')
         self.diag_text=ttk.Label(self.diag,text='观察尚未启动；等待有效公开数据。\n原版配置可导入实验草稿，不会回写游戏。',justify='left',foreground=MUTED)
         self.diag_text.pack(anchor='w')
         self.config_label=ttk.Label(self.diag,text='配置观察：等待数据',justify='left',foreground=MUTED,wraplength=1000); self.config_label.pack(anchor='w')
@@ -194,7 +200,8 @@ class App:
             if config!=(current.get('maintenance') or {}).get('MAGE'): raise ValueError('增益草稿有未保存修改')
             if not formal_tek_clear(): raise ValueError('正式 TEK 正在运行或进程状态未知')
             if self.maintenance_journal.exists(): raise ValueError('存在未关联的旧尝试，请先核查并解除锁定')
-            if not self.maintenance_run.arm(config,'MAGE'): raise ValueError(self.maintenance_run.reason)
+            scoped=arcane_only_config(config)
+            if not self.maintenance_run.arm(scoped,'MAGE'): raise ValueError(self.maintenance_run.reason)
             if not self.maintenance_lease: self.maintenance_lease=MaintenanceLease()
             if not self.maintenance_lease.acquire(): raise ValueError('另一实验实例已启用增益输入')
             self.maintenance_audit=SessionLog(self.draft.path.parent/'maintenance-audit',max_bytes=1024*1024)
@@ -314,6 +321,11 @@ class App:
                 self.update_maintenance_preview()
                 actions=current_actions(status,fields)
                 if status=='VALID' and isinstance(fields,dict): self.tick_maintenance(fields,actions)
+                imported=self.draft.saved_imported or {}
+                config=(imported.get('maintenance') or {}).get('MAGE') if isinstance(imported,dict) else None
+                visual=self.observer.visual_observations if status=='VALID' else ()
+                lines=describe_arcane(fields if status=='VALID' else None,actions,visual,config,self.maintenance_journal.exists(),time.monotonic(),self.maintenance_run.phase,self.maintenance_run.reason)
+                self.arcane_label.config(text='\n'.join(lines))
                 if actions!=self.observed_actions:
                     self.observed_actions=actions; self.refresh_library()
                     if self.selected_plan:

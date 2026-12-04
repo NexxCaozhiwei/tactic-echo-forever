@@ -12,6 +12,28 @@ local ready,attempted,world=false,false,false
 local stage="等待进入世界"
 local probeCells,probeButtons,probeContainers={},{},{}
 local cdmCells,cdmBars={},{}
+local independentCells,independentButtons,independentGates={},{},{}
+local independentKeys={}
+local function independentPosition(item,slot)
+    local offset=1664+slot
+    item:ClearAllPoints(); item:SetSize(cell,cell)
+    item:SetPoint("TOPLEFT",host,"TOPLEFT",(offset%32)*cell,-math.floor(offset/32)*cell)
+end
+for slot=0,31 do
+    local t=host:CreateTexture(nil,"BACKGROUND"); independentPosition(t,slot)
+    t:SetColorTexture(128/255,128/255,128/255,1); independentCells[slot]=t
+end
+function N.resetIndependent(slot)
+    local t=independentCells[slot]
+    if t then t:SetColorTexture(128/255,128/255,128/255,1) end
+end
+function N.paintIndependentBoolean(slot,value)
+    local t=independentCells[slot]
+    if not t or type(C_CurveUtil)~="table" or type(C_CurveUtil.EvaluateColorFromBoolean)~="function" or type(CreateColor)~="function" then return false end
+    local ok=pcall(function() local c=C_CurveUtil.EvaluateColorFromBoolean(value,CreateColor(40/255,1,40/255,1),CreateColor(1,40/255,40/255,1)); t:SetColorTexture(c:GetRGBA()) end)
+    if not ok then N.resetIndependent(slot) end
+    return ok
+end
 -- 配置分页的独立颜色格，身份及绘制结果由字节扩展绑定心跳。
 local configuredCell
 local configuredAuraCell
@@ -63,6 +85,8 @@ local function status(value)
 end
 function N.layout(units)
     cell=lab.PixelGeometry.Layout.matrixCell*units
+    for slot,t in pairs(independentCells) do independentPosition(t,slot) end
+    for slot,buttons in pairs(independentButtons) do for _,button in ipairs(buttons) do independentPosition(button,slot) end end
     configuredPosition(); configuredAuraPosition(configuredAuraCell)
     for _,button in pairs(configuredAuraButtons) do configuredAuraPosition(button) end
     for i,t in ipairs(bases) do position(t,i) end
@@ -175,6 +199,46 @@ local function outsideCombat()
     return valid and result
 end
 -- 每个已用身份最多创建一次容器，达到上限后拒绝新增；不在战斗中创建。
+function N.selectIndependentAura(row,slot)
+    if not ready or not world or type(row)~="table" or not independentCells[slot] or slot<0 or slot>15 then return false end
+    if row.unit~="player" or row.mode~="presence" or (row.filter~="HELPFUL" and row.filter~="HARMFUL") then return false end
+    local key=table.concat({row.spellID,row.unit,row.filter,row.mode},":")
+    if independentKeys[slot]~=key then
+        if independentGates[slot] then
+            local ok=pcall(independentGates[slot].SetAlpha,independentGates[slot],0)
+            if not ok then return false end
+            independentGates[slot]=nil; independentButtons[slot]=nil; independentKeys[slot]=nil
+        end
+        if not outsideCombat() or configuredAuraCount>=configuredAuraLimit then return false end
+        configuredAuraCount=configuredAuraCount+1
+        local ok,gate=pcall(function()
+            local wrapper=CreateFrame("Frame",nil,host); wrapper:SetAllPoints(host); wrapper:SetAlpha(0)
+            local c=CreateFrame("AuraContainer",nil,wrapper,"CustomAuraContainerTemplate")
+            c:SetAllPoints(wrapper); c:SetUnit("player")
+            local buttons={}; independentButtons[slot]=buttons
+            c:AddAuraSlot("tef_independent_"..configuredAuraCount,row.filter,{
+                candidateFilters={includeSpellIDs={[row.spellID]=true}},
+                sortMethod=AuraContainerSortMethod.ExpirationOnly,sortDirection=AuraContainerSortDirection.Reverse,
+                initializeFrame=function(button)
+                    buttons[#buttons+1]=button; button:EnableMouse(false); independentPosition(button,slot)
+                    local icon=button:GetIcon(); if icon then icon:Hide() end
+                    local t=button:CreateTexture(nil,"OVERLAY"); t:SetAllPoints(button); t:SetColorTexture(40/255,1,40/255,1)
+                end})
+            c:SetEnabled(true); if type(c.UpdateAllAuras)~="function" then error("AURA_REFRESH_UNAVAILABLE") end
+            c:UpdateAllAuras(); return wrapper
+        end)
+        if not ok or not gate then return false end
+        independentKeys[slot]=key; independentGates[slot]=gate
+    end
+    local ok=pcall(independentGates[slot].SetAlpha,independentGates[slot],1)
+    if not ok then return false end
+    independentCells[slot]:SetColorTexture(1,40/255,40/255,1)
+    return true
+end
+function N.clearIndependentAura(slot)
+    N.resetIndependent(slot)
+    if independentGates[slot] then pcall(independentGates[slot].SetAlpha,independentGates[slot],0) end
+end
 function N.resetConfiguredAura()
     paint(configuredAuraCell,colors.unknown)
     if configuredAuraSelected then

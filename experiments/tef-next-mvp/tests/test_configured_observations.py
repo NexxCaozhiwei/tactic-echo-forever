@@ -5,9 +5,46 @@ from PIL import Image
 from test_runtime import runtime
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tek_lab'))
 from protocol import decode
-from configured_observations import ConfiguredObservations, attach_native
+from configured_observations import ConfiguredObservations, IndependentVisuals, attach_native
 
 ROOT=Path(__file__).resolve().parents[1]/'TEF_State_Lab'
+
+def test_independent_visual_requires_distinct_frames_and_identity():
+    cache=IndependentVisuals()
+    row={'kind':1,'enabled':True,'spellID':10157,'cooldownID':0,'flags':0,'threshold':0,'reason':9}
+    blank={'kind':0,'enabled':False,'spellID':0,'cooldownID':0,'flags':0,'threshold':0,'reason':0}
+    def frame(tick,first=row,color='MATCHED'):
+        return SimpleNamespace(session=1,tick=tick,configured_observation=(7,),independent_quality='VALID',independent_slots=(first,)+(blank,)*31,independent_visual=(color,)+('UNKNOWN',)*31)
+    assert cache.update(frame(1))=={}
+    assert cache.update(frame(1))=={}
+    assert cache.update(frame(2))=={}
+    assert cache.update(frame(3))=={0:'MATCHED'}
+    changed=dict(row,spellID=22783)
+    assert cache.update(frame(4,changed))=={}
+    assert cache.update(frame(5,changed,'UNKNOWN'))=={}
+
+def test_independent_slots_are_decoded_from_actual_lua_frame():
+    lua=runtime()
+    for name in ('Observation/ObservationValidator.lua','Config/ProfileManager.lua','Observation/ObservationManager.lua','Config/CharacterProfile.lua','Observation/ActiveObservationPlan.lua','Observation/IndependentSlots.lua'):
+        lua.execute('assert(loadstring(...))("TEF_State_Lab",lab)',(ROOT/name).read_text(encoding='utf-8-sig'))
+    lua.execute('''
+      local p=lab.Config.defaultProfile("MAGE")
+      p.aura={{spellID=10157,unit="player",filter="HELPFUL",mode="presence",enabled=true,priority=50}}
+      assert(lab.CharacterProfile.write("MAGE",p))
+      C_UnitAuras={GetPlayerAuraBySpellID=function(id) return {spellId=id,isHelpful=true} end}
+      frames[1].scripts.OnUpdate(frames[1],0.1)
+    ''')
+    image=Image.new('RGB',(32,54))
+    for i in range(1728):
+        value=lua.globals().colors[i+1]
+        image.putpixel((i%32,i//32),(value,255-value,(value%16)*17))
+    obs=decode(image,1)
+    assert obs.independent_quality=='VALID'
+    assert len(obs.arcane_qualification)==8
+    assert obs.independent_slots[0]['spellID']==10157 and obs.independent_slots[0]['status']==1
+    assert obs.independent_slots[16]['kind']==0
+    image.putpixel((1184%32,1184//32),(0,0,0))
+    assert decode(image,1).independent_quality=='INVALID'
 
 def test_lua_pixels_decode_configured_identity_and_state():
     lua=runtime()

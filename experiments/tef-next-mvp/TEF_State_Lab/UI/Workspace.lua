@@ -330,7 +330,7 @@ refresh=function()
  elseif page==4 then
   details=""
  elseif page==5 then
-  details="当前实验信号：Format 9，32 × 37，共 1184 格。\n"
+  details="当前实验信号：Format 9 基础帧及独立槽扩展，32 × 54，共 1728 格。\n"
    .."每格 3 × 3 物理像素；客户区坐标 16、128。\n"
    .."现有显示／隐藏命令保持原行为，隐藏不等于关闭本窗口。\n\n"
    .."候选预览（仅算术模拟，不绘制信号）：\n"

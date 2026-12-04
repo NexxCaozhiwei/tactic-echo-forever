@@ -3,6 +3,15 @@ from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tek_next'))
 from maintenance_dispatch import SingleAttempt
 
+def test_arcane_specialist_scope_preserves_saved_plan():
+    from maintenance_dispatch import arcane_only_config
+    config,fields,actions=data()
+    config['rows']={1:{'spellID':22783,'enabled':True},2:config['rows'][1]}
+    scoped=arcane_only_config(config)
+    assert list(config['rows'])==[1,2] and scoped['rows'][1]['spellID']==10157
+    scoped['rows'][1]['enabled']=False
+    assert config['rows'][2]['enabled'] is True
+
 def data():
     config={'enabled':True,'rows':{1:{'spellID':10157,'enabled':True,'strategies':{1:{'mode':'use','conditions':{1:{'kind':'cdmBuff','value':False,'spellID':10157}}}}}}}
     record={'index':1,'revision':1,'kind':'cdm','flags':2,'cooldownID':199349,'spellID':10157,'enabled':True,'value':False,'quality':'PUBLIC','observed_at':10.0}
@@ -72,6 +81,26 @@ def test_dispatch_late_condition_change_never_sends():
     result,_=attempt_once(run,fields,actions,10.2,Protection(),lambda:('VALID','',changed),lambda:10.2,lambda _:True,lambda:True)
     assert result is None and run.phase=='ARMED'
 
+def test_final_recheck_records_specific_state_changes_without_sending():
+    from maintenance_dispatch import attempt_once
+    from types import SimpleNamespace
+    import copy
+    config,fields,actions=data(); fields['动作目录']=actions; fields['采集帧身份']['bounds']=(0,0,100,100)
+    run=SingleAttempt(); assert run.arm(config,'MAGE')
+    class Protection:
+        dispatcher=SimpleNamespace(dispatch=lambda _: (_ for _ in ()).throw(AssertionError('禁止发送')))
+        def preflight(self,binding): return object(),'ok'
+        def observe_frame(self,*args,**kwargs): return True
+        def recheck(self,permit): return True,'ok'
+    changed=copy.deepcopy(fields); changed['当前精确技能资格']={}
+    frames=iter([('VALID','',fields),('VALID','',changed)])
+    sent,reason=attempt_once(run,fields,actions,10.2,Protection(),lambda:next(frames),lambda:10.2,lambda _:True,lambda:True)
+    assert sent is False and '未发送' in reason and run.phase=='LOCKED'
+    diag=run.diagnostic
+    assert diag['stage']=='末次复核' and '可用性' in diag['detail']
+    assert diag['before']['known_ready'] is True and diag['after']['known_ready'] is None
+    assert diag['before']['cdm'][0]['cooldownID']==199349 and diag['after']['cdm'][0]['age_ms']==200.0
+
 def test_dispatch_protection_failure_or_uncertain_partial_send_locks():
     from maintenance_dispatch import attempt_once
     from types import SimpleNamespace
@@ -127,7 +156,8 @@ def test_input_blocked_when_conditions_change_during_audit():
         def recheck(self,permit): return True,'ok'
     result,reason=attempt_once(run,fields,actions,10.2,Protection(),lambda:next(values),lambda:10.2,lambda _:True,lambda:True)
     assert result is False and run.phase=='LOCKED' and '未发送' in reason
-    assert run.diagnostic=={'stage':'末次复核','category':'条件不满足','detail':'没有符合策略的增益'}
+    assert {k:run.diagnostic[k] for k in ('stage','category','detail')}=={'stage':'末次复核','category':'条件不满足','detail':'没有符合策略的增益'}
+    assert run.diagnostic['before']['cdm'][0]['value'] is False and run.diagnostic['after']['cdm'][0]['value'] is True
 
 def test_recheck_preserves_unknown_reason_without_sending():
     from maintenance_dispatch import attempt_once
