@@ -1,0 +1,6 @@
+## Interface: 16001
+## Title: TEF Format 10 Probe
+## Notes: 独立模拟帧与颜色验证，检测旧实验插件并互斥
+## Version: 0.1
+Format10Codec.lua
+Probe.lua

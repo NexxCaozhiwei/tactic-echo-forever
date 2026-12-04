@@ -1,5 +1,7 @@
 # TEFN AP 协议审计
 
+> 历史审计：本文以当时 32×37 布局为依据，部分格位及容量描述已过时。当前源码为 32×54；最新布局和容量比较见 [AP 协议规范](AP_PROTOCOL_SPEC.md)。下文历史风险及验证边界保留原样。
+
 ## 当前发送和接收
 
 实际布局以 [Core.lua](../TEF_State_Lab/Core.lua)、[PixelGeometry.lua](../TEF_State_Lab/PixelGeometry.lua)、[protocol.py](../tek_lab/protocol.py) 和 [visual_colors.py](../tek_lab/visual_colors.py) 为准。实验矩阵扩展为32×37＝1184格，每格3×3物理像素，96×111像素；客户区固定坐标16、128。原35行布局和基础帧仍保留，新增两行为事件队列。实验插件刷新目标为0.05秒；根据用户要求，桌面观察目标周期为0.02秒。实际间隔受帧率、系统调度、图像采集和处理耗时影响，须查看实测日志。

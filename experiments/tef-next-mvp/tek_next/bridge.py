@@ -26,6 +26,7 @@ WOW_EXECUTABLES = frozenset(('wow.exe','wowb.exe','wowclassic.exe','wowclassicb.
 SAMPLE_INTERVAL_SECONDS=0.020
 from binding_codes import KEY_CODES, binding_from_token
 from public_skill_state import public_skill_state
+from format10_observer import Format10Observer
 
 def key_label(token):
     if type(token) is not int or not 0<=token<256: return None
@@ -119,7 +120,8 @@ def library(plans):
 
 
 class Observer:
-    def __init__(self,log_directory=None):
+    def __init__(self,log_directory=None,protocol=9):
+        self.protocol=protocol
         self.events=queue.Queue(maxsize=1); self.stop_event=threading.Event(); self.thread=None; self.visual_observations=(); self.latest=None; self.log_directory=log_directory; self.log=None
     def post(self,value):
         self.latest=value
@@ -140,6 +142,39 @@ class Observer:
         self.stop_event.clear(); self.thread=threading.Thread(target=self.run,daemon=True); self.thread.start()
     def stop(self): self.stop_event.set(); self.visual_observations=(); self.latest=None
     def run(self):
+        return self.run_format10() if self.protocol==10 else self.run_format9_archived()
+    def run_format10(self):
+        reader=Format10Observer(); previous=None
+        try: capture=GDIMatrixCapture(); backend='gdi'
+        except Exception: capture=None; backend='pillow'
+        if self.log: self.log.write('observe_start',note='Format 10 观察；模拟帧不授权输入',target_interval_ms=20,protocol=10)
+        try:
+            while not self.stop_event.is_set():
+                try:
+                    rect=game_window()
+                    if not rect: reader.reset(); result=('DISCONNECTED','未发现可见游戏窗口',None)
+                    else:
+                        x=rect[0]+MATRIX_X; y=rect[1]+MATRIX_Y; s=MATRIX_CELL
+                        if x+160*s>rect[2] or y+16*s>rect[3]: raise ValueError('游戏客户区小于 Format 10 矩阵')
+                        bounds=(x,y,x+160*s,y+16*s)
+                        if capture is not None:
+                            try: image=capture.capture(bounds)
+                            except Exception: capture=None; backend='pillow'; image=ImageGrab.grab(bbox=bounds,all_screens=True)
+                        else: image=ImageGrab.grab(bbox=bounds,all_screens=True)
+                        result=reader.read(image,s,time.monotonic())
+                    self.visual_observations=(); self.post(result)
+                    signature=result[0]
+                    if self.log and signature!=previous:
+                        self.log.write('format10_quality',status=signature,reason=result[1],backend=backend)
+                        previous=signature
+                except Exception as exc:
+                    reader.reset(); self.visual_observations=(); self.post(('INVALID','Format 10 读取失败：'+str(exc),None))
+                    if self.log and previous!='INVALID': self.log.write('format10_quality',status='INVALID',reason=type(exc).__name__); previous='INVALID'
+                self.stop_event.wait(SAMPLE_INTERVAL_SECONDS)
+        finally:
+            if capture is not None and hasattr(capture,'close'): capture.close()
+            if self.log: self.log.write('observe_stop',protocol=10)
+    def run_format9_archived(self):
         store=StateStore()
         configured=ConfiguredObservations(); independent_visuals=IndependentVisuals()
         names=NameCatalog()

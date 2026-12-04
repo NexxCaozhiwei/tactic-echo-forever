@@ -35,6 +35,7 @@ from plan_model import sequence, replace_group
 from plan_exchange import dumps as export_pack, loads as import_pack, bundle_from_db, apply_bundle, parse_json, decode_payload, MAX_BYTES
 from tef_share import loads as load_tef_code, dumps as dump_tef_code, validate_plan, validate_policy, validate_bundle
 from plan_model import replace_strategies
+from workspace_context import CLASSES, public_class, game_roots, discover_configs, class_plans
 
 BG, WHITE, BORDER, MUTED = '#f3f4f6', '#ffffff', '#d1d5db', '#6b7280'
 
@@ -91,7 +92,9 @@ class Draft:
 class App:
     def __init__(self, root, path=FILE):
         self.root, self.draft = root, Draft(path)
-        self.observer=Observer(Path(path).parent/'logs'); self.plans=[]; self.selected_plan=None; self.observed_actions=[]; self.library_entries=[]; self.observed_fields=None
+        self.observer=Observer(Path(path).parent/'logs',protocol=10); self.plans=[]; self.selected_plan=None; self.observed_actions=[]; self.library_entries=[]; self.observed_fields=None
+        self.current_class=None; self.game_root=self.draft.saved.get('game_root'); self.browse_class=self.draft.saved.get('browse_class','自动'); self.last_plans=copy.deepcopy(self.draft.saved.get('last_plans',{}))
+        if not isinstance(self.last_plans,dict): self.last_plans={}
         self.undo_stack=[]; self.redo_stack=[]; self._selected_row_id=None; self.protection=None; self.maintenance_run=SingleAttempt(); self.maintenance_config=None; self.maintenance_lease=None; self.maintenance_audit=None; self.maintenance_journal=PendingJournal(); self.maintenance_last_block=None
         root.protocol('WM_DELETE_WINDOW', self.close)
         root.title('TEK Next · 战术配置工作台（候选版）')
@@ -115,6 +118,10 @@ class App:
         left=ttk.Frame(body, padding=8, width=210); middle=ttk.Frame(body, padding=8); right=ttk.Frame(body, padding=10, width=430)
         body.add(left, weight=1); body.add(middle, weight=3); body.add(right, weight=2)
         ttk.Label(left, text='工作区', font=('Microsoft YaHei UI', 12, 'bold')).pack(anchor='w', pady=(0,7))
+        self.class_status=ttk.Label(left,text='当前职业：未知',foreground=MUTED); self.class_status.pack(anchor='w')
+        self.class_choice=tk.StringVar(value=self.browse_class)
+        self.class_selector=ttk.Combobox(left,textvariable=self.class_choice,values=('自动','全部',*CLASSES.values()),state='readonly',width=18)
+        self.class_selector.pack(fill='x'); self.class_selector.bind('<<ComboboxSelected>>',self.change_browse_class)
         self.name = tk.StringVar(value=self.draft.name)
         ttk.Entry(left, textvariable=self.name).pack(fill='x')
         ttk.Label(left, text='方案', font=('Microsoft YaHei UI', 12, 'bold')).pack(anchor='w', pady=(20,6))
@@ -126,6 +133,7 @@ class App:
         ttk.Button(controls,text='启用／停用',command=self.toggle_plan).pack(side='left')
         ttk.Button(controls,text='设为草稿使用',command=self.select_active_plan).pack(side='left')
         ttk.Button(left,text='一键导入原版 TEF_DB',command=self.import_original).pack(fill='x',pady=5)
+        ttk.Button(left,text='设置游戏目录',command=self.choose_game_root).pack(fill='x',pady=2)
         share=ttk.Menubutton(left,text='方案导入／导出'); menu=tk.Menu(share,tearoff=False)
         for title,command in (('导出当前方案（实验JSON）',lambda:self.export_plan(False)),('导出全部方案（实验JSON）',lambda:self.export_plan(True)),('导入实验方案包',self.import_plan),('导出原版方案码',lambda:self.share_code('plan')),('导出原版整包码',lambda:self.share_code('bundle')),('导出原版策略码',lambda:self.share_code('policy')),('导入原版分享码',lambda:self.share_code('import'))):
             menu.add_command(label=title,command=command)
@@ -184,6 +192,9 @@ class App:
         self.config_label=ttk.Label(self.diag,text='配置观察：等待数据',justify='left',foreground=MUTED,wraplength=1000); self.config_label.pack(anchor='w')
         self.quality_label=ttk.Label(self.diag,text='字段质量：等待数据',justify='left',foreground=MUTED,wraplength=1000); self.quality_label.pack(anchor='w')
         self.refresh_plans(); root.after(200,self.poll_observe)
+        if Path(path)==FILE and '--smoke-test' not in sys.argv:
+            root.after(500,self.start_observe)
+            if self.draft.imported is None and not self.draft.error: root.after(800,self.offer_migration)
         root.bind_all('<FocusIn>',self.focus_disarms,add='+')
         root.bind('<Control-s>',lambda e:self._shortcut(self.save)); root.bind('<Control-z>',lambda e:self._shortcut(self.undo)); root.bind('<Control-y>',lambda e:self._shortcut(self.redo))
         root.bind('<Control-d>',lambda e:self._shortcut(self.copy_row,True)); root.bind('<Delete>',lambda e:self._shortcut(self.delete_row,True))
@@ -310,11 +321,12 @@ class App:
                     else: self.protection.observe_frame(None,None,False)
                     _,protection_reason=self.protection.preflight('F1')
                     self.protection_label.config(text='输入保护（F1示例）：'+protection_reason)
-                labels={'VALID':'已连接','WAITING':'等待心跳','DISCONNECTED':'未连接','STALE':'已过期','INVALID':'识别失败','SIMULATED':'模拟帧','INCOMPLETE':'区域不足'}
+                labels={'VALID':'已连接','WAITING':'等待心跳','DISCONNECTED':'未连接','STALE':'已过期','INVALID':'识别失败','SIMULATED':'模拟帧','UNSUPPORTED':'真实字段未接入','REPLAY':'帧序号倒退','INCOMPLETE':'区域不足'}
                 self.ap_label.config(text='● AP '+labels.get(status,status),foreground='#16813b' if status=='VALID' else MUTED)
-                self.status.config(text='AP：'+labels.get(status,status)+' | 协议：'+('Format 9' if status=='VALID' else '未确认')+' | '+reason)
+                self.status.config(text='AP：'+labels.get(status,status)+' | 协议：'+('Format 10' if 'Format 10' in reason else '未确认')+' | '+reason)
                 shown={k:v for k,v in fields.items() if k not in ('动作目录','字段质量诊断')} if status=='VALID' and isinstance(fields,dict) else None
                 self.observed_fields=shown if status=='VALID' else None
+                self.update_current_class(status,fields)
                 config_text,quality_text=observation_summary(status,fields,labels)
                 self.config_label.config(text=config_text); self.quality_label.config(text=quality_text)
                 self.diag_text.config(text=('公开字段：'+str(shown)+'；动作目录：'+str(len(fields.get('动作目录',[])))+'项') if shown is not None else ('观察状态：'+labels.get(status,status)+'；'+reason))
@@ -334,8 +346,15 @@ class App:
         except queue.Empty: pass
         self.root.after(200,self.poll_observe)
     def import_original(self):
-        roots=(Path(r'E:\World of Warcraft\_forever_\WTF\Account'),Path(r'C:\Program Files (x86)\World of Warcraft\_forever_\WTF\Account'))
-        candidates=[file for root in roots if root.exists() for file in root.glob('*/SavedVariables/Tactic Echo Forever.lua')]
+        if self.draft.imported!=self.draft.saved_imported:
+            choice=messagebox.askyesnocancel('未保存草稿','导入会替换当前草稿。选择“是”先保存，“否”放弃草稿，“取消”保留草稿。',parent=self.root)
+            if choice is None: return
+            if choice:
+                try: self.draft.name=self.name.get(); self.draft.save()
+                except (OSError,ValueError) as exc: messagebox.showerror('保存失败',str(exc)); return
+        roots=game_roots(self.game_root)
+        candidates=discover_configs(roots)
+        if len(candidates)>1: messagebox.showinfo('发现多个账户','找到多个原版配置，请手动选择所需账户。',parent=self.root)
         path=str(candidates[0]) if len(candidates)==1 else filedialog.askopenfilename(title='选择原版 TEF_DB 文件',filetypes=[('Lua 配置','*.lua')])
         if not path: return
         try:
@@ -344,8 +363,19 @@ class App:
             self.draft.imported=data; self.refresh_plans()
             messagebox.showinfo('导入完成','已导入原版配置草稿；请点击保存工作区。原文件不会被修改。')
         except (OSError,ValueError,TypeError,RecursionError) as exc: messagebox.showerror('导入失败',str(exc))
+    def offer_migration(self):
+        if self.draft.imported is None and not self.draft.error and messagebox.askyesno('首次使用','尚未保存方案。是否选择原版配置导入为实验草稿？原文件只读。',parent=self.root):
+            self.import_original()
+    def choose_game_root(self):
+        path=filedialog.askdirectory(title='选择包含 WTF 的游戏客户端目录',parent=self.root)
+        if not path: return
+        if not (Path(path)/'WTF'/'Account').is_dir(): messagebox.showerror('目录无效','未找到 WTF/Account，请选择实际客户端目录。',parent=self.root); return
+        self.game_root=path
+        self.draft_status.config(text='目录设置待保存')
     def refresh_plans(self):
-        self.plans=collections(self.draft.imported) if isinstance(self.draft.imported,dict) else []
+        all_plans=collections(self.draft.imported) if isinstance(self.draft.imported,dict) else []
+        token=self.current_class if self.browse_class=='自动' else None if self.browse_class=='全部' else self.browse_class
+        self.plans=class_plans(all_plans,token)
         self.tree.delete(*self.tree.get_children()); self.selected_plan=None
         for i,(kind,cls,scene,rows) in enumerate(self.plans):
             name=self.plan_name(kind,cls,scene)
@@ -353,6 +383,23 @@ class App:
         self.refresh_library()
         for table in self.tables.values(): table.delete(*table.get_children())
         self.refresh_plan_status()
+        target=self.last_plans.get(token) if token else None
+        if isinstance(target,list) and len(target)==3:
+            for i,p in enumerate(self.plans):
+                if list(p[:3])==target:
+                    self.tree.selection_set(str(i)); self.tree.see(str(i)); self.select_plan(); break
+    def change_browse_class(self,event=None):
+        value=self.class_choice.get()
+        if value not in ('自动','全部',*CLASSES.values()): return
+        self.browse_class=value; self.refresh_plans()
+    def update_current_class(self,status,fields):
+        token=public_class(status,fields)
+        self.class_status.config(text='当前职业：'+(token or '未知'))
+        if token is not None and token!=self.current_class:
+            self.current_class=token
+            if self.browse_class=='自动': self.refresh_plans()
+        elif token is None and status!='VALID':
+            self.current_class=None
     def export_plan(self,all_plans):
         if self.draft.imported is None: messagebox.showerror('无法导出','请先导入原版配置。'); return
         if not all_plans and not self.selected_plan: messagebox.showerror('无法导出','请选择方案。'); return
@@ -474,11 +521,13 @@ class App:
     def refresh_library(self):
         self.library.delete(0,'end'); query=self.search.get().strip().lower(); self.library_entries=[]
         entries=[{'kind':'spell','id':item['spellID'],'name':item['name']} for item in library(self.plans)]
-        observed_names={a['id']:a.get('name') for a in self.observed_actions if a['kind'] in ('spell','macro') and a.get('name')}
+        browse=self.current_class if self.browse_class=='自动' else None if self.browse_class=='全部' else self.browse_class
+        actions=self.observed_actions if browse is None or (self.current_class and browse==self.current_class) else []
+        observed_names={a['id']:a.get('name') for a in actions if a['kind'] in ('spell','macro') and a.get('name')}
         for entry in entries:
             if entry['name']=='名称未知' and entry['id'] in observed_names: entry['name']=observed_names[entry['id']]
         seen={(x['kind'],x['id']) for x in entries}
-        for action in self.observed_actions:
+        for action in actions:
             key=(action['kind'],action['id'])
             if key not in seen:
                 seen.add(key); entries.append({'kind':action['kind'],'id':action['id'],'name':action.get('name') or '名称未知'})
@@ -517,6 +566,7 @@ class App:
         self.selected_plan=self.plans[int(choice[0])]
         self._selected_row_id=None; self.inspector.show(None)
         kind,cls,scene,rows=self.selected_plan
+        self.last_plans[cls.split(':')[0]]=[kind,cls,scene]
         if kind=='列表循环': self.draft.imported['classProfiles'][cls].setdefault(scene,rows)
         elif kind=='优先级推荐': self.draft.imported['apl']['custom'][cls[:-5]].setdefault(scene,rows)
         elif kind=='增益与紧急':
@@ -903,10 +953,12 @@ class App:
         else: self.diag.pack(fill='x',before=self.bottom)
     def save(self):
         self.draft.name=self.name.get()
+        self.draft.saved['browse_class']=self.browse_class; self.draft.saved['last_plans']=copy.deepcopy(self.last_plans); self.draft.saved['game_root']=self.game_root
         try: self.draft.save(); self.name.set(self.draft.name); self.draft_status.config(text='草稿已保存'); messagebox.showinfo('保存工作区','实验工作区和导入方案草稿已保存；原版配置未修改。')
         except (OSError, ValueError) as e: messagebox.showerror('保存失败',str(e))
     def cancel(self):
         if self.maintenance_run.phase=='ARMED': self.stop_maintenance()
+        self.game_root=self.draft.saved.get('game_root'); self.browse_class=self.draft.saved.get('browse_class','自动'); self.class_choice.set(self.browse_class); self.last_plans=copy.deepcopy(self.draft.saved.get('last_plans',{}))
         self.draft.cancel(); self.name.set(self.draft.name); self.undo_stack.clear(); self.redo_stack.clear(); self._selected_row_id=None; self.inspector.show(None); self.refresh_plans(); self.draft_status.config(text='草稿已保存')
 
 def _record_mutation(method):

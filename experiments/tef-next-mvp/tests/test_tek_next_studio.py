@@ -49,6 +49,21 @@ def test_window_and_diagnostics(tmp_path,tk_session):
         app.name.set('未保存'); app.cancel(); assert app.name.get() == '我的工作区'
     finally: root.destroy()
 
+def test_auto_class_switch_preserves_drafts_and_disconnect(tmp_path,tk_session):
+    root=tk.Toplevel(tk_session); root.withdraw()
+    try:
+        app=studio.App(root,tmp_path/'data.json')
+        app.draft.imported={'classProfiles':{'MAGE:base':{'single':{1:{'name':'草稿','spellID':133}}},'PALADIN:base':{'single':{}}}}
+        app.refresh_plans(); app.update_current_class('VALID',{'职业':8})
+        assert all(p[1]=='MAGE:base' for p in app.plans)
+        app.update_current_class('DISCONNECTED',None)
+        assert app.draft.imported['classProfiles']['MAGE:base']['single'][1]['name']=='草稿'
+        app.update_current_class('VALID',{'职业':2})
+        assert all(p[1]=='PALADIN:base' for p in app.plans)
+        app.update_current_class('VALID',{'职业':8})
+        assert app.draft.imported['classProfiles']['MAGE:base']['single'][1]['name']=='草稿'
+    finally: root.destroy()
+
 def test_inactive_group_tab_cannot_mutate_selected_plan(tmp_path,tk_session):
     root=tk.Toplevel(tk_session); root.withdraw()
     try:
