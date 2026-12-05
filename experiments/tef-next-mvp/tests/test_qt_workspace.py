@@ -1,0 +1,726 @@
+import json
+import os
+import sys
+from pathlib import Path
+import pytest
+os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
+pytest.importorskip('PySide6')
+pytest.importorskip('win32api')
+root=Path(__file__).resolve().parents[1]
+sys.path[:0]=[str(root/'tek_next'),str(root/'tek_lab')]
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication
+from bridge import encode
+from qt_prototype.workspace import Workspace
+from qt_prototype.workbench import Workbench
+from qt_prototype.condition_dialog import ConditionDialog
+
+@pytest.fixture(scope='module')
+def app(): return QApplication.instance() or QApplication([])
+
+def test_import_uses_independent_draft_and_preserves_unknown_fields(tmp_path):
+    original=tmp_path/'tk.json'; target=tmp_path/'qt'/'workspace.json'
+    data={'classProfiles':{'MAGE:base':{'single':{1:{'spellID':10157,'unknownField':{'x':7}}}}}}
+    original.write_text(json.dumps({'version':1,'workspace_name':'原始','imported':encode(data)}),encoding='utf8')
+    before=original.read_bytes(); w=Workspace(target); w.import_workspace(original)
+    assert w.dirty and w.plans()[0][3][1]['unknownField']=={'x':7}
+    w.save(); assert original.read_bytes()==before and not w.dirty
+    assert Workspace(target).data==data
+
+def test_save_validates_changed_sequences_but_preserves_existing_legacy(tmp_path):
+    w=Workspace(tmp_path/'workspace.json')
+    old={'classProfiles':{'MAGE:base':{'single':{1:{'spellID':10157,'strategies':{1:{'legacy':True}}}}}}}
+    w.data=__import__('copy').deepcopy(old); w.reference=__import__('copy').deepcopy(old)
+    w.data['classProfiles']['MAGE:base']['single'][1]['enabled']=False
+    w.save(); assert Workspace(w.path).data['classProfiles']['MAGE:base']['single'][1]['strategies']=={1:{'legacy':True}}
+    w.data['classProfiles']['MAGE:base']['single'][3]={'spellID':1}
+    with pytest.raises(ValueError,match='列表循环 / MAGE:base / single'): w.save()
+    assert Workspace(w.path).data['classProfiles']['MAGE:base']['single'].get(3) is None
+
+def test_qt_observation_does_not_create_input_or_overwrite_draft(app,tmp_path):
+    w=Workbench(tmp_path,observe=False); w.workspace.data={'classProfiles':{'MAGE:base':{'single':{1:{'spellID':10157}}}}}
+    w.workspace.saved={}; old=w.workspace.data.copy(); w.refresh_plans(); w.poll()
+    assert w.workspace.data==old and w.workspace.dirty and w.observer is None
+    assert w.protection is None and w.maintenance_run.phase=='STOPPED'
+    w.workspace.saved=w.workspace.data.copy(); w.close()
+
+def test_global_dispatch_toggle_starts_and_stops_the_selected_plan(app,tmp_path):
+    w=Workbench(tmp_path,observe=False)
+    w.selected=('优先级推荐','MAGE:base','single',{})
+    calls=[]
+    def start_priority():
+        calls.append('priority_start'); w.priority_active=True; w.dispatch_kind='priority'; w.sync_dispatch_toggle()
+    def stop_priority(reason='手动停止'):
+        calls.append(('stop',reason)); w.priority_active=False; w.sync_dispatch_toggle()
+    w.arm_priority_once=start_priority; w.stop_priority=stop_priority; w.sync_dispatch_toggle()
+    assert w.dispatch_toggle.isEnabled() and not w.dispatch_toggle.isChecked()
+    assert w.dispatch_toggle.text()=='启动优先级派发'
+    w.dispatch_toggle.click()
+    assert calls==['priority_start'] and w.dispatch_toggle.isChecked()
+    assert w.dispatch_toggle.text()=='停止派发'
+    w.dispatch_toggle.click()
+    assert calls[-1]==('stop','从工作台开关停止') and not w.dispatch_toggle.isChecked()
+    w.selected=('列表循环','MAGE:base','single',{}); w.sync_dispatch_toggle()
+    assert w.dispatch_toggle.text()=='启动列表循环'
+    w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
+
+def test_priority_single_attempt_observes_exact_cast_identity_but_keeps_lock(app,tmp_path):
+    from types import SimpleNamespace
+    from receipt_matcher import Attempt
+    from maintenance_journal import PendingJournal
+    class Audit:
+        error=None; stopped=False
+        def __init__(self): self.events=[]
+        def write(self,name,**data): self.events.append((name,data)); return True
+    w=Workbench(tmp_path,observe=False)
+    w.priority_run.phase='LOCKED'; w.priority_run.attempted=True
+    w.priority_run.attempted_spell_id=10157; w.priority_input_sent=True
+    w.priority_receipt=__import__('receipt_matcher').ReceiptMatcher()
+    assert w.priority_receipt.begin(Attempt('request-1',7,10,10157,100.0))
+    w.priority_receipt_epoch=4; w.priority_request_id='request-1'; w.priority_audit=Audit()
+    w.maintenance_journal=PendingJournal(tmp_path/'pending.json')
+    w.maintenance_journal.path.write_text('{"locked":true}',encoding='utf8')
+    guard=SimpleNamespace(epoch=lambda:4)
+    w.protection=SimpleNamespace(guard=guard)
+    start={'序号':11,'类型':3,'技能ID':10157,'施法身份':5}
+    success={'序号':12,'类型':8,'技能ID':10157,'施法身份':5}
+    fields={'采集帧身份':{'session':7},'施法事件观察':{'身份版本':2,'序号':11,'事件':[start]}}
+    w.tick_priority(fields,[]); assert w.priority_receipt.state=='PENDING'
+    fields['施法事件观察']={'身份版本':2,'序号':12,'事件':[start,success]}
+    w.tick_priority(fields,[])
+    assert w.priority_receipt.state=='SUCCEEDED'
+    assert w.maintenance_journal.exists()
+    assert any(event[0]=='priority_receipt_state' for event in w.priority_audit.events)
+    w.protection=None; w.workspace.saved=w.workspace.data; w.close()
+
+def test_row_edit_undo_and_empty_plan_insertion(app,tmp_path):
+    w=Workbench(tmp_path,observe=False)
+    w.browse='全部'; w.workspace.data={'classProfiles':{'MAGE:base':{'single':{1:{'spellID':10157,'name':'奥术智慧','unknown':42}}}}}
+    w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.refresh_plans()
+    w.plan_tree.setCurrentIndex(w.plan_model.index(0,0)); w.rows.setCurrentIndex(w.row_model.index(0,0))
+    w.update_field('enabled',False)
+    assert w.workspace.data['classProfiles']['MAGE:base']['single'][1]['unknown']==42
+    assert w.workspace.data['classProfiles']['MAGE:base']['single'][1]['enabled'] is False
+    w.undo(); assert 'enabled' not in w.workspace.data['classProfiles']['MAGE:base']['single'][1]
+    w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
+
+def test_strategy_save_preserves_unknown_existing_condition(app,tmp_path):
+    w=Workbench(tmp_path,observe=False); w.browse='全部'
+    condition={'kind':'legacy_unknown','extra':77}
+    w.workspace.data={'classProfiles':{'MAGE:base':{'single':{1:{'spellID':10157,'strategies':{1:{'mode':'use','conditions':{1:condition}}}}}}}}
+    w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.refresh_plans()
+    w.plan_tree.setCurrentIndex(w.plan_model.index(0,0)); w.rows.setCurrentIndex(w.row_model.index(0,0))
+    strategies={1:{'mode':'use','conditions':{1:condition,2:{'kind':'moving','value':False}}}}
+    w.save_strategies(strategies)
+    assert w.workspace.data['classProfiles']['MAGE:base']['single'][1]['strategies'][1]['conditions'][1]==condition
+    w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
+
+def test_condition_editor_does_not_invent_default_condition(app):
+    dialog=ConditionDialog(None); assert dialog.kind.currentData() is None
+    dialog.kind.setCurrentIndex(dialog.kind.findData('distance'))
+    dialog.minimum.setText('20'); dialog.maximum.setText('30'); dialog.accept_checked()
+    assert dialog.result_condition=={'kind':'distance','min':20,'max':30}
+
+def test_inline_condition_edits_known_value_and_preserves_selection(app,tmp_path):
+    import copy
+    w=Workbench(tmp_path,observe=False); w.browse='全部'
+    c={'kind':'distance','min':20,'max':30}
+    w.workspace.data={'classProfiles':{'MAGE:base':{'single':{1:{'spellID':10157,'strategies':{1:{'mode':'use','conditions':{1:c}}}}}}}}
+    w.workspace.saved=copy.deepcopy(w.workspace.data); w.refresh_plans()
+    w.plan_tree.setCurrentIndex(w.plan_model.index(0,0)); w.rows.setCurrentIndex(w.row_model.index(0,0))
+    w.strategy_tree.setCurrentIndex(w._condition_index_for_path((1,1)))
+    editor=w.inline_area.widget(); editor.controls['max'].setText('35'); editor.apply()
+    assert w.workspace.data['classProfiles']['MAGE:base']['single'][1]['strategies'][1]['conditions'][1]['max']==35
+    assert w.rows.currentIndex().isValid() and w.strategy_tree.currentIndex().isValid()
+    assert tuple(w.strategy_tree.currentIndex().data(Qt.ItemDataRole.UserRole))==(1,1)
+    w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
+
+def test_condition_dialog_preserves_skill_identity_when_hidden(app):
+    dialog=ConditionDialog(None,{'kind':'cdmBuff','value':False,'spellID':400588})
+    dialog.accept_checked(); assert dialog.result_condition['spellID']==400588
+
+def test_inline_condition_can_change_known_type_without_carrying_old_values(app):
+    from qt_prototype.inline_condition import InlineCondition
+    saved=[]; editor=InlineCondition({'kind':'cdmBuff','value':False,'spellID':400588},saved.append)
+    editor.kind.setCurrentIndex(editor.kind.findData('targetType'))
+    editor.apply(); assert not saved  # 类型改变后须先填写新条件参数
+    editor.target.setCurrentIndex(editor.target.findData('friendly'))
+    editor.apply()
+    assert saved==[{'kind':'targetType','target':'friendly'}]
+
+def test_workbench_strategy_preview_is_explicitly_read_only(app,tmp_path):
+    import copy, time
+    w=Workbench(tmp_path,observe=False); w.browse='全部'
+    w.workspace.data={'classProfiles':{'MAGE:base':{'single':{1:{'spellID':10157,'strategies':{1:{'mode':'use','conditions':{1:{'kind':'combat','value':False}}}}}}}}}
+    w.workspace.saved=copy.deepcopy(w.workspace.data); w.refresh_plans()
+    w.plan_tree.setCurrentIndex(w.plan_model.index(0,0)); w.rows.setCurrentIndex(w._row_index_for_path((1,)))
+    w.latest_fields={'观察帧时间':time.monotonic(),'战斗':1}
+    w.update_strategy_preview()
+    assert '不满足' in w.strategy_preview.text() and '不代表技能可用或可派发' in w.strategy_preview.text()
+
+def test_qt_maintenance_diagnostic_explains_format10_blockers(app,tmp_path):
+    import copy, time
+    w=Workbench(tmp_path,observe=False)
+    w.workspace.data={'maintenance':{'MAGE':{'enabled':True,'rows':{1:{'spellID':10157,'strategies':{1:{'mode':'use','conditions':{1:{'kind':'cdmBuff','spellID':10157,'value':False}}}}}}}}}
+    fields={'观察帧时间':time.monotonic(),'战斗':0,'移动':0,'环境观察原始页':{0:0},
+            'CDM观察':[{'slot':1,'enabled':True,'category':2,'spellID':10157,'cooldownID':199349,'value':False,'source':'PUBLIC','quality':'PUBLIC'}],
+            '动作目录':[{'kind':'spell','id':10157,'key':6,'learned':True,
+                         'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}]}
+    w.update_maintenance_diagnostic('MAGE',fields)
+    text=w.maintenance_diagnostic.toPlainText()
+    assert '策略、公开证据' in text or '策略满足' in text
+    assert '公开的已学／可用／资源资格未知' in text
+    assert '缺少输入保护要求的帧会话、序号或采集窗口身份' in text
+    assert '不代表输入保护通过或派发成功' in text
+    w.latest_fields=None; w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
+
+def test_condition_picker_search_groups_cover_every_supported_condition():
+    from qt_prototype.condition_dialog import KINDS, GROUPS
+    assert set(KINDS)=={kind for kinds in GROUPS.values() for kind in kinds}
+    dialog=ConditionDialog(None)
+    assert dialog.kind.isEditable()
+    assert all(dialog.kind.findData(kind)>=0 for kind in KINDS)
+    dialog.kind.setCurrentIndex(dialog.kind.findData('usable'))
+    assert '公开' in dialog.description.text()
+
+def test_drag_reorder_is_bounded_and_preserves_unknown_fields(app,tmp_path):
+    w=Workbench(tmp_path,observe=False); w.browse='全部'
+    w.workspace.data={'classProfiles':{'MAGE:base':{'single':{1:{'spellID':1,'extra':'甲'},2:{'spellID':2},3:{'spellID':3}}}}}
+    w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.refresh_plans(); w.plan_tree.setCurrentIndex(w.plan_model.index(0,0))
+    assert w.reorder_path((1,),(3,),True)
+    assert [r['spellID'] for r in w.selected[3].values()]==[2,3,1]
+    assert w.selected[3][3]['extra']=='甲' and not w.reorder_path((1,),(2,1),False)
+    w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
+
+def test_profession_bundle_includes_maintenance_and_roundtrips(app,tmp_path):
+    from tef_share import dumps, loads
+    w=Workbench(tmp_path,observe=False)
+    w.workspace.data={'classProfiles':{'MAGE:base':{'single':{}}},'maintenance':{'MAGE':{'rows':{1:{'spellID':10157,'enabled':True}}}}}
+    bundle=w.make_bundle('MAGE:base'); tag,decoded=loads(dumps('TEFBUNDLE',bundle))
+    assert tag=='TEFBUNDLE' and decoded['maintenance']['rows'][1]['spellID']==10157
+    w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
+
+def test_list_loop_mode_is_saved_only_to_workspace_draft(app,tmp_path):
+    import copy
+    w=Workbench(tmp_path,observe=False)
+    w.workspace.data={'classProfiles':{'MAGE:base':{'single':{1:{'spellID':101}}}},'loopMode':'none','loop':False}
+    w.workspace.saved=copy.deepcopy(w.workspace.data); w.refresh_plans()
+    w.plan_tree.setCurrentIndex(w.plan_model.index(0,0))
+    assert w.sequence_loop.isEnabled() and w.sequence_loop.currentData()=='none'
+    w.sequence_loop.setCurrentIndex(w.sequence_loop.findData('combat'))
+    assert w.workspace.data['loopMode']=='combat' and w.workspace.data['loop'] is True
+    assert w.workspace.saved['loopMode']=='none' and w.workspace.dirty
+    w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
+
+def test_list_loop_exact_success_receipt_advances_once_and_keeps_run_armed(app,tmp_path):
+    import copy
+    from types import SimpleNamespace
+    from receipt_matcher import Attempt, ReceiptMatcher
+    class Audit:
+        error=None; stopped=False
+        def __init__(self): self.events=[]
+        def write(self,name,**data): self.events.append((name,data)); return True
+    class Journal:
+        def resolve(self,*args): return True
+        def exists(self): return False
+    w=Workbench(tmp_path,observe=False)
+    rows={1:{'spellID':101},2:{'spellID':202}}
+    assert w.sequence_run.arm(rows,'normal')
+    w.dispatch_kind='sequence'; w.priority_active=True
+    w.priority_config=('MAGE','single',copy.deepcopy(rows))
+    w.selected=('列表循环','MAGE:base','single',copy.deepcopy(rows))
+    w.workspace.data={'classProfiles':{'MAGE:base':{'single':copy.deepcopy(rows)}}}
+    w.workspace.saved=copy.deepcopy(w.workspace.data)
+    w.priority_run.phase='LOCKED'; w.priority_run.attempted=True; w.priority_run.attempted_spell_id=101
+    w.priority_input_sent=True; w.priority_row_index=1; w.priority_request_id='request-1'; w.priority_receipt_epoch=4
+    w.priority_receipt=ReceiptMatcher(); assert w.priority_receipt.begin(Attempt('request-1',7,10,101,100.0))
+    w.priority_audit=Audit(); w.maintenance_journal=Journal()
+    w.protection=SimpleNamespace(guard=SimpleNamespace(epoch=lambda:4),started=True)
+    start={'序号':11,'类型':3,'技能ID':101,'施法身份':55}
+    success={'序号':12,'类型':8,'技能ID':101,'施法身份':55}
+    fields={'采集帧身份':{'session':7},'施法事件观察':{'身份版本':2,'序号':11,'事件':[start]}}
+    w.tick_sequence(fields,[]); assert w.priority_receipt.state=='PENDING'
+    fields['施法事件观察']={'身份版本':2,'序号':12,'事件':[start,success]}
+    w.tick_sequence(fields,[])
+    assert w.sequence_run.index==2 and w.sequence_run.step_successes==0
+    assert w.priority_active and w.priority_run.phase=='STOPPED'
+    assert any(name=='list_attempt_resolved' for name,_ in w.priority_audit.events)
+    w.protection=None; w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
+
+def test_visual_refresh_keeps_library_selection_and_draft(app,tmp_path):
+    import queue
+    w=Workbench(tmp_path,observe=False); w.browse='全部'
+    w.workspace.data={'classProfiles':{'MAGE:base':{'single':{1:{'spellID':10157,'name':'奥术智慧'}}}}}
+    w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.refresh_plans()
+    class Observer:
+        def __init__(self): self.events=queue.Queue(); self.stop_event=__import__('threading').Event()
+    w.observer=Observer()
+    action={'kind':'spell','id':10157,'name':'奥术智慧','key':17,'visual':{'范围内':True}}
+    w.observer.events.put(('OBSERVING','正常',{'职业':8,'动作目录':[action]})); w.poll()
+    index=w.library_model.index(0,0); w.library.setCurrentIndex(w.proxy.mapFromSource(index)); item=w.library_model.item(0,0)
+    action=dict(action,visual={'范围内':False}); w.observer.events.put(('OBSERVING','正常',{'职业':8,'动作目录':[action]})); w.poll()
+    assert w.library_model.item(0,0) is item and w.library.currentIndex().isValid() and not w.workspace.dirty
+    w.observer.events.put(('DISCONNECTED','未连接',None)); w.poll()
+    assert w.hud.class_name=='未知' and not w.workspace.dirty
+    w.observer=None; w.close()
+
+def test_plan_toggle_updates_only_draft_and_selection_is_read_only(app,tmp_path):
+    import copy
+    w=Workbench(tmp_path,observe=False); w.browse='全部'
+    w.workspace.data={'classProfiles':{'MAGE:base':{'single':{1:{'spellID':10157}}}}}
+    w.workspace.saved=copy.deepcopy(w.workspace.data); w.refresh_plans()
+    w.plan_tree.setCurrentIndex(w.plan_model.index(1,0))  # 默认未保存的方案二
+    assert not w.workspace.dirty
+    w.toggle_plan(); assert w.workspace.data['enabledPlans']['manual']['multi'] is True
+    assert w.selected is not None and w.selected[2]=='multi'
+    assert 'multi' not in w.workspace.data['classProfiles']['MAGE:base']
+    w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
+
+def test_group_rename_and_child_reorder_keep_group_data(app,tmp_path):
+    import copy
+    w=Workbench(tmp_path,observe=False); w.browse='全部'
+    group={'name':'旧组','rounds':1,'steps':{1:{'spellID':1,'name':'甲'},2:{'spellID':2,'name':'乙'}},'unknown':'保留'}
+    w.workspace.data={'classProfiles':{'MAGE:base':{'single':{1:{'spellID':1,'group':group}}}}}
+    w.workspace.saved=copy.deepcopy(w.workspace.data); w.refresh_plans(); w.plan_tree.setCurrentIndex(w.plan_model.index(0,0)); w.rows.setCurrentIndex(w.row_model.index(0,0))
+    w.update_group('name','新组'); parent=w.selected[3][1]; assert parent['group']['unknown']=='保留' and parent['group']['name']=='新组'
+    assert w.reorder_path((1,1),(1,2),True); assert w.selected[3][1]['group']['steps'][1]['spellID']==2
+    assert w.selected[3][1]['spellID']==2
+    w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
+
+def test_other_class_does_not_show_current_class_actions(app,tmp_path):
+    w=Workbench(tmp_path,observe=False); w.current_class='MAGE'; w.browse='PALADIN'
+    w.actions=[{'kind':'spell','id':10157,'name':'奥术智慧','key':17}]
+    w.refresh_library(); assert w.library_model.rowCount()==0
+    w.close()
+
+def test_assets_use_local_cache_and_conflicting_ids_fall_back(app,tmp_path):
+    from PySide6.QtCore import QEventLoop, QTimer
+    from PySide6.QtGui import QPixmap, QColor
+    from qt_prototype.assets import AssetService
+    service=AssetService(tmp_path); service.cache.mkdir()
+    image=QPixmap(32,32); image.fill(QColor('red')); assert image.save(str(service.cache/'123.png'))
+    service._finished('manifest',{'entries':[{'quality':'PUBLIC','category':'spell','objectID':10157,'fileDataID':123}]})
+    loop=QEventLoop(); service.changed.connect(loop.quit); service.icon('spell',10157); QTimer.singleShot(3000,loop.quit); loop.exec()
+    pixel=service.icon('spell',10157).pixmap(32,32).toImage().pixelColor(10,10)
+    assert pixel.red()==255 and pixel.green()==0
+    service._finished('manifest',{'entries':[{'quality':'PUBLIC','category':'spell','objectID':10157,'fileDataID':123},{'quality':'PUBLIC','category':'spell','objectID':10157,'fileDataID':124}]})
+    pixel=service.icon('spell',10157).pixmap(32,32).toImage().pixelColor(10,10)
+    assert not (pixel.red()==255 and pixel.green()==0) and service.close()
+
+def test_asset_manifest_is_loaded_asynchronously(app,tmp_path):
+    from PySide6.QtCore import QEventLoop, QTimer
+    from qt_prototype.assets import AssetService
+    source=tmp_path/'assets.lua'
+    source.write_text('TEF_StateLabDB = {assetManifest={schemaVersion=1,partial=false,entries={{category="spell",objectID=133,fileDataID=135812,source="ActionCatalog",quality="PUBLIC"}}}}',encoding='utf8')
+    service=AssetService(tmp_path); loop=QEventLoop(); result=[]
+    service.manifest_loaded.connect(lambda path:(result.append(path),loop.quit()))
+    service.failed.connect(lambda reason:(result.append(reason),loop.quit()))
+    service.load_manifest(source); QTimer.singleShot(3000,loop.quit); loop.exec()
+    assert result==[str(source)] and service.mapping[('spell',133)]==135812 and service.close()
+
+def test_hud_scale_and_mode_persist_separately(app,tmp_path):
+    w=Workbench(tmp_path,observe=False); w.hud_mini.setChecked(True); w.hud.set_scale(1.5)
+    assert (w.hud.width(),w.hud.height())==(234,90)
+    with pytest.raises(ValueError): w.hud.set_scale(3)
+    w.close(); restored=Workbench(tmp_path,observe=False)
+    assert restored.hud.mini is True and restored.hud.scale==1.5
+    restored.close()
+
+def test_row_refresh_preserves_selection_scroll_and_group_collapse(app,tmp_path):
+    import copy
+    rows={1:{'spellID':1,'group':{'name':'组','rounds':1,'steps':{1:{'spellID':11},2:{'spellID':12}}}}}
+    rows.update({i:{'spellID':i} for i in range(2,18)})
+    w=Workbench(tmp_path,observe=False); w.browse='全部'
+    w.workspace.data={'classProfiles':{'MAGE:base':{'single':rows}}}
+    w.workspace.saved=copy.deepcopy(w.workspace.data); w.refresh_plans()
+    w.plan_tree.setCurrentIndex(w.plan_model.index(0,0))
+    w.rows.setExpanded(w._row_index_for_path((1,)),False)
+    selected=w._row_index_for_path((14,)); w.rows.setCurrentIndex(selected)
+    w.rows.verticalScrollBar().setValue(w.rows.verticalScrollBar().maximum())
+    old_scroll=w.rows.verticalScrollBar().value()
+    w.update_field('enabled',False)
+    assert tuple(w.rows.currentIndex().data(Qt.ItemDataRole.UserRole))==(14,)
+    assert w.rows.verticalScrollBar().value()==old_scroll
+    assert not w.rows.isExpanded(w._row_index_for_path((1,)))
+    w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
+
+def test_reordering_keeps_focus_on_the_moved_skill(app,tmp_path):
+    import copy
+    w=Workbench(tmp_path,observe=False); w.browse='全部'
+    w.workspace.data={'classProfiles':{'MAGE:base':{'single':{1:{'spellID':101},2:{'spellID':102},3:{'spellID':103}}}}}
+    w.workspace.saved=copy.deepcopy(w.workspace.data); w.refresh_plans()
+    w.plan_tree.setCurrentIndex(w.plan_model.index(0,0)); w.rows.setCurrentIndex(w._row_index_for_path((1,)))
+    assert w.reorder_path((1,),(3,),True)
+    assert tuple(w.rows.currentIndex().data(Qt.ItemDataRole.UserRole))==(3,)
+    assert w.selected_row()[1]['spellID']==101
+    w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
+
+def test_maintenance_plan_can_add_skill_with_default_buff_condition(app,tmp_path):
+    import copy
+    data={'maintenance':{'MAGE':{'enabled':False,'rows':{}}}}
+    w=Workbench(tmp_path,observe=False); w.browse='全部'
+    w.workspace.data=copy.deepcopy(data); w.workspace.saved=copy.deepcopy(data); w.refresh_plans()
+    index=next(i for i in range(w.plan_model.rowCount()) if w.plan_model.item(i).text().startswith('增益与紧急'))
+    w.plan_tree.setCurrentIndex(w.plan_model.index(index,0))
+    w.add_skill(10157,'奥术智慧')
+    row=w.workspace.data['maintenance']['MAGE']['rows'][1]
+    assert row=={'spellID':10157,'enabled':True,'strategies':{1:{'mode':'use','conditions':{1:{'kind':'cdmBuff','value':False,'spellID':10157}}}}}
+    assert tuple(w.rows.currentIndex().data(Qt.ItemDataRole.UserRole))==(1,)
+    w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
+
+def test_advanced_apl_and_group_settings_edit_existing_fields(app,tmp_path):
+    import copy
+    data={'apl':{'custom':{'MAGE':{'single':{1:{'spellID':10157,'behavior':{'preempt':True,'preemptChannel':True,'scope':'spell'}}}}}}}
+    w=Workbench(tmp_path,observe=False); w.browse='全部'; w.workspace.data=copy.deepcopy(data); w.workspace.saved=copy.deepcopy(data); w.refresh_plans()
+    index=next(i for i in range(w.plan_model.rowCount()) if w.plan_model.item(i).text().startswith('优先级推荐'))
+    w.plan_tree.setCurrentIndex(w.plan_model.index(index,0)); w.rows.setCurrentIndex(w._row_index_for_path((1,)))
+    assert w.preempt.isEnabled() and w.preempt.isChecked() and w.preempt_channel.isChecked() and w.scope.currentData()=='spell'
+    w.update_field('preemptChannel',False); w.update_field('preempt',False)
+    assert w.workspace.data['apl']['custom']['MAGE']['single'][1]['behavior']['preempt'] is False
+    w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
+
+    group={'name':'组','rounds':2,'steps':{1:{'spellID':10157}},'exit':'stop','maintain':True,'adoptCurrentCast':True}
+    data={'classProfiles':{'MAGE:base':{'single':{1:{'spellID':10157,'group':group}}}}}
+    w=Workbench(tmp_path,observe=False); w.browse='全部'; w.workspace.data=copy.deepcopy(data); w.workspace.saved=copy.deepcopy(data); w.refresh_plans()
+    w.plan_tree.setCurrentIndex(w.plan_model.index(0,0)); w.rows.setCurrentIndex(w._row_index_for_path((1,)))
+    assert w.group_exit.currentData()=='stop' and w.group_maintain.isChecked() and w.adopt_cast.isChecked()
+    w.update_group('exit','next'); w.update_group('maintain',False); w.update_group('adoptCurrentCast',False)
+    saved=w.workspace.data['classProfiles']['MAGE:base']['single'][1]['group']
+    assert saved['exit']=='next' and saved['maintain'] is False and saved['adoptCurrentCast'] is False
+    w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
+
+def test_one_shot_experiment_is_blocked_before_input_when_formal_tek_is_running(app,tmp_path,monkeypatch):
+    import copy
+    import qt_prototype.workbench as module
+    config={'enabled':True,'rows':{1:{'spellID':10157,'enabled':True,'strategies':{1:{'mode':'use','conditions':{1:{'kind':'cdmBuff','value':False,'spellID':10157}}}}}}}
+    data={'maintenance':{'MAGE':config}}
+    monkeypatch.setattr(module,'formal_tek_clear',lambda:False)
+    w=Workbench(tmp_path,observe=False); w.workspace.data=copy.deepcopy(data); w.workspace.saved=copy.deepcopy(data)
+    w.arm_maintenance()
+    assert w.protection is None and w.maintenance_run.phase=='STOPPED'
+    assert '正式 TEK 正在运行' in w.maintenance_status.text()
+    w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
+
+def test_qt_maintenance_button_reaches_single_fake_dispatcher(app,tmp_path,monkeypatch):
+    import copy, queue, threading, time
+    from types import SimpleNamespace
+    import qt_prototype.workbench as module
+    stamp=time.monotonic()
+    config={'enabled':True,'rows':{1:{'spellID':10157,'enabled':True,'strategies':{1:{'mode':'use','conditions':{1:{'kind':'cdmBuff','value':False,'spellID':10157}}}}}}}
+    fields={'采集帧身份':{'session':3,'tick':41,'observed_at':stamp,'bounds':(0,0,100,100)},'观察帧时间':stamp,'环境观察原始页':{0:0,10:0},
+            '职业':8,'玩家存活':1,'战斗':0,'施法':0,'目标存在':0,
+            '配置观察':[{'index':1,'revision':2,'kind':'cdm','flags':2,'cooldownID':199349,'spellID':10157,'enabled':True,'value':False,'quality':'PUBLIC','observed_at':stamp}],
+            '配置观察质量':'VALID','配置观察诊断':{'total':1,'revision':2},
+            '当前精确技能资格':{10157:True},
+                '游戏派发控制':{'quality':'VALID','permission':True,'signal':True,
+                               'mode':'manual','intent':True,'gate':1,'revision':1},
+            '动作目录':[{'kind':'spell','id':10157,'key':6,'learned':True,
+                         'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}]}
+    class Protection:
+        def __init__(self):
+            self.started=False; self.sent=[]
+            self.dispatcher=SimpleNamespace(recovery_pending=lambda:False,dispatch=self.dispatch)
+        def dispatch(self,plan): self.sent.append(plan); return SimpleNamespace(sent=True,reason='fake_sent')
+        def start(self): self.started=True; return True
+        def stop(self): self.started=False; return True,'fake_stopped'
+        def observe_frame(self,*args,**kwargs): return True
+        def preflight(self,binding): return object(),'fake_preflight'
+        def recheck(self,permit): return True,'fake_recheck'
+    class Lease:
+        def acquire(self): return True
+        def close(self): pass
+    class Journal:
+        def __init__(self): self.active=None
+        def exists(self): return self.active is not None
+        def seal(self,decision,request_id=None): self.active=request_id or 'maintenance'; return True
+        def resolve(self,request_id,status,receipt):
+            if self.active!=request_id: return False
+            self.active=None; return True
+        def clear(self): return True
+    protection=Protection()
+    monkeypatch.setattr(module,'InputProtection',lambda:protection)
+    monkeypatch.setattr(module,'MaintenanceLease',Lease)
+    monkeypatch.setattr(module,'PendingJournal',Journal)
+    monkeypatch.setattr(module,'formal_tek_clear',lambda:True)
+    w=Workbench(tmp_path,observe=False); w.workspace.data={'maintenance':{'MAGE':config}}; w.workspace.saved=copy.deepcopy(w.workspace.data)
+    w.maintenance_start.click()
+    assert w.maintenance_run.phase=='ARMED' and protection.started
+    class Observer:
+        def __init__(self): self.events=queue.Queue(); self.stop_event=threading.Event(); self.latest=('OBSERVING','正常',fields); self.thread=None
+        def stop(self): self.stop_event.set()
+    w.observer=Observer(); w.observer.events.put(w.observer.latest); w.poll()
+    assert w.maintenance_run.phase=='LOCKED' and len(protection.sent)==1
+    assert '已发送' in w.maintenance_status.text() or '发送' in w.maintenance_status.text()
+    w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
+
+
+def test_qt_priority_inspector_shows_list_candidate_and_row_reasons(app,tmp_path):
+    import time
+    from qt_prototype.workbench import Workbench
+    w=Workbench(tmp_path,observe=False)
+    rows={1:{'spellID':101,'enabled':False},2:{'spellID':102,'enabled':True}}
+    w.selected=('优先级推荐','MAGE:base','single',rows)
+    w.latest_fields={'观察帧时间':time.monotonic(),'战斗':1,'移动':0,'环境观察原始页':{0:2,2:12*64+12,3:0,10:0},
+                     '动作目录':[{'kind':'spell','id':102,'key':6,'learned':True,'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}],
+                     'CDM观察':[]}
+    w.update_strategy_preview(rows[2])
+    text=w.strategy_preview.text()
+    assert '第 2 项' in text and 'ID 102' in text and '按原版优先级模型' in text
+    w.close()
+
+
+@pytest.mark.parametrize('terminal_kind,receipt_epoch,should_resume',[(8,1,True),(9,1,True),(8,2,False)])
+@pytest.mark.parametrize('trigger',['edge','combat'])
+def test_qt_priority_continues_only_after_exact_cast_terminal(app,tmp_path,monkeypatch,terminal_kind,receipt_epoch,should_resume,trigger):
+    import copy,time
+    import qt_prototype.workbench as module
+    from types import SimpleNamespace
+    class Dispatcher:
+        def __init__(self): self.sent=[]
+        def recovery_pending(self): return False
+        def dispatch(self,plan): self.sent.append(plan); return SimpleNamespace(sent=True,reason='fake_sent')
+    class Protection:
+        def __init__(self): self.started=False; self.dispatcher=Dispatcher(); self.permit=SimpleNamespace(foreground=SimpleNamespace(hwnd=7)); self.guard=SimpleNamespace(epoch=lambda:1)
+        def start(self): self.started=True; return True
+        def stop(self): self.started=False; return True,'fake_stopped'
+        def configure_semi_auto(self,key): pass
+        def observe_frame(self,*args,**kwargs): return True
+        def preflight(self,binding): return self.permit,'fake_preflight'
+        def recheck(self,permit): return True,'fake_recheck'
+    class Lease:
+        def acquire(self): return True
+        def close(self): pass
+    class Journal:
+        def __init__(self): self.active=None; self.resolved=[]
+        def exists(self): return self.active is not None
+        def seal(self,decision,request_id=None): self.active=request_id or 'maintenance'; return True
+        def resolve(self,request_id,status,receipt):
+            if self.active!=request_id: return False
+            self.resolved.append(status); self.active=None; return True
+        def clear(self): return True
+    protection=Protection(); current_epoch=[1]; protection.guard.epoch=lambda:current_epoch[0]; monkeypatch.setattr(module,'InputProtection',lambda:protection)
+    monkeypatch.setattr(module,'MaintenanceLease',Lease); monkeypatch.setattr(module,'PendingJournal',Journal)
+    monkeypatch.setattr(module,'formal_tek_clear',lambda:True)
+    w=Workbench(tmp_path,observe=False)
+    stamp=time.monotonic(); rows={1:{'spellID':20271,'enabled':True,'behavior':{'trigger':trigger}}}
+    if trigger=='edge': rows[1]['strategies']={1:{'mode':'use','conditions':{1:{'kind':'combat','value':False}}}}
+    w.workspace.data={'apl':{'custom':{'PALADIN':{'single':rows}}},'enabledPlans':{'apl':{'single':True}},'selectedPlans':{'apl':'single'}}
+    w.workspace.saved=copy.deepcopy(w.workspace.data); w.selected=('优先级推荐','PALADIN:base','single',rows)
+    fields={'采集帧身份':{'session':3,'tick':41,'observed_at':stamp,'bounds':(0,0,100,100)},'观察帧时间':stamp,
+            '环境观察原始页':{0:0,10:0},'职业':2,'玩家存活':1,'战斗':0 if trigger=='edge' else 1,'施法':0,'目标存在':0,
+            '游戏派发控制':{'quality':'VALID','permission':True,'signal':True,'mode':'manual','intent':True,'gate':1,'revision':1},
+            '施法事件观察':{'序号':4,'事件':[],'身份版本':2},
+            '当前精确技能资格':{20271:True},'动作目录':[{'kind':'spell','id':20271,'key':6,'learned':True,
+                'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}],'CDM观察':[]}
+    w.observer=SimpleNamespace(thread=None,start=lambda:None,stop=lambda:None,latest=('OBSERVING','ok',fields))
+    w.arm_priority_once(); assert w.priority_run.phase=='ARMED' and protection.started
+    w.tick_priority(fields,fields['动作目录'])
+    assert w.priority_run.phase=='LOCKED' and len(protection.dispatcher.sent)==1
+    assert '未关联' in w.priority_status.text()
+    started={'序号':5,'类型':3,'技能ID':20271,'施法身份':71}
+    fields['施法事件观察']={'序号':5,'事件':[started],'身份版本':2}
+    w.tick_priority(fields,fields['动作目录'])
+    assert w.priority_receipt.state=='PENDING'
+    current_epoch[0]=receipt_epoch
+    terminal={'序号':6,'类型':terminal_kind,'技能ID':20271,'施法身份':71}
+    fields['施法事件观察']={'序号':6,'事件':[started,terminal],'身份版本':2}
+    w.tick_priority(fields,fields['动作目录'])
+    if should_resume:
+        assert w.priority_active and w.priority_run.phase=='ARMED'
+        assert w.maintenance_journal.active is None and w.priority_retry_at is not None
+        assert w.maintenance_journal.resolved==(['SUCCEEDED'] if terminal_kind==8 else ['FAILED'])
+        assert w.priority_usage_counts==({1:1} if terminal_kind==8 else {})
+        if trigger=='edge':
+            assert (('priority',1) in w.priority_trigger_policy.consumed) is (terminal_kind==8)
+        else:
+            assert w.priority_trigger_policy.combat_consumed.get(('priority',1))==(1 if terminal_kind==8 else None)
+    else:
+        assert not w.priority_active and w.priority_run.phase=='LOCKED'
+        assert w.maintenance_journal.exists() and not w.maintenance_journal.resolved
+        assert ('priority',1) not in w.priority_trigger_policy.consumed
+        assert ('priority',1) not in w.priority_trigger_policy.combat_consumed
+    w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
+
+
+def test_qt_priority_executes_skill_group_steps_under_exact_receipts(app,tmp_path,monkeypatch):
+    import copy,queue,threading,time
+    import qt_prototype.workbench as module
+    from types import SimpleNamespace
+    class Dispatcher:
+        def __init__(self): self.sent=[]
+        def recovery_pending(self): return False
+        def dispatch(self,plan): self.sent.append(plan); return SimpleNamespace(sent=True,reason='fake_sent')
+    class Protection:
+        def __init__(self): self.started=False; self.dispatcher=Dispatcher(); self.permit=SimpleNamespace(foreground=SimpleNamespace(hwnd=7)); self.guard=SimpleNamespace(epoch=lambda:1)
+        def start(self): self.started=True; return True
+        def stop(self): self.started=False; return True,'fake_stopped'
+        def configure_semi_auto(self,key): pass
+        def observe_frame(self,*args,**kwargs): return True
+        def preflight(self,binding): return self.permit,'fake_preflight'
+        def recheck(self,permit): return True,'fake_recheck'
+    class Lease:
+        def acquire(self): return True
+        def close(self): pass
+    class Journal:
+        def __init__(self): self.active=None
+        def exists(self): return self.active is not None
+        def seal(self,decision,request_id=None): self.active=request_id or 'maintenance'; return True
+        def resolve(self,request_id,status,receipt):
+            if self.active!=request_id: return False
+            self.active=None; return True
+        def clear(self): return True
+    protection=Protection(); monkeypatch.setattr(module,'InputProtection',lambda:protection)
+    monkeypatch.setattr(module,'MaintenanceLease',Lease); monkeypatch.setattr(module,'PendingJournal',Journal)
+    monkeypatch.setattr(module,'formal_tek_clear',lambda:True)
+    w=Workbench(tmp_path,observe=False)
+    stamp=time.monotonic()
+    group={'name':'两步组','rounds':1,'steps':{1:{'spellID':101},2:{'spellID':202}},
+           'maintain':False,'adoptCurrentCast':False,'exit':'next'}
+    rows={1:{'spellID':101,'group':group,'repeatCount':1,'behavior':{'trigger':'edge'},
+             'strategies':{1:{'mode':'use','conditions':{1:{'kind':'combat','value':False}}}}}}
+    w.workspace.data={'apl':{'custom':{'MAGE':{'single':rows}}},'enabledPlans':{'apl':{'single':True}},'selectedPlans':{'apl':'single'}}
+    w.workspace.saved=copy.deepcopy(w.workspace.data); w.selected=('优先级推荐','MAGE:base','single',rows)
+    actions=[{'kind':'spell','id':101,'key':6,'learned':True,'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}},
+             {'kind':'spell','id':202,'key':7,'learned':True,'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}]
+    fields={'采集帧身份':{'session':3,'tick':41,'observed_at':stamp,'bounds':(0,0,100,100)},'观察帧时间':stamp,
+            '环境观察原始页':{0:0,10:0},'职业':8,'玩家存活':1,'战斗':0,'施法':0,'目标存在':0,
+            '游戏派发控制':{'quality':'VALID','permission':True,'signal':True,'mode':'manual','intent':True,'gate':1,'revision':1},
+            '目标代次':9,'施法事件观察':{'序号':4,'事件':[],'身份版本':2},
+            '当前精确技能资格':{101:True,202:True},'动作目录':actions,'CDM观察':[]}
+    w.observer=SimpleNamespace(thread=None,start=lambda:None,stop=lambda:None,latest=('OBSERVING','ok',fields))
+    w.arm_priority_once(); w.tick_priority(fields,actions)
+    assert len(protection.dispatcher.sent)==1, w.priority_status.text()
+    assert w.priority_group_run is not None and w.priority_group_step_index==1
+    started={'序号':5,'类型':3,'技能ID':101,'施法身份':71}
+    fields['施法事件观察']={'序号':5,'事件':[started],'身份版本':2}
+    w.tick_priority(fields,actions)
+    terminal={'序号':6,'类型':8,'技能ID':101,'施法身份':71}
+    fields['施法事件观察']={'序号':6,'事件':[started,terminal],'身份版本':2}
+    w.tick_priority(fields,actions)
+    assert w.priority_active and w.priority_group_run is not None
+    assert w.priority_group_run.group_run['step_index']==2
+    assert ('priority',1) in w.priority_trigger_policy.consumed
+    assert w.priority_usage_counts=={}
+    w.priority_retry_at=None
+    w.tick_priority(fields,actions)
+    assert len(protection.dispatcher.sent)==2, w.priority_status.text()
+    assert w.priority_group_step_index==2
+    started_second={'序号':7,'类型':3,'技能ID':202,'施法身份':72}
+    fields['施法事件观察']={'序号':7,'事件':[started,terminal,started_second],'身份版本':2}
+    w.tick_priority(fields,actions)
+    terminal_second={'序号':8,'类型':8,'技能ID':202,'施法身份':72}
+    fields['施法事件观察']={'序号':8,'事件':[started,terminal,started_second,terminal_second],'身份版本':2}
+    w.tick_priority(fields,actions)
+    assert w.priority_group_run is None
+    assert w.priority_usage_counts=={1:1}
+    w.stop_priority('测试完成'); w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
+
+def test_qt_priority_group_adopts_matching_cast_and_consumes_parent_trigger(app,tmp_path,monkeypatch):
+    import copy,time
+    import qt_prototype.workbench as module
+    from types import SimpleNamespace
+    class Dispatcher:
+        def __init__(self): self.sent=[]
+        def recovery_pending(self): return False
+        def dispatch(self,plan): self.sent.append(plan); return SimpleNamespace(sent=True,reason='fake_sent')
+    class Protection:
+        def __init__(self): self.started=False; self.dispatcher=Dispatcher(); self.permit=SimpleNamespace(foreground=SimpleNamespace(hwnd=7)); self.guard=SimpleNamespace(epoch=lambda:1)
+        def start(self): self.started=True; return True
+        def stop(self): self.started=False; return True,'fake_stopped'
+        def configure_semi_auto(self,key): pass
+        def observe_frame(self,*args,**kwargs): return True
+        def preflight(self,binding): return self.permit,'fake_preflight'
+        def recheck(self,permit): return True,'fake_recheck'
+    class Lease:
+        def acquire(self): return True
+        def close(self): pass
+    class Journal:
+        def __init__(self): self.active=None
+        def exists(self): return self.active is not None
+        def seal(self,decision,request_id=None): self.active=request_id or 'maintenance'; return True
+        def resolve(self,request_id,status,receipt):
+            if self.active!=request_id: return False
+            self.active=None; return True
+        def clear(self): return True
+    protection=Protection(); monkeypatch.setattr(module,'InputProtection',lambda:protection)
+    monkeypatch.setattr(module,'MaintenanceLease',Lease); monkeypatch.setattr(module,'PendingJournal',Journal)
+    monkeypatch.setattr(module,'formal_tek_clear',lambda:True)
+    w=Workbench(tmp_path,observe=False); stamp=time.monotonic()
+    group={'name':'沿用首步','rounds':1,'steps':{1:{'spellID':101},2:{'spellID':202}},
+           'maintain':False,'adoptCurrentCast':True,'exit':'next'}
+    rows={1:{'spellID':101,'group':group,'repeatCount':1,'behavior':{'trigger':'edge'},
+             'strategies':{1:{'mode':'use','conditions':{1:{'kind':'combat','value':False}}}}}}
+    w.workspace.data={'apl':{'custom':{'MAGE':{'single':rows}}},'enabledPlans':{'apl':{'single':True}},'selectedPlans':{'apl':'single'}}
+    w.workspace.saved=copy.deepcopy(w.workspace.data); w.selected=('优先级推荐','MAGE:base','single',rows)
+    actions=[{'kind':'spell','id':101,'key':6,'learned':True,'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}},
+             {'kind':'spell','id':202,'key':7,'learned':True,'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}]
+    started={'序号':5,'类型':4,'技能ID':101,'施法身份':71}
+    fields={'采集帧身份':{'session':3,'tick':41,'observed_at':stamp,'bounds':(0,0,100,100)},'观察帧时间':stamp,
+            '环境观察原始页':{0:0,10:0},'职业':8,'玩家存活':1,'战斗':0,'施法':0,'目标存在':0,
+            '游戏派发控制':{'quality':'VALID','permission':True,'signal':True,'mode':'manual','intent':True,'gate':1,'revision':1},
+            '目标代次':9,'施法事件观察':{'序号':5,'事件':[started],'身份版本':2},
+            '当前精确技能资格':{101:True,202:True},'动作目录':actions,'CDM观察':[]}
+    w.cast_history.observe(fields,stamp)
+    w.observer=SimpleNamespace(thread=None,start=lambda:None,stop=lambda:None,latest=('OBSERVING','ok',fields))
+    w.arm_priority_once(); w.tick_priority(fields,actions)
+    assert protection.dispatcher.sent==[]
+    assert w.priority_group_run is not None and w.priority_group_run.group_run['adopted_cast']['cast_token']==71, w.priority_status.text()
+    assert ('priority',1) not in w.priority_trigger_policy.consumed
+
+    terminal={'序号':6,'类型':8,'技能ID':101,'施法身份':71}
+    stamp2=time.monotonic()
+    fields['采集帧身份']={'session':3,'tick':42,'observed_at':stamp2,'bounds':(0,0,100,100)}
+    fields['观察帧时间']=stamp2; fields['施法事件观察']={'序号':6,'事件':[started,terminal],'身份版本':2}
+    w.cast_history.observe(fields,stamp2); w.observer.latest=('OBSERVING','ok',fields)
+    w.tick_priority(fields,actions)
+    assert protection.dispatcher.sent==[]
+    assert w.priority_group_step_index==2
+    assert ('priority',1) in w.priority_trigger_policy.consumed
+    assert w.priority_pending_trigger is None
+    w.priority_retry_at=None
+    w.tick_priority(fields,actions)
+    assert len(protection.dispatcher.sent)==1, w.priority_status.text()
+    w.stop_priority('测试完成'); w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
+
+def test_priority_combat_transition_resets_only_combat_scoped_counts(app,tmp_path):
+    w=Workbench(tmp_path,observe=False)
+    w.priority_config=('MAGE','single',{
+        1:{'spellID':101,'usagePolicy':'combat'},
+        2:{'spellID':102,'usagePolicy':'always'},
+    })
+    w.priority_usage_counts={1:2,2:3}
+    w.priority_combat_session=7; w.priority_combat_state=False
+    w.update_priority_combat_lifecycle({'战斗':1,'采集帧身份':{'session':7,'tick':9}})
+    assert w.priority_usage_counts=={2:3}
+    assert w.priority_combat_state is True and w.priority_combat_session==7
+    w.close()
+
+def test_game_config_auto_discovery_and_shortcuts_are_scoped_to_skill_tree(app,tmp_path,monkeypatch):
+    import qt_prototype.workbench as module
+    path=tmp_path/'WTF'/'Account'/'account'/'SavedVariables'/'Tactic Echo Forever.lua'
+    path.parent.mkdir(parents=True); path.write_text('TEF_DB = {}',encoding='utf8')
+    monkeypatch.setattr(module,'game_roots',lambda configured=None:[tmp_path])
+    monkeypatch.setattr(module,'discover_configs',lambda roots:[path])
+    qt_root=tmp_path/'qt'; w=Workbench(qt_root,observe=False); w.guard=lambda:True
+    imported=[]; w._import_tef_path=lambda value:imported.append(value)
+    w.import_original(); assert imported==[str(path)]
+    assert len(w.shortcuts)==2 and all(item.context()==Qt.ShortcutContext.WidgetShortcut for item in w.shortcuts)
+    w.game_root=str(tmp_path); w.settings.setValue('game/root',w.game_root); w.close()
+    restored=Workbench(qt_root,observe=False); assert restored.game_root==str(tmp_path); restored.close()
+
+def test_observation_stop_discards_old_frames_and_disarms_pending_experiment(app,tmp_path):
+    import queue, threading
+    class Thread:
+        def __init__(self): self.running=True
+        def is_alive(self): return self.running
+        def join(self,timeout=None): self.running=False
+    class Observer:
+        def __init__(self): self.events=queue.Queue(); self.stop_event=threading.Event(); self.thread=Thread(); self.started=0
+        def stop(self): self.stop_event.set(); self.thread.running=False
+        def start(self): self.stop_event.clear(); self.thread=Thread(); self.started+=1
+    w=Workbench(tmp_path,observe=False); observer=Observer(); observer.events.put(('VALID','old',{})); w.observer=observer
+    w.maintenance_run.phase='ARMED'; w.toggle_observation()
+    assert observer.stop_event.is_set() and observer.events.empty() and w.maintenance_run.phase=='STOPPED'
+    assert w.state.text()=='观察已停止'
+    w.toggle_observation(); assert observer.started==1 and not observer.stop_event.is_set()
+    w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()

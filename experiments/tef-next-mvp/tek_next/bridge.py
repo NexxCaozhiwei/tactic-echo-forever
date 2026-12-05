@@ -144,7 +144,7 @@ class Observer:
     def run(self):
         return self.run_format10() if self.protocol==10 else self.run_format9_archived()
     def run_format10(self):
-        reader=Format10Observer(); previous=None
+        reader=Format10Observer(); previous=None; previous_fields=None
         try: capture=GDIMatrixCapture(); backend='gdi'
         except Exception: capture=None; backend='pillow'
         if self.log: self.log.write('observe_start',note='Format 10 观察；模拟帧不授权输入',target_interval_ms=20,protocol=10)
@@ -161,8 +161,11 @@ class Observer:
                             try: image=capture.capture(bounds)
                             except Exception: capture=None; backend='pillow'; image=ImageGrab.grab(bbox=bounds,all_screens=True)
                         else: image=ImageGrab.grab(bbox=bounds,all_screens=True)
-                        result=reader.read(image,s,time.monotonic())
+                        result=reader.read(image,s,time.monotonic(),bounds)
                     self.visual_observations=(); self.post(result)
+                    if self.log and result[0]=='OBSERVING' and result[2]!=previous_fields:
+                        previous_fields=dict(result[2]); self.log.write('format10_public_state',fields=previous_fields)
+                    elif result[0]!='OBSERVING': previous_fields=None
                     signature=result[0]
                     if self.log and signature!=previous:
                         self.log.write('format10_quality',status=signature,reason=result[1],backend=backend)

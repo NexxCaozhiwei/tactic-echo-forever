@@ -45,7 +45,7 @@ class ExecutionGate:
             self.reason='实时门禁未确认'; return False
         if type(now) not in (int,float) or not math.isfinite(now) or type(candidate.observed_at) not in (int,float) or not math.isfinite(candidate.observed_at) or now<candidate.observed_at or now-candidate.observed_at>0.5:
             self.reason='候选过期或时钟未知'; return False
-        if type(candidate.session) is not int or not 1<=candidate.session<=255 or type(candidate.tick) is not int or not 0<=candidate.tick<=255:
+        if type(candidate.session) is not int or not 1<=candidate.session<=0xffffffff or type(candidate.tick) is not int or not 0<=candidate.tick<=0xffffffff:
             self.reason='帧身份未知'; return False
         if candidate.identity_valid is not True or candidate.condition_valid is not True or type(candidate.spell_id) is not int or candidate.spell_id<=0 or type(candidate.key) is not int or candidate.key<=0:
             self.reason='动作或条件未确认'; return False

@@ -7,7 +7,7 @@ from plan_model import CONDITION_KINDS, sequence, set_fields, set_behavior, set_
 
 KINDS={'usable':'技能可用性','range':'技能范围','distance':'目标距离','moving':'移动状态','enemies':'可见敌人数','nearbyEnemies':'范围内敌人数','cdmCooldown':'CDM冷却','cdmBuff':'CDM增益','cooldown':'技能冷却','combat':'战斗状态','targetType':'目标类型','learned':'已学技能','succeeded':'成功记录','lossOfControl':'自身失控','comboPoints':'连击点','arcaneBlastStacks':'奥冲层数'}
 NUMERIC={'distance','enemies','nearbyEnemies','comboPoints','arcaneBlastStacks'}
-LABELS={'auto':'自动','self':'自身','friendly':'友方','enemy':'敌对','ground':'地面','none':'无目标',
+LABELS={'auto':'自动','self':'自身','friendly':'友方','enemy':'敌对','neutral':'中立','ground':'地面','none':'无目标',
         'always':'每轮','target':'每目标一次','combat':'每战斗一次','continuous':'持续推荐','edge':'条件重触发',
         'entry':'本条目','spell':'同技能共享','resume':'恢复原位置','exit':'结束原技能组',
         'next':'继续下一项','stop':'停止','true':'是','false':'否',
@@ -120,7 +120,7 @@ class RowEditor:
         self.value=_select(page,'条件值',('true','false'),'true')
         fields=ttk.Frame(page); fields.pack(fill='x')
         self.minimum=_entry(fields,'下限',''); self.maximum=_entry(fields,'上限',''); self.spell=_entry(fields,'观察技能 ID',''); self.radius=_entry(fields,'范围（码）','')
-        self.target_kind=_select(fields,'目标类型',('enemy','friendly','self','none'),'enemy')
+        self.target_kind=_select(fields,'目标类型',('enemy','friendly','self','none','neutral'),'enemy')
         self.control=_select(fields,'失控类型',('any','stun','fear','confuse'),'any')
         self.kind.var.trace_add('write',lambda *_:self.update_condition_fields())
         self.update_condition_fields()

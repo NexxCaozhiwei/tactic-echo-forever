@@ -72,6 +72,8 @@ def replace_group(row,changes,steps):
     if not isinstance(group.get('name'),str) or not 1<=len(group['name'].encode('utf-8'))<=64 or any(ord(c)<32 or c=='|' for c in group['name']): raise ValueError('技能组名称无效')
     if type(group.get('rounds',1)) is not int or not 1<=group.get('rounds',1)<=99: raise ValueError('组循环次数必须为1～99')
     if group.get('exit','next') not in ('next','stop'): raise ValueError('组退出方式无效')
+    for key in ('maintain','adoptCurrentCast'):
+        if key in group and type(group[key]) is not bool: raise ValueError('技能组开关无效：'+key)
     if any(not isinstance(x,dict) or 'group' in x for x in steps.values()): raise ValueError('组内条目无效或包含嵌套组')
     group['steps']=copy.deepcopy(steps); result=copy.deepcopy(row); result['group']=group
     first=next((step for step in steps.values() if step.get('enabled',True) is not False),next(iter(steps.values()),None))

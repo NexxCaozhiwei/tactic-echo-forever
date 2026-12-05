@@ -1,24 +1,132 @@
 from pathlib import Path
+import xml.etree.ElementTree as ET
 import pytest
 lupa=pytest.importorskip('lupa.lua51')
+
+def test_addon_hotkeys_use_the_clients_dedicated_bindings_file():
+    root=Path(__file__).resolve().parents[1]/'format10_lab'
+    toc=(root/'TEF_Format10_Probe.toc').read_text(encoding='utf-8')
+    bindings=ET.parse(root/'Bindings.xml').getroot()
+    assert bindings.tag=='Bindings'
+    assert [item.get('name') for item in bindings]==[
+        'TEF10_TOGGLE_INTENT','TEF10_OPEN_GATE','TEF10_CLOSE_GATE']
+    assert all(item.get('runOnUp')=='true' for item in bindings)
+    assert 'ControlBindings.xml' not in toc and 'Bindings.xml' not in toc
+    assert not (root/'ControlBindings.xml').exists()
 
 def test_probe_is_hidden_by_default_and_refuses_simultaneous_source():
     lua=lupa.LuaRuntime(unpack_returned_tuples=True)
     lua.execute('''
-      lab={}; shown=false; prints={}; SlashCmdList={}; UIParent={}
+      lab={}; shown=false; prints={}; registered={}; SlashCmdList={}; UIParent={}
       function issecretvalue(v) return false end
       C_AddOns={IsAddOnLoaded=function() return true end}
       function CreateFrame() return {SetFrameStrata=function() end,EnableMouse=function() end,
-        Hide=function() shown=false end,Show=function() shown=true end,SetScript=function() end,RegisterEvent=function() end} end
+        Hide=function() shown=false end,Show=function() shown=true end,SetScript=function() end,RegisterEvent=function(self,event) registered[event]=true end} end
       function print(v) prints[#prints+1]=v end
     ''')
     root=Path(__file__).resolve().parents[1]/'format10_lab'
     for name in ('Format10Codec.lua','Probe.lua'):
         lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',(root/name).read_text(encoding='utf-8'))
     assert lua.globals().shown is False
+    assert lua.globals().registered['UNIT_SPELLCAST_SENT'] is True
+    assert lua.globals().registered['UNIT_SPELLCAST_SUCCEEDED'] is True
+    assert lua.globals().registered['UNIT_SPELLCAST_FAILED_QUIET'] is True
     lua.execute('SlashCmdList.TEFFORMAT10PROBE("start")')
     assert lua.globals().shown is False
     assert '旧实验插件' in lua.globals().prints[1]
+
+def test_format10_registers_the_restored_aura_and_cdm_configuration_panel():
+    root=Path(__file__).resolve().parents[1]/'format10_lab'
+    toc=(root/'TEF_Format10_Probe.toc').read_text(encoding='utf-8')
+    assert 'ObservationPanel.lua' in toc
+    assert toc.index('CharacterProfile.lua')<toc.index('ObservationPanel.lua')<toc.index('RuntimeControls.lua')<toc.index('Probe.lua')
+    panel=(root/'ObservationPanel.lua').read_text(encoding='utf-8')
+    probe=(root/'Probe.lua').read_text(encoding='utf-8')
+    controls=(root/'RuntimeControls.lua').read_text(encoding='utf-8')
+    assert '光环／CDM 各最多 16 槽' in panel and 'lab.CharacterProfile.write' in panel
+    assert 'message=="obsui" or message=="observations"' in probe
+    assert '打开光环／CDM观察配置' in controls
+    lua=lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute('lab={}')
+    lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',panel)
+    assert lua.eval('type(lab.ObservationPanel.open)')=='function'
+
+def test_observation_panel_stages_and_saves_aura_for_the_current_character():
+    lua=lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute('''
+      local saved={version=1,budgets={aura=16,cdm=16,total=32},aura={},cdm={}}
+      local function copy(v) if type(v)~='table' then return v end local out={} for k,x in pairs(v) do out[k]=copy(x) end return out end
+      lab={ObservationValidator={class=function(v) return v end,profile=function(v) return v end},CharacterProfile={}}
+      function lab.CharacterProfile.read(db,class) return copy(saved) end
+      function lab.CharacterProfile.write(class,profile) saved=copy(profile); return true end
+      function lab.saved() return saved end
+      function issecretvalue(v) return false end
+      function UnitClass() return '法师','MAGE' end
+      function InCombatLockdown() return false end
+      C_Spell={GetSpellName=function(id) return '奥术智慧' end}
+      UIParent={children={}}
+      local function frame(kind,name,parent)
+        local f={kind=kind,name=name,parent=parent,children={},scripts={},shown=true,checked=false}
+        if parent and parent.children then table.insert(parent.children,f) end
+        function f:SetSize() end; function f:SetPoint() end; function f:SetFrameStrata() end
+        function f:SetMovable() end; function f:EnableMouse() end; function f:RegisterForDrag() end
+        function f:SetClampedToScreen() end; function f:StartMoving() end; function f:StopMovingOrSizing() end
+        function f:SetScript(k,v) self.scripts[k]=v end; function f:SetMaxLetters() end; function f:SetAutoFocus() end
+        function f:ClearFocus() end; function f:SetJustifyH() end; function f:SetWidth() end; function f:SetTextColor() end
+        function f:SetText(v,user) self.text=v; if self.scripts.OnTextChanged then self.scripts.OnTextChanged(self,user==true) end end
+        function f:GetText() return self.text or '' end; function f:SetChecked(v) self.checked=v end; function f:GetChecked() return self.checked end
+        function f:SetEnabled(v) self.enabled=v end; function f:SetShown(v) self.shown=v end
+        function f:Show() self.shown=true end; function f:Hide() self.shown=false end; function f:IsShown() return self.shown end
+        function f:CreateFontString() return frame('FontString',nil,self) end
+        if name=='TEF10ObservationPanel' then f.TitleText=frame('FontString',nil,f); _G[name]=f end
+        if kind=='CheckButton' then f.Text=frame('FontString',nil,f) end
+        return f
+      end
+      function CreateFrame(kind,name,parent,template) return frame(kind,name,parent) end
+      function click(parent,text)
+        for _,child in ipairs(parent.children) do
+          if child.text==text and child.scripts.OnClick then child.scripts.OnClick(child); return true end
+          if click(child,text) then return true end
+        end
+        return false
+      end
+      function clickIndex(parent,index)
+        for _,child in ipairs(parent.children) do
+          if child.index==index and child.scripts.OnClick then child.scripts.OnClick(child); return true end
+          if clickIndex(child,index) then return true end
+        end
+        return false
+      end
+    ''')
+    root=Path(__file__).resolve().parents[1]/'format10_lab'
+    source=(root/'ObservationPanel.lua').read_text(encoding='utf-8')
+    lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',source)
+    lua.execute('''
+      assert(lab.ObservationPanel.open())
+      local panel=TEF10ObservationPanel
+      panel.auraForm.inputs.id:SetText('10157',true)
+      panel.auraForm.inputs.priority:SetText('50',true)
+      assert(click(panel,'暂存条目'))
+      assert(click(panel,'保存当前角色'))
+      local current=lab.saved(); current.aura[2]={spellID=12345,mode='unresolved',enabled=true,priority=50}
+      assert(click(panel,'放弃草稿'))
+      assert(clickIndex(panel,2))
+      panel.auraForm.inputs.priority:SetText('60',true)
+      assert(click(panel,'暂存条目'))
+      assert(click(panel,'保存当前角色'))
+    ''')
+    saved=lua.eval('lab.saved()')
+    assert saved['aura'][1]['spellID']==10157
+    assert saved['aura'][1]['unit']=='player' and saved['aura'][1]['filter']=='HELPFUL'
+    assert saved['aura'][2]['mode']=='unresolved' and saved['aura'][2]['unit'] is None and saved['aura'][2]['filter'] is None
+
+def test_all_format10_lua_sources_parse_with_lua51():
+    lua=lupa.LuaRuntime(unpack_returned_tuples=True)
+    root=Path(__file__).resolve().parents[1]/'format10_lab'
+    files=sorted(root.rglob('*.lua'))
+    for source in files:
+        lua.execute('assert(loadstring(...))',source.read_text(encoding='utf-8'))
+    assert len(files)>=20
 
 def test_probe_emits_only_simulated_frame_and_stops_when_legacy_appears():
     import sys
@@ -42,7 +150,7 @@ def test_probe_emits_only_simulated_frame_and_stops_when_legacy_appears():
           return t end
         probe=f; return f end
     ''')
-    for name in ('Format10Codec.lua','Probe.lua'):
+    for name in ('Format10Codec.lua','PublicState.lua','Probe.lua'):
         lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',(root/'format10_lab'/name).read_text(encoding='utf-8'))
     lua.execute('SlashCmdList.TEFFORMAT10PROBE("start"); probe.scripts.OnUpdate(probe,0.06)')
     image=Image.new('RGB',(160,16)); colors=lua.globals().colors
@@ -51,5 +159,185 @@ def test_probe_emits_only_simulated_frame_and_stops_when_legacy_appears():
     image=image.resize((480,48),Image.Resampling.NEAREST)
     frame=decode_frame(image,3)
     assert frame.mode==0 and frame.sequence==1
+    lua.execute('''
+      function UnitClass() return "法师","MAGE" end; function UnitLevel() return 60 end
+      function UnitIsDeadOrGhost() return false end; function UnitAffectingCombat() return false end
+      function GetUnitSpeed() return 0 end; function UnitExists() return false end
+      function UnitCastingInfo() return nil end; function UnitChannelInfo() return nil end
+      SlashCmdList.TEFFORMAT10PROBE("live"); probe.scripts.OnUpdate(probe,0.06)
+    ''')
+    # 中心采样使用同一绘制结果。
+    small=Image.new('RGB',(160,16))
+    for i in range(2560): small.putpixel((i%160,i//160),tuple(round(colors[i+1][c]*255) for c in (1,2,3)))
+    frame=decode_frame(small.resize((480,48),Image.Resampling.NEAREST),3)
+    assert frame.mode==1 and list(frame.public[18:28])==[8,60,1,0,0,0,255,255,0,161]
     lua.execute('legacy=true; probe.scripts.OnUpdate(probe,0.06)')
     assert lua.globals().shown is False
+
+def test_public_state_uses_only_explicitly_public_values():
+    lua=lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute('''
+      lab={}; secret=false
+      function issecretvalue(v) return secret end
+      function UnitClass() return "法师","MAGE" end
+      function UnitLevel() return 60 end
+      function UnitIsDeadOrGhost(unit) return false end
+      function UnitAffectingCombat(unit) return false end
+      function GetUnitSpeed(unit) return 0 end
+      function UnitExists(unit) return false end
+      function UnitCastingInfo(unit) return nil end
+      function UnitChannelInfo(unit) return nil end
+    ''')
+    source=Path(__file__).resolve().parents[1]/'format10_lab'/'PublicState.lua'
+    lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',source.read_text(encoding='utf-8'))
+    values=lua.eval('lab.Format10PublicState.collect()')
+    assert [values[i] for i in range(1,10)]==[8,60,1,0,0,0,255,255,0]
+    lua.execute('secret=true')
+    values=lua.eval('lab.Format10PublicState.collect()')
+    assert [values[i] for i in range(1,10)]==[255]*9
+
+def test_runtime_controls_are_character_scoped_and_encode_explicit_defaults():
+    lua=lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute('''lab={}; function issecretvalue(v) return false end; function GetBindingAction() return "" end
+      combat=false; now=1; function UnitAffectingCombat() return combat end; function GetTime() return now end''')
+    source=Path(__file__).resolve().parents[1]/'format10_lab'/'RuntimeControls.lua'
+    lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',source.read_text(encoding='utf-8'))
+    lua.execute('db={}; assert(lab.RuntimeControls.initialize(db))')
+    payload=lua.table()
+    lua.eval('lab.RuntimeControls.write')(payload)
+    assert [payload[i] for i in range(65,75)]==[235,2,1,1,2,0,0,0,1,0]
+    lua.execute('assert(lab.RuntimeControls.setSemiKey("E"))')
+    state=lua.eval('lab.RuntimeControls.snapshot()')
+    assert state['semiKey']=='E'
+    payload=lua.table(); lua.eval('lab.RuntimeControls.write')(payload)
+    assert payload[74]==5
+    assert lua.eval('lab.RuntimeControls.clean(db.dispatchControl).semiKey')=='E'
+    lua.execute('assert(lab.RuntimeControls.set("intent",true))')
+    state=lua.eval('lab.RuntimeControls.snapshot()')
+    assert state['intent'] is True and state['gate']==1
+
+def test_runtime_gate_requires_combat_confirmation_and_manual_intent_survives_combat_end():
+    lua=lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute('''lab={}; function issecretvalue(v) return false end
+      combat=false; now=1; function UnitAffectingCombat() return combat end; function GetTime() return now end''')
+    source=Path(__file__).resolve().parents[1]/'format10_lab'/'RuntimeControls.lua'
+    lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',source.read_text(encoding='utf-8'))
+    lua.execute('db={}; lab.RuntimeControls.initialize(db); lab.RuntimeControls.openGate(); lab.RuntimeControls.update()')
+    assert lua.eval('lab.RuntimeControls.snapshot().gate')==2
+    lua.execute('combat=true; now=2; lab.RuntimeControls.update()')
+    assert lua.eval('lab.RuntimeControls.snapshot().gate')==1
+    lua.execute('combat=false; now=4; lab.RuntimeControls.update()')
+    assert lua.eval('lab.RuntimeControls.snapshot().intent') is True
+    assert lua.eval('lab.RuntimeControls.snapshot().gate')==1
+    lua.execute('lab.RuntimeControls.worldChanged()')
+    assert lua.eval('lab.RuntimeControls.snapshot().intent') is False
+    assert lua.eval('lab.RuntimeControls.snapshot().gate')==0
+
+def test_semi_auto_can_open_gate_and_requires_combat_confirmation():
+    lua=lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute('''lab={}; function issecretvalue(v) return false end
+      combat=false; now=1; function UnitAffectingCombat() return combat end; function GetTime() return now end''')
+    source=Path(__file__).resolve().parents[1]/'format10_lab'/'RuntimeControls.lua'
+    lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',source.read_text(encoding='utf-8'))
+    lua.execute('db={}; lab.RuntimeControls.initialize(db); assert(lab.RuntimeControls.set("mode","semi")); assert(lab.RuntimeControls.openGate()); lab.RuntimeControls.update()')
+    assert lua.eval('lab.RuntimeControls.snapshot().gate')==2
+    lua.execute('combat=true; now=2; lab.RuntimeControls.update()')
+    assert lua.eval('lab.RuntimeControls.snapshot().intent') is True
+    assert lua.eval('lab.RuntimeControls.snapshot().gate')==1
+
+def test_runtime_control_commands_change_saved_character_state():
+    lua=lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute('lab={}; function issecretvalue(v) return false end; function print() end')
+    source=Path(__file__).resolve().parents[1]/'format10_lab'/'RuntimeControls.lua'
+    lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',source.read_text(encoding='utf-8'))
+    lua.execute('db={}; lab.RuntimeControls.initialize(db); lab.RuntimeControls.command("permission off")')
+    assert lua.eval('lab.RuntimeControls.snapshot().permission') is False
+    lua.execute('lab.RuntimeControls.command("mode stop"); lab.RuntimeControls.command("intent toggle")')
+    assert lua.eval('lab.RuntimeControls.snapshot().mode')=='stop'
+    assert lua.eval('lab.RuntimeControls.snapshot().intent') is False
+    assert lua.eval('lab.RuntimeControls.openGate()')==(False,'游戏端派发许可已关闭')
+
+def test_semi_auto_key_is_plain_and_cannot_conflict_with_control_hotkeys():
+    lua=lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute('''lab={}; function issecretvalue(v) return false end; function print() end
+      base={}; overrides={}; function GetBindingAction(key,include) if include then return overrides[key] or base[key] or "" end return base[key] or "" end
+      function InCombatLockdown() return false end; function CreateFrame() return {} end
+      function ClearOverrideBindings() overrides={} end
+      function SetOverrideBinding(owner,priority,key,command) overrides[key]=command; return true end''')
+    source=Path(__file__).resolve().parents[1]/'format10_lab'/'RuntimeControls.lua'
+    lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',source.read_text(encoding='utf-8'))
+    lua.execute('db={}; lab.RuntimeControls.initialize(db); assert(lab.RuntimeControls.setKey("intent","CTRL-E"))')
+    assert lua.eval('lab.RuntimeControls.setSemiKey("CTRL-F")')[0] is False
+    assert lua.eval('lab.RuntimeControls.setSemiKey("E")')[0] is True
+    revision_before=lua.eval('lab.RuntimeControls.snapshot().revision')
+    ok,reason=lua.eval('lab.RuntimeControls.setKey("open","E")')
+    assert ok is False and '半自动触发键重复' in reason
+    lua.execute('base.E="ACTIONBUTTON5"')
+    ok,reason=lua.eval('lab.RuntimeControls.setSemiKey("E")')
+    assert ok is False and '基础绑定' in reason
+    assert lua.eval('lab.RuntimeControls.validateSemiKey()')[0] is False
+    revision_blocked=lua.eval('lab.RuntimeControls.snapshot().revision')
+    assert revision_blocked!=revision_before
+    payload=lua.table(); lua.eval('lab.RuntimeControls.write')(payload); assert payload[74]==0
+    lua.execute('base.E=""')
+    assert lua.eval('lab.RuntimeControls.validateSemiKey()')[0] is True
+    assert lua.eval('lab.RuntimeControls.snapshot().revision')!=revision_blocked
+    payload=lua.table(); lua.eval('lab.RuntimeControls.write')(payload); assert payload[74]==5
+    assert lua.eval('lab.RuntimeControls.setSemiKey("CTRL-E")')[0] is False
+
+def test_runtime_hotkeys_only_temporarily_bind_verified_unbound_keys():
+    lua=lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute('''lab={}; function issecretvalue(v) return false end; function print() end
+      base={Q="ACTIONBUTTON1"}; overrides={}; in_combat=false; frames=0
+      function GetBindingAction(key,include) if include then return overrides[key] or base[key] or "" end return base[key] or "" end
+      function InCombatLockdown() return in_combat end
+      function CreateFrame() frames=frames+1; return {id=frames} end
+      function ClearOverrideBindings(owner) overrides={} end
+      function SetOverrideBinding(owner,priority,key,command) overrides[key]=command; return true end''')
+    source=Path(__file__).resolve().parents[1]/'format10_lab'/'RuntimeControls.lua'
+    lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',source.read_text(encoding='utf-8'))
+    lua.execute('db={}; lab.RuntimeControls.initialize(db); assert(lab.RuntimeControls.setKey("intent","CTRL-Q"))')
+    assert lua.eval('overrides["CTRL-Q"]')=='TEF10_TOGGLE_INTENT'
+    assert lua.eval('base.Q')=='ACTIONBUTTON1'
+    ok,reason=lua.eval('lab.RuntimeControls.setKey("open","Q")')
+    assert ok is False and '基础绑定' in reason and lua.eval('overrides["CTRL-Q"]')=='TEF10_TOGGLE_INTENT'
+    ok,reason=lua.eval('lab.RuntimeControls.setKey("open","CTRL-Q")')
+    assert ok is False and '多个操作' in reason
+    lua.execute('in_combat=true; assert(lab.RuntimeControls.setKey("intent","F2")); assert(lab.RuntimeControls.pendingKeys)')
+    assert lua.eval('overrides["CTRL-Q"]')=='TEF10_TOGGLE_INTENT'
+    lua.execute('in_combat=false; lab.RuntimeControls.retryKeys()')
+    assert lua.eval('overrides["F2"]')=='TEF10_TOGGLE_INTENT'
+    assert lua.eval('overrides["CTRL-Q"]') is None
+
+def test_game_control_panel_creates_fields_and_captures_only_while_focused():
+    lua=lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute('''
+      lab={}; function issecretvalue(v) return false end; function print() end; UIParent={}
+      function GetBindingAction() return "" end
+      function IsControlKeyDown() return true end; function IsAltKeyDown() return false end; function IsShiftKeyDown() return false end
+      function fakeText()
+        local t={}; function t:SetPoint() end; function t:SetWidth() end; function t:SetJustifyH() end; function t:SetText(v) self.text=v end
+        return t
+      end
+      function CreateFrame(kind,name,parent,template)
+        local f={scripts={},TitleText=fakeText(),Text=fakeText(),checked=false,text=""}
+        function f:SetSize() end; function f:SetPoint() end; function f:SetMovable() end; function f:EnableMouse() end; function f:RegisterForDrag() end
+        function f:SetScript(k,v) self.scripts[k]=v end; function f:StartMoving() end; function f:StopMovingOrSizing() end
+        function f:CreateFontString() return fakeText() end; function f:Show() self.shown=true end
+        function f:SetText(v) self.text=v end; function f:GetText() return self.text end; function f:SetChecked(v) self.checked=v end
+        function f:GetChecked() return self.checked end; function f:SetAutoFocus() end; function f:ClearFocus() self.focus=false end
+        function f:SetPropagateKeyboardInput(v) self.propagate=v end
+        return f
+      end
+    ''')
+    source=Path(__file__).resolve().parents[1]/'format10_lab'/'RuntimeControls.lua'
+    lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',source.read_text(encoding='utf-8'))
+    lua.execute('db={}; lab.RuntimeControls.initialize(db); lab.RuntimeControls.openPanel()')
+    assert lua.eval('lab.RuntimeControls.panel.shown') is True
+    lua.execute('lab.RuntimeControls.panelKeys.intent.scripts.OnKeyDown(lab.RuntimeControls.panelKeys.intent,"Q")')
+    assert lua.eval('lab.RuntimeControls.panelKeys.intent.text')=='CTRL-Q'
+    assert lua.eval('lab.RuntimeControls.panelKeys.intent.propagate') is False
+    lua.execute('lab.RuntimeControls.panelSemiKey.scripts.OnKeyDown(lab.RuntimeControls.panelSemiKey,"E")')
+    assert lua.eval('lab.RuntimeControls.panelSemiKey.text')=='E'
+    lua.execute('assert(lab.RuntimeControls.setSemiKey("E")); lab.RuntimeControls.panelSemiClear.scripts.OnClick(lab.RuntimeControls.panelSemiClear)')
+    assert lua.eval('lab.RuntimeControls.snapshot().semiKey')==''

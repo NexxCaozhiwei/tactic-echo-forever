@@ -32,7 +32,7 @@ def clean_condition(raw):
                 out[key]=n
         if not any(k in out for k in ('min','max','op')) or ('min' in out and 'max' in out and out['min']>out['max']): raise ValueError('条件范围缺失或倒置')
     elif kind=='targetType':
-        if raw.get('target') not in ('enemy','friendly','self','none'): raise ValueError('目标类型无效')
+        if raw.get('target') not in ('enemy','friendly','self','none','neutral'): raise ValueError('目标类型无效')
         out['target']=raw['target']
     else:
         if type(raw.get('value')) is not bool: raise ValueError('条件布尔值未知')

@@ -4,7 +4,7 @@ from pathlib import Path
 CLASSES={1:'WARRIOR',2:'PALADIN',3:'HUNTER',4:'ROGUE',5:'PRIEST',6:'DEATHKNIGHT',7:'SHAMAN',8:'MAGE',9:'WARLOCK',10:'MONK',11:'DRUID',12:'DEMONHUNTER',13:'EVOKER'}
 
 def public_class(status, fields):
-    value=fields.get('职业') if status=='VALID' and isinstance(fields,dict) else None
+    value=fields.get('职业') if status in ('VALID','OBSERVING') and isinstance(fields,dict) else None
     return CLASSES.get(value) if type(value) is int else None
 
 def game_roots(configured=None, drives=None):

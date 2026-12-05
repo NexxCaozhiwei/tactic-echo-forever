@@ -17,3 +17,11 @@ def test_stale_frame_cannot_present_old_data_as_current():
     assert '10157' not in config and 'PUBLIC' not in quality
     assert '已过期' in quality and current_actions('STALE',fields)==[]
     assert current_actions('VALID',fields)==fields['动作目录']
+
+def test_format10_read_only_frame_and_game_controls_are_shown():
+    fields={'配置观察':[],'动作目录':[{'id':10157}],
+            '游戏派发控制':{'quality':'VALID','mode':'manual','permission':True,
+                           'signal':True,'intent':False,'gate':0}}
+    _,summary=observation_summary('OBSERVING',fields,{})
+    assert 'Format 10 只读观察' in summary
+    assert '游戏控制：manual' in summary and '意图关' in summary and '门禁0' in summary

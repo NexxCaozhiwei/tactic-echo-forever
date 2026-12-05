@@ -1,6 +1,30 @@
 ## Interface: 16001
 ## Title: TEF Format 10 Probe
-## Notes: 独立模拟帧与颜色验证，检测旧实验插件并互斥
+## Notes: 独立 Format 10 实验探针，提供公开状态观察与颜色校验
 ## Version: 0.1
+## OptionalDeps: Blizzard_AuraContainer
+## SavedVariables: TEF10DB
+## SavedVariablesPerCharacter: TEF10CharacterDB, TEF10ControlsCharacterDB
 Format10Codec.lua
+PublicState.lua
+MacroSources.lua
+ActionCatalog.lua
+Environment.lua
+Format10Environment.lua
+Config.lua
+ObservationValidator.lua
+ProfileManager.lua
+ObservationManager.lua
+CharacterProfile.lua
+ActiveObservationPlan.lua
+Format10Aura.lua
+Format10Resources.lua
+Format10Casts.lua
+Format10Actions.lua
+Format10Arcane.lua
+Format10Names.lua
+Format10Events.lua
+Format10CDM.lua
+ObservationPanel.lua
+RuntimeControls.lua
 Probe.lua

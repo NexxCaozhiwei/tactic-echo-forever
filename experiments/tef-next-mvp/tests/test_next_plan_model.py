@@ -45,6 +45,8 @@ def test_group_and_behavior_validate_without_losing_opaque_data():
     assert changed['group']['future']==7 and changed['group']['steps'][1]['opaque']==42
     with pytest.raises(ValueError): set_behavior(row,{'trigger':'edge','scope':'spell'})
     with pytest.raises(ValueError): replace_group(row,{}, {1:{'group':{}}})
+    with pytest.raises(ValueError): replace_group(row,{'maintain':'false'},row['group']['steps'])
+    with pytest.raises(ValueError): replace_group(row,{'adoptCurrentCast':1},row['group']['steps'])
     assert set_fields(row,{'enabled':False})['opaque']==9
 
 def test_old_removed_condition_can_be_retained_but_not_added():

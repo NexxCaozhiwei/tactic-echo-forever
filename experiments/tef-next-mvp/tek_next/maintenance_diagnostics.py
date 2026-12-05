@@ -1,0 +1,92 @@
+"""增益维护候选的只读逐项诊断；不会封存或执行输入。"""
+import time
+
+from binding_codes import binding_from_token
+from maintenance_preview import evaluate_row, preview as preview_rows
+from strategy_preview import public_state
+from plan_model import sequence
+
+
+def trace_maintenance(config, class_token, fields, now=None):
+    """列出每条增益从策略到动作键位的当前证据与首个阻断原因。"""
+    now = time.monotonic() if now is None else now
+    if not isinstance(config, dict):
+        return {'status': 'UNKNOWN', 'reason': '当前职业没有增益维护配置', 'rows': []}
+    enabled = config.get('enabled')
+    if enabled is not True:
+        reason = '增益方案已停用' if enabled is False else '增益方案启用状态未知'
+        return {'status': 'DISABLED' if enabled is False else 'UNKNOWN', 'reason': reason, 'rows': []}
+    try:
+        rows = sequence(config.get('rows'), 16)
+    except (ValueError, TypeError):
+        return {'status': 'UNKNOWN', 'reason': '增益列表格式无效', 'rows': []}
+
+    state = public_state(fields, now)
+    if state is None:
+        return {'status': 'WAITING', 'reason': '等待有效且新鲜的 Format 10 公开帧', 'rows': []}
+    strategy = preview_rows(rows, state, True)
+    actions = fields.get('动作目录') if isinstance(fields, dict) else None
+    result = []
+    for index, row in rows.items():
+        if not isinstance(row, dict):
+            result.append({'index': index, 'spellID': None, 'status': 'UNKNOWN', 'reason': '条目格式无效'})
+            continue
+        spell_id = row.get('spellID')
+        strategy_result, strategy_reason = evaluate_row(row, state)
+        if row.get('enabled', True) is False:
+            result.append({'index': index, 'spellID': spell_id, 'status': 'DISABLED', 'reason': '条目已停用', 'strategy_result': strategy_result, 'strategy_reason': strategy_reason})
+            continue
+        if strategy_result is False:
+            result.append({'index': index, 'spellID': spell_id, 'status': 'BLOCKED', 'reason': strategy_reason, 'strategy_result': False, 'strategy_reason': strategy_reason})
+            continue
+        if strategy_result is None:
+            result.append({'index': index, 'spellID': spell_id, 'status': 'UNKNOWN', 'reason': strategy_reason, 'strategy_result': None, 'strategy_reason': strategy_reason})
+            continue
+
+        blockers = []
+        if class_token != 'MAGE':
+            blockers.append('当前单次维护实验尚只支持法师')
+        qualifications = fields.get('当前精确技能资格')
+        qualification = qualifications.get(spell_id) if isinstance(qualifications, dict) else None
+        if qualification is not True:
+            blockers.append('公开的已学／可用／资源资格未知' if qualification is not False else '公开技能资格未通过')
+        if not isinstance(fields.get('采集帧身份'), dict):
+            blockers.append('缺少输入保护要求的帧会话、序号或采集窗口身份')
+        matches = [a for a in actions if isinstance(a, dict) and a.get('kind') == 'spell' and a.get('id') == spell_id] if isinstance(actions, list) else []
+        if len(matches) != 1:
+            blockers.append('精确技能动作身份%s' % ('未知' if not matches else '不唯一'))
+            key = None
+        else:
+            key = matches[0].get('key')
+            binding = binding_from_token(key)
+            if type(key) is not int or key <= 0 or not binding:
+                blockers.append('动作按键身份未知')
+            elif sum(1 for a in actions if isinstance(a, dict) and a.get('key') == key) != 1:
+                blockers.append('动作按键存在冲突')
+        if not isinstance(actions, list):
+            blockers.append('动作目录未知')
+
+        if blockers:
+            state_name = 'UNKNOWN' if any('未知' in item for item in blockers) else 'BLOCKED'
+            result.append({'index': index, 'spellID': spell_id, 'status': state_name,
+                           'reason': '；'.join(blockers), 'binding': binding if len(matches) == 1 and binding else None,
+                           'strategy_result': True, 'strategy_reason': strategy_reason,
+                           'learned': matches[0].get('learned') if len(matches) == 1 else None,
+                           'qualification': qualification, 'action_count': len(matches), 'key': key})
+            continue
+        result.append({'index': index, 'spellID': spell_id, 'status': 'READY_FOR_GATES',
+                       'reason': '策略、公开资格、动作及唯一按键通过；仍需输入保护门禁',
+                       'strategy_result': True, 'strategy_reason': strategy_reason,
+                       'binding': binding, 'learned': matches[0].get('learned'),
+                       'qualification': qualification, 'action_count': len(matches), 'key': key})
+
+    ready = any(item['status'] == 'READY_FOR_GATES' for item in result)
+    unknown = any(item['status'] == 'UNKNOWN' for item in result)
+    status = 'READY_FOR_GATES' if ready else 'UNKNOWN' if unknown else 'BLOCKED'
+    return {
+        'status': status,
+        'reason': '只读诊断；不代表输入保护通过或派发成功',
+        'rows': result,
+        'strategy_status': strategy.get('status'),
+        'actions_count': len(actions) if isinstance(actions, list) else None,
+    }

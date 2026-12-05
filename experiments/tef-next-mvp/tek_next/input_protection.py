@@ -4,7 +4,7 @@ import math
 import time
 import ctypes
 import win32gui
-from tek.src.physical_input import PhysicalInputPause, WindowsPhysicalInputMonitor
+from tek.src.physical_input import PhysicalInputPause, WindowsPhysicalInputMonitor, SemiAutoTrigger
 from tek.src.windows_foreground import WindowsForegroundDetector
 from tek.src.windows_sendinput import WindowsSendInputDispatcher, VIRTUAL_KEYS
 from tek.src.input_planner import plan_binding
@@ -19,16 +19,39 @@ class Permit:
     source_bounds: tuple
 
 class InputProtection:
-    """只检查和恢复输入；本阶段没有自动发键入口。"""
+    """校验观察帧、前台、物理输入所有权并保护单次实验发键。"""
     def __init__(self, *, clock=time.monotonic, guard=None, monitor=None, foreground=None, dispatcher=None, physical_query=None, window_bounds=None):
         self.clock=clock
         self.guard=guard or PhysicalInputPause(profile='balanced',clock=clock)
-        self.monitor=monitor or WindowsPhysicalInputMonitor(self.guard)
         self.foreground=foreground or WindowsForegroundDetector(allowed_process_names=('wow.exe','wowb.exe','wowclassic.exe','wowclassicb.exe','world of warcraft.exe'))
+        self.monitor=monitor or WindowsPhysicalInputMonitor(self.guard,semi_auto_factory=self._new_semi_auto)
         self.physical_query=physical_query or self._async_key_down
         self.window_bounds=window_bounds or self._window_bounds
         self.dispatcher=dispatcher or WindowsSendInputDispatcher(physical_key_checker=self._physical_key_down)
         self.started=False; self.session=None; self.tick=None; self.counter=0; self.last_advance=None; self.source_bounds=None
+
+    def _foreground_hwnd(self):
+        try:
+            snapshot=self.foreground.snapshot()
+            return snapshot.hwnd if snapshot.ok else None
+        except Exception:
+            return None
+
+    def _new_semi_auto(self,key):
+        return SemiAutoTrigger(key,self._foreground_hwnd,lambda:None,clock=self.clock)
+
+    def configure_semi_auto(self,key):
+        configure=getattr(self.monitor,'configure_semi_auto',None)
+        if not callable(configure): return None
+        if key is not None and (not isinstance(key,str) or key not in SemiAutoTrigger.KEYS): return None
+        try: return configure(key)
+        except (ValueError,TypeError): return None
+
+    def _cancel_semi_auto(self):
+        trigger=getattr(self.monitor,'semi_auto_trigger',None)
+        if trigger:
+            try: trigger.cancel()
+            except Exception: pass
 
     def start(self):
         if self.started: return self.monitor.health_reason() is None
@@ -38,24 +61,26 @@ class InputProtection:
         return self.monitor.wait_until_ready(timeout_seconds=0.75)
 
     def observe_frame(self,session,tick,valid,*,observed_at=None,source_bounds=None):
-        if valid is not True or type(session) is not int or not 1<=session<=255 or type(tick) is not int or not 0<=tick<=255:
-            self.session=None; self.tick=None; self.last_advance=None; self.source_bounds=None; return False
+        if valid is not True or type(session) is not int or not 1<=session<=0xffffffff or type(tick) is not int or not 0<=tick<=0xffffffff:
+            self.session=None; self.tick=None; self.last_advance=None; self.source_bounds=None; self._cancel_semi_auto(); return False
         now=self.clock()
-        if not math.isfinite(now): self.session=None; self.tick=None; self.last_advance=None; return False
+        if not math.isfinite(now): self.session=None; self.tick=None; self.last_advance=None; self._cancel_semi_auto(); return False
         stamp=now if observed_at is None else observed_at
         if type(stamp) not in (int,float) or not math.isfinite(stamp) or now<stamp or now-stamp>0.5:
-            self.session=None; self.tick=None; self.last_advance=None; self.source_bounds=None; return False
+            self.session=None; self.tick=None; self.last_advance=None; self.source_bounds=None; self._cancel_semi_auto(); return False
         if not isinstance(source_bounds,tuple) or len(source_bounds)!=4 or any(type(v) is not int for v in source_bounds):
-            self.session=None; self.tick=None; self.last_advance=None; self.source_bounds=None; return False
+            self.session=None; self.tick=None; self.last_advance=None; self.source_bounds=None; self._cancel_semi_auto(); return False
         if self.session!=session:
             self.session=session; self.tick=tick; self.counter=0; self.last_advance=None; self.source_bounds=source_bounds
+            trigger=getattr(self.monitor,'semi_auto_trigger',None)
+            if trigger: trigger.observe_session(session)
             self.guard.observe_freshness(0,session_epoch=session,now=now); return False
         if self.source_bounds!=source_bounds:
-            self.session=None; self.tick=None; self.last_advance=None; self.source_bounds=None; return False
-        delta=(tick-self.tick)%256
+            self.session=None; self.tick=None; self.last_advance=None; self.source_bounds=None; self._cancel_semi_auto(); return False
+        delta=(tick-self.tick)%0x100000000
         if delta==0: return False
-        if delta>=128:
-            self.session=None; self.tick=None; self.last_advance=None; return False
+        if delta>=0x80000000:
+            self.session=None; self.tick=None; self.last_advance=None; self._cancel_semi_auto(); return False
         self.counter=(self.counter+delta)%65536; self.tick=tick; self.last_advance=stamp
         self.guard.observe_freshness(self.counter,session_epoch=session,now=now); return True
 

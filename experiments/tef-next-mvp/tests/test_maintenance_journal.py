@@ -1,26 +1,43 @@
 from pathlib import Path
+import json
 import sys
 from types import SimpleNamespace
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tek_next'))
 from maintenance_journal import PendingJournal
 
-def test_sealed_identity_survives_new_instance_and_requires_explicit_clear(tmp_path):
-    path=tmp_path/'pending.json'; a=PendingJournal(path)
-    decision=SimpleNamespace(spell_id=10157,token=6,session=3,tick=12,observed_at=10.0)
-    assert a.seal(decision) and a.exists()
-    b=PendingJournal(path); assert b.exists() and not b.seal(decision)
-    assert b.clear() and not a.exists()
+def decision():
+    return SimpleNamespace(spell_id=10157,token=6,session=3,tick=12,observed_at=10.0,
+        control_revision=4,row_index=2,source='priority',event_baseline=81)
 
-def test_failed_write_cannot_be_mistaken_for_a_clean_state(tmp_path):
+def test_sealed_identity_survives_new_instance_and_requires_exact_terminal(tmp_path):
     path=tmp_path/'pending.json'; a=PendingJournal(path)
-    decision=SimpleNamespace(spell_id=10157,token=6,session=3,tick=12,observed_at=float('nan'))
-    assert not a.seal(decision) and a.exists()
+    assert a.seal(decision(),'request-1') and a.exists()
+    saved=json.loads(path.read_text(encoding='utf-8'))
+    assert saved['version']==2 and saved['active']['source']=='priority'
+    assert saved['active']['event_baseline']==81 and saved['active']['request_id']=='request-1'
+    b=PendingJournal(path); assert b.exists() and not b.seal(decision(),'request-2')
+    assert not b.resolve('wrong-id','SUCCEEDED',{'status':'OBSERVED_SUCCEEDED'})
+    assert b.resolve('request-1','SUCCEEDED',{'status':'OBSERVED_SUCCEEDED','sequence':82,'spellID':10157,'castToken':5,'kind':8})
+    assert not b.exists() and path.exists()
+    saved=json.loads(path.read_text(encoding='utf-8'))
+    assert saved['active']['status']=='SUCCEEDED' and saved['active']['receipt']['castToken']==5
+    c=PendingJournal(path); assert not c.exists() and c.seal(decision(),'request-2')
+    assert c.exists() and not c.resolve('request-2','AMBIGUOUS',{})
+    assert c.clear() and not c.exists()
 
-def test_fsync_failure_preserves_exclusive_lock_across_instances(tmp_path,monkeypatch):
+def test_corrupt_or_legacy_pending_journal_remains_locked(tmp_path):
+    path=tmp_path/'pending.json'; journal=PendingJournal(path)
+    path.write_text('{bad json',encoding='utf-8')
+    assert journal.exists() and not journal.seal(decision(),'new')
+    journal.clear()
+    path.write_text(json.dumps({'version':1,'spellID':10157}),encoding='utf-8')
+    assert journal.exists() and not journal.seal(decision(),'new')
+    assert not journal.resolve('new','SUCCEEDED',{'status':'OBSERVED_SUCCEEDED'})
+
+def test_failed_initial_write_cannot_be_mistaken_for_a_clean_state(tmp_path,monkeypatch):
     import maintenance_journal
-    path=tmp_path/'pending.json'; a=PendingJournal(path)
-    decision=SimpleNamespace(spell_id=10157,token=6,session=3,tick=12,observed_at=10.0)
+    path=tmp_path/'pending.json'; journal=PendingJournal(path)
     def fail(_): raise OSError('模拟落盘失败')
     monkeypatch.setattr(maintenance_journal.os,'fsync',fail)
-    assert not a.seal(decision) and a.exists()
-    assert not PendingJournal(path).seal(decision)
+    assert not journal.seal(decision(),'request-1') and journal.exists()
+    assert not PendingJournal(path).seal(decision(),'request-2')

@@ -1,0 +1,1607 @@
+"""Qt 工作台迁移候选：配置草稿及公开 Format 10 观察。"""
+import copy
+import queue
+import time
+import uuid
+from pathlib import Path
+from PySide6.QtCore import Qt, QTimer, QSortFilterProxyModel, QSettings
+from PySide6.QtGui import QAction, QKeySequence, QShortcut, QStandardItem, QStandardItemModel
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout,
+    QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton, QSpinBox, QSplitter,
+    QTreeView, QVBoxLayout, QWidget, QDoubleSpinBox, QInputDialog, QDialog, QDialogButtonBox, QPlainTextEdit, QDockWidget, QScrollArea, QToolButton)
+from bridge import Observer, key_label, library as plan_library
+from plan_model import set_fields, set_behavior, set_internal_cd, replace_group, replace_strategies, sequence
+from plan_exchange import dumps as export_pack, loads as import_pack, bundle_from_db, apply_bundle, MAX_BYTES
+from tef_share import dumps as dump_code, loads as load_code, validate_plan, validate_policy, validate_bundle
+from .condition_dialog import ConditionDialog, KINDS
+from .hud import ObservationHud
+from .drag_tree import DragTree
+from .inline_condition import InlineCondition
+from .assets import AssetService
+from workspace_context import CLASSES, class_plans, public_class, game_roots, discover_configs
+from .theme import STYLE
+from .workspace import Workspace
+from input_protection import InputProtection
+from maintenance_dispatch import SingleAttempt, attempt_once, arcane_only_config
+from cast_history import CastHistory
+from maintenance_lease import MaintenanceLease, formal_tek_clear
+from maintenance_journal import PendingJournal
+from receipt_matcher import Attempt as ReceiptAttempt, ReceiptMatcher
+from diagnostics import SessionLog
+from strategy_preview import preview_row
+from priority_preview import preview_priority, reset_combat_usage_on_entry, observe_priority_edges
+from maintenance_diagnostics import trace_maintenance
+from list_loop import ListLoopRun
+from trigger_policy import TriggerPolicyState
+
+class Workbench(QMainWindow):
+    def __init__(self,root,observe=True):
+        super().__init__(); self.root=Path(root); self.workspace=Workspace(self.root/'workspace.json')
+        self.current_class=None; self.browse='自动'; self.plans=[]; self.selected=None; self.actions=[]; self.action_signature=None; self.history=[]; self.future=[]; self.latest_fields=None
+        self.protection=None; self.maintenance_run=SingleAttempt(); self.maintenance_config=None; self.maintenance_lease=None; self.maintenance_audit=None; self.maintenance_journal=PendingJournal(); self.maintenance_last_block=None
+        self.priority_run=SingleAttempt(); self.priority_config=None; self.priority_audit=None; self.priority_last_block=None
+        self.priority_receipt=ReceiptMatcher(); self.priority_request_id=None; self.priority_receipt_epoch=None; self.priority_receipt_state=None; self.priority_input_sent=False
+        self.priority_active=False; self.priority_retry_at=None; self.priority_usage_counts={}; self.priority_row_index=None
+        self.priority_group_run=None; self.priority_group_index=None; self.priority_group_step_index=None
+        self.priority_trigger_policy=TriggerPolicyState(); self.priority_pending_trigger=None
+        self.priority_combat_state=None; self.priority_combat_session=None
+        self.dispatch_kind='priority'; self.sequence_run=ListLoopRun(); self.sequence_last_block=None
+        self.cast_history=CastHistory()
+        self.observer=Observer(self.root/'logs',protocol=10) if observe else None; self.assets=AssetService(self.root,self)
+        self.setWindowTitle('TEK Next Qt · 迁移候选'); self.resize(1280,800); self.setStyleSheet(STYLE)
+        self.settings=QSettings(str(self.root/'layout.ini'),QSettings.Format.IniFormat)
+        self.game_root=self.settings.value('game/root','')
+        self._build(); self.refresh_plans()
+        self.icon_timer=QTimer(self); self.icon_timer.setSingleShot(True); self.icon_timer.timeout.connect(self.update_icons)
+        self.assets.changed.connect(self.queue_icon_refresh); self.assets.failed.connect(lambda reason:self.statusBar().showMessage('资源处理失败：'+reason,10000))
+        self.assets.manifest_loaded.connect(lambda path:self.settings.setValue('assets/manifest',path))
+        if self.settings.value('assets/manifest'): self.assets.load_manifest(self.settings.value('assets/manifest'))
+        if self.settings.value('window/geometry'): self.restoreGeometry(self.settings.value('window/geometry'))
+        if self.settings.value('window/splitter'): self.split.restoreState(self.settings.value('window/splitter'))
+        if self.settings.value('hud/position') is not None: self.hud.move(self.settings.value('hud/position'))
+        mini=self.settings.value('hud/mini',False,type=bool); locked=self.settings.value('hud/locked',False,type=bool)
+        self.hud_mini.setChecked(mini); self.hud_lock.setChecked(locked)
+        scale=self.settings.value('hud/scale',1.0,type=float)
+        if 0.5<=scale<=2: self.hud.set_scale(scale)
+        self.timer=QTimer(self); self.timer.timeout.connect(self.poll); self.timer.start(200)
+        if self.observer: self.observer.start()
+        app=QApplication.instance()
+        if app: app.focusChanged.connect(self._focus_disarms)
+        self.sync_dispatch_toggle()
+
+    def sync_dispatch_toggle(self):
+        if not hasattr(self,'dispatch_toggle'): return
+        active=bool(self.priority_active)
+        selected_kind=self.selected[0] if self.selected and self.selected[0] in ('优先级推荐','列表循环') else None
+        self.dispatch_toggle.blockSignals(True)
+        self.dispatch_toggle.setChecked(active)
+        if active:
+            label='停止派发'
+            kind='列表循环' if self.dispatch_kind=='sequence' else '优先级推荐'
+            state='正在运行：'+kind
+        elif selected_kind=='列表循环':
+            label='启动列表循环'
+            state='当前方案：列表循环'
+        elif selected_kind=='优先级推荐':
+            label='启动优先级派发'
+            state='当前方案：优先级推荐'
+        else:
+            label='启动当前方案'
+            state='请选择优先级推荐或列表循环方案'
+        self.dispatch_toggle.setText(label)
+        self.dispatch_toggle.setEnabled(active or selected_kind is not None)
+        self.dispatch_state.setText(state)
+        self.dispatch_toggle.blockSignals(False)
+
+    def toggle_dispatch(self,enabled):
+        if enabled:
+            kind=self.selected[0] if self.selected else None
+            if kind=='优先级推荐': self.arm_priority_once()
+            elif kind=='列表循环': self.arm_sequence()
+            else: self.statusBar().showMessage('请先选择优先级推荐或列表循环方案。',5000)
+        elif self.priority_active:
+            self.stop_priority('从工作台开关停止')
+        self.sync_dispatch_toggle()
+
+    def _action(self,menu,name,handler,shortcut=None):
+        action=QAction(name,self); action.triggered.connect(handler)
+        if shortcut: action.setShortcut(shortcut)
+        menu.addAction(action); return action
+
+    @staticmethod
+    def _read_loop_mode(data):
+        if not isinstance(data,dict): return 'none'
+        mode=data.get('loopMode')
+        if mode in ListLoopRun.MODES: return mode
+        return 'normal' if data.get('loop') is True else 'none'
+
+    def _sync_loop_mode(self):
+        if not hasattr(self,'sequence_loop'): return
+        data=self.workspace.data if isinstance(self.workspace.data,dict) else {}
+        mode=self._read_loop_mode(data)
+        blocked=self.sequence_loop.blockSignals(True)
+        self.sequence_loop.setCurrentIndex(self.sequence_loop.findData(mode))
+        self.sequence_loop.blockSignals(blocked)
+        self.sequence_loop.setEnabled(bool(self.selected and self.selected[0]=='列表循环'))
+
+    def update_loop_mode(self,index):
+        if index<0 or not isinstance(self.workspace.data,dict): return
+        mode=self.sequence_loop.currentData()
+        if mode not in ListLoopRun.MODES or self._read_loop_mode(self.workspace.data)==mode: return
+        if self.dispatch_kind=='sequence' and self.priority_active: self.stop_priority('列表循环方式已修改')
+        self.checkpoint()
+        self.workspace.data['loopMode']=mode
+        self.workspace.data['loop']=mode!='none'
+        self.statusBar().showMessage('列表循环方式已修改，草稿未保存',5000)
+
+    def _build(self):
+        file=self.menuBar().addMenu('文件'); self._action(file,'导入 Tk 工作区',self.import_workspace); self._action(file,'从游戏目录发现并导入 TEF_DB',self.import_original); self._action(file,'导入原版 TEF 配置…',self.import_tef); self._action(file,'设置游戏目录',self.choose_game_root)
+        self._action(file,'导入方案包',self.import_pack); self._action(file,'导出全部方案',self.export_pack); self._action(file,'导出当前方案',self.export_one)
+        self._action(file,'导入分享码',self.import_share); self._action(file,'导出当前方案分享码',self.export_share_plan); self._action(file,'导出当前策略分享码',self.export_share_policy); self._action(file,'导出当前职业分享码',self.export_share_bundle)
+        resources=self.menuBar().addMenu('本地资源'); self._action(resources,'载入实验资源清单',self.load_assets); self._action(resources,'转换本地 BLP',self.convert_asset)
+        self._action(file,'保存 Qt 工作区',self.save,'Ctrl+S'); self._action(file,'放弃未保存修改',self.discard)
+        edit=self.menuBar().addMenu('编辑'); self._action(edit,'撤销',self.undo,'Ctrl+Z'); self._action(edit,'重做',self.redo,'Ctrl+Y')
+        self.hud=ObservationHud(); view=self.menuBar().addMenu('观察 HUD')
+        show=self._action(view,'显示 / 隐藏',lambda:self.hud.hide() if self.hud.isVisible() else self.hud.show())
+        self.observe_action=self._action(view,'停止 Format 10 观察',self.toggle_observation)
+        mini=QAction('迷你模式',self); self.hud_mini=mini; mini.setCheckable(True); mini.toggled.connect(self.hud.set_mini); view.addAction(mini)
+        lock=QAction('锁定并鼠标穿透',self); self.hud_lock=lock; lock.setCheckable(True); lock.toggled.connect(self.hud.set_locked); view.addAction(lock)
+        scale_menu=view.addMenu('HUD 缩放')
+        for percent in (50,75,100,125,150,175,200):
+            action=QAction(str(percent)+'%',self); action.triggered.connect(lambda checked=False,value=percent:self.hud.set_scale(value/100)); scale_menu.addAction(action)
+        diagnostic=QAction('显示连接诊断',self); diagnostic.setCheckable(True); view.addAction(diagnostic)
+        self.diag=QDockWidget('观察与输入保护诊断',self); self.diag.setObjectName('qtObservationDiagnostics'); diag_panel=QWidget(); diag_layout=QVBoxLayout(diag_panel); diag_layout.setContentsMargins(6,6,6,6)
+        protection_bar=QHBoxLayout(); self.protection_start=QPushButton('启动输入保护检测'); self.protection_start.clicked.connect(self.start_protection); protection_bar.addWidget(self.protection_start)
+        self.protection_stop=QPushButton('停止检测'); self.protection_stop.clicked.connect(self.stop_protection); protection_bar.addWidget(self.protection_stop)
+        self.protection_label=QLabel('输入保护：未启动'); protection_bar.addWidget(self.protection_label); diag_layout.addLayout(protection_bar)
+        maintenance_bar=QHBoxLayout(); self.maintenance_start=QPushButton('启动增益单次实验'); self.maintenance_start.clicked.connect(self.arm_maintenance); maintenance_bar.addWidget(self.maintenance_start)
+        self.maintenance_stop=QPushButton('停止增益实验'); self.maintenance_stop.clicked.connect(self.stop_maintenance); maintenance_bar.addWidget(self.maintenance_stop)
+        self.maintenance_unlock=QPushButton('核查后解除旧锁定'); self.maintenance_unlock.clicked.connect(self.clear_maintenance_lock); maintenance_bar.addWidget(self.maintenance_unlock)
+        self.maintenance_status=QLabel('增益实验：已停止'); maintenance_bar.addWidget(self.maintenance_status,1); diag_layout.addLayout(maintenance_bar)
+        self.maintenance_diagnostic=QPlainTextEdit(); self.maintenance_diagnostic.setReadOnly(True); self.maintenance_diagnostic.setMaximumHeight(130); self.maintenance_diagnostic.setPlaceholderText('增益维护逐项诊断将在收到有效公开帧后显示。'); diag_layout.addWidget(self.maintenance_diagnostic)
+        priority_bar=QHBoxLayout(); self.priority_start=QPushButton('启动优先级派发'); self.priority_start.clicked.connect(self.arm_priority_once); priority_bar.addWidget(self.priority_start)
+        self.priority_stop=QPushButton('停止优先级派发'); self.priority_stop.clicked.connect(self.stop_priority); priority_bar.addWidget(self.priority_stop)
+        self.priority_status=QLabel('优先级派发：已停止'); priority_bar.addWidget(self.priority_status,1); diag_layout.addLayout(priority_bar)
+        sequence_bar=QHBoxLayout(); self.sequence_start=QPushButton('启动列表循环派发'); self.sequence_start.clicked.connect(self.arm_sequence); sequence_bar.addWidget(self.sequence_start)
+        self.sequence_stop=QPushButton('停止列表循环'); self.sequence_stop.clicked.connect(self.stop_priority); sequence_bar.addWidget(self.sequence_stop)
+        sequence_bar.addWidget(QLabel('循环方式'))
+        self.sequence_loop=QComboBox()
+        for label,value in (('不循环','none'),('普通循环','normal'),('切目标重置（需目标代次）','target'),('脱战重置','combat')): self.sequence_loop.addItem(label,value)
+        self.sequence_loop.currentIndexChanged.connect(self.update_loop_mode); sequence_bar.addWidget(self.sequence_loop)
+        self.sequence_status=QLabel('列表循环派发：已停止'); sequence_bar.addWidget(self.sequence_status,1); diag_layout.addLayout(sequence_bar)
+        self.diag_text=QPlainTextEdit(); self.diag_text.setReadOnly(True); diag_layout.addWidget(self.diag_text); self.diag.setWidget(diag_panel)
+        self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea,self.diag); self.diag.hide(); diagnostic.toggled.connect(self.diag.setVisible); self.diag.visibilityChanged.connect(diagnostic.setChecked)
+        base=QWidget(); layout=QVBoxLayout(base); top=QHBoxLayout(); self.title=QLabel('TEK Next Qt · 独立草稿'); self.title.setObjectName('heading'); top.addWidget(self.title)
+        self.dispatch_toggle=QPushButton('启动当前方案'); self.dispatch_toggle.setObjectName('dispatchToggle'); self.dispatch_toggle.setCheckable(True)
+        self.dispatch_toggle.setToolTip('启动当前选中的优先级推荐或列表循环；停止操作会保留方案配置。')
+        self.dispatch_toggle.toggled.connect(self.toggle_dispatch); top.addWidget(self.dispatch_toggle)
+        self.dispatch_state=QLabel('派发已关闭'); self.dispatch_state.setObjectName('muted'); top.addWidget(self.dispatch_state)
+        self.state=QLabel('等待观察'); top.addStretch(); top.addWidget(self.state); save=QPushButton('保存工作区'); save.clicked.connect(self.save); top.addWidget(save); layout.addLayout(top)
+        split=QSplitter(); self.split=split; layout.addWidget(split,1); self.setCentralWidget(base)
+        left=QWidget(); lv=QVBoxLayout(left); lv.addWidget(QLabel('浏览职业')); self.class_box=QComboBox(); self.class_box.addItem('自动','自动'); self.class_box.addItem('全部','全部')
+        for key in CLASSES.values(): self.class_box.addItem(key,key)
+        self.class_box.currentIndexChanged.connect(self.change_class); lv.addWidget(self.class_box)
+        lv.addWidget(QLabel('方案')); self.plan_model=QStandardItemModel(self); self.plan_tree=QTreeView(); self.plan_tree.setModel(self.plan_model); self.plan_tree.setHeaderHidden(True); self.plan_tree.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.plan_tree.selectionModel().currentChanged.connect(self.select_plan); lv.addWidget(self.plan_tree,2)
+        lv.addWidget(QLabel('公开动作目录')); self.search=QLineEdit(); self.search.setPlaceholderText('搜索名称或 ID'); lv.addWidget(self.search)
+        self.library_model=QStandardItemModel(self); self.proxy=QSortFilterProxyModel(self); self.proxy.setSourceModel(self.library_model); self.proxy.setFilterCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive); self.search.textChanged.connect(self.proxy.setFilterFixedString)
+        self.library=QTreeView(); self.library.setHeaderHidden(True); self.library.setModel(self.proxy); self.library.doubleClicked.connect(self.add_library_skill); lv.addWidget(self.library,2); split.addWidget(left)
+        middle=QWidget(); mv=QVBoxLayout(middle); self.plan_title=QLabel('请选择方案'); self.plan_title.setObjectName('section'); mv.addWidget(self.plan_title)
+        self.row_model=QStandardItemModel(self); self.row_model.setHorizontalHeaderLabels(['技能 / 技能组','按键','状态','策略'])
+        self.rows=DragTree(self.reorder_path); self.rows.setModel(self.row_model); self.rows.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers); self.rows.selectionModel().currentChanged.connect(self.select_row); mv.addWidget(self.rows)
+        self.shortcuts=[]
+        for sequence,callback in (('Ctrl+D',self.copy_row),('Delete',self.delete_row)):
+            shortcut=QShortcut(QKeySequence(sequence),self.rows); shortcut.setContext(Qt.ShortcutContext.WidgetShortcut); shortcut.activated.connect(callback); self.shortcuts.append(shortcut)
+        plan_controls=QHBoxLayout()
+        for label,callback in (('重命名方案',self.rename_plan),('启用 / 停用方案',self.toggle_plan),('设为草稿使用',self.select_active_plan)):
+            button=QPushButton(label); button.clicked.connect(callback); plan_controls.addWidget(button)
+        mv.addLayout(plan_controls); controls=QHBoxLayout()
+        for label,callback in (('添加 ID',self.add_id),('新建技能组',self.add_group),('复制',self.copy_row),('删除',self.delete_row),('上移',lambda:self.move_row(-1)),('下移',lambda:self.move_row(1))):
+            button=QPushButton(label); button.clicked.connect(callback); controls.addWidget(button)
+        mv.addLayout(controls)
+        self.rows.header().setStretchLastSection(True); split.addWidget(middle)
+        right=QWidget(); rv=QVBoxLayout(right); rv.addWidget(QLabel('策略属性')); self.row_title=QLabel('请选择条目'); rv.addWidget(self.row_title)
+        form=QFormLayout(); self.enabled=QCheckBox(); self.enabled.toggled.connect(lambda v:self.update_field('enabled',v))
+        self.repeat=QSpinBox(); self.repeat.setRange(1,99); self.repeat.editingFinished.connect(lambda:self.update_field('repeatCount',self.repeat.value()))
+        self.skip=QCheckBox(); self.skip.toggled.connect(lambda v:self.update_field('skipUnavailable',v))
+        self.target=QComboBox(); self.target.addItems(['自动','自身','友方','敌方','地面']); self.target.currentIndexChanged.connect(lambda i:self.update_field('targetMode',('auto','self','friendly','enemy','ground')[i]))
+        self.trigger=QComboBox(); self.trigger.addItems(['持续推荐','条件重触发','每目标','每战斗']); self.trigger.currentIndexChanged.connect(lambda i:self.update_field('trigger',('continuous','edge','target','combat')[i]))
+        self.cd=QDoubleSpinBox(); self.cd.setRange(0,86400); self.cd.setDecimals(2); self.cd.setSuffix(' 秒'); self.cd.editingFinished.connect(self.commit_cd)
+        self.group_name=QLineEdit(); self.group_name.editingFinished.connect(lambda:self.update_group('name',self.group_name.text()))
+        self.group_rounds=QSpinBox(); self.group_rounds.setRange(1,99); self.group_rounds.editingFinished.connect(lambda:self.update_group('rounds',self.group_rounds.value()))
+        self.scope=QComboBox(); self.scope.addItem('本条目额度','entry'); self.scope.addItem('按技能共享额度','spell'); self.scope.currentIndexChanged.connect(lambda i:self.update_field('scope',self.scope.currentData()))
+        self.preempt=QCheckBox('允许抢占当前施法'); self.preempt.toggled.connect(lambda v:self.update_field('preempt',v))
+        self.preempt_channel=QCheckBox('允许抢占引导'); self.preempt_channel.toggled.connect(lambda v:self.update_field('preemptChannel',v))
+        self.emergency=QCheckBox('紧急规则'); self.emergency.toggled.connect(lambda v:self.update_field('emergency',v))
+        self.after=QComboBox(); self.after.addItem('结束后继续原技能组','resume'); self.after.addItem('结束后退出技能组','exit'); self.after.currentIndexChanged.connect(lambda i:self.update_field('after',self.after.currentData()))
+        self.group_exit=QComboBox(); self.group_exit.addItem('组完成后继续后续技能','next'); self.group_exit.addItem('组完成后停止','stop'); self.group_exit.currentIndexChanged.connect(lambda i:self.update_group('exit',self.group_exit.currentData()))
+        self.group_maintain=QCheckBox('条件变化后继续维护技能组'); self.group_maintain.toggled.connect(lambda v:self.update_group('maintain',v))
+        self.adopt_cast=QCheckBox('当前施法计作技能组首步'); self.adopt_cast.toggled.connect(lambda v:self.update_group('adoptCurrentCast',v))
+        form.addRow('启用',self.enabled); form.addRow('使用次数',self.repeat); form.addRow('不可用跳过',self.skip); form.addRow('目标方式',self.target); form.addRow('触发方式',self.trigger); form.addRow('人工内置 CD',self.cd); rv.addLayout(form)
+        form.addRow('技能组名称',self.group_name); form.addRow('技能组循环次数',self.group_rounds)
+        advanced_toggle=QToolButton(); advanced_toggle.setText('高级触发与技能组设置'); advanced_toggle.setCheckable(True); advanced_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon); advanced_toggle.setArrowType(Qt.ArrowType.RightArrow); advanced_toggle.toggled.connect(lambda checked:(advanced_toggle.setArrowType(Qt.ArrowType.DownArrow if checked else Qt.ArrowType.RightArrow),self.advanced_area.setVisible(checked))); rv.addWidget(advanced_toggle)
+        self.advanced_area=QWidget(); advanced_layout=QFormLayout(self.advanced_area); advanced_layout.setContentsMargins(8,2,8,2)
+        advanced_layout.addRow('使用额度范围',self.scope); advanced_layout.addRow(self.preempt); advanced_layout.addRow(self.preempt_channel); advanced_layout.addRow(self.emergency); advanced_layout.addRow('紧急后操作',self.after); advanced_layout.addRow('技能组退出',self.group_exit); advanced_layout.addRow(self.group_maintain); advanced_layout.addRow(self.adopt_cast); self.advanced_area.setVisible(False); rv.addWidget(self.advanced_area)
+        self.advanced_toggle=advanced_toggle
+        self.strategy=QLabel('所有“使用”策略组都必须满足；任一“跳过”策略组满足时就跳过该技能。组内条件全部满足才算该组满足。'); self.strategy.setWordWrap(True); rv.addWidget(self.strategy)
+        self.strategy_preview=QLabel('策略条件预览：等待公开观察'); self.strategy_preview.setWordWrap(True); rv.addWidget(self.strategy_preview)
+        self.strategy_model=QStandardItemModel(self); self.strategy_tree=QTreeView(); self.strategy_tree.setModel(self.strategy_model); self.strategy_tree.setHeaderHidden(True); self.strategy_tree.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers); rv.addWidget(self.strategy_tree,1)
+        self.inline_area=QScrollArea(); self.inline_area.setWidgetResizable(True); self.inline_area.setMaximumHeight(220); rv.addWidget(self.inline_area)
+        self.strategy_tree.selectionModel().currentChanged.connect(self.select_condition)
+        for title,buttons in (('新建',(('使用策略',lambda:self.add_condition('use')),('跳过策略',lambda:self.add_condition('skip')))),('编辑',(('添加条件',lambda:self.add_condition(None)),('编辑条件',self.edit_condition),('删除',self.delete_condition)))):
+            line=QHBoxLayout(); line.addWidget(QLabel(title))
+            for text,callback in buttons:
+                button=QPushButton(text); button.clicked.connect(callback); line.addWidget(button)
+            rv.addLayout(line)
+        split.addWidget(right); split.setSizes([240,600,420])
+        self.statusBar().showMessage('Qt 独立工作区 · Format 10 观察 · 输入仅限手动启动的受保护实验')
+        self.enable_editor(False)
+
+    def guard(self):
+        if not self.workspace.dirty: return True
+        answer=QMessageBox.question(self,'未保存草稿','当前草稿未保存，是否放弃修改？',QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No)
+        return answer==QMessageBox.StandardButton.Yes
+    def import_workspace(self):
+        if not self.guard(): return
+        path,_=QFileDialog.getOpenFileName(self,'只读导入 Tk 工作区','','工作区 (*.json)')
+        if path:
+            try: self.workspace.import_workspace(path); self.history.clear(); self.future.clear(); self.refresh_plans()
+            except (ValueError,OSError,TypeError) as e: QMessageBox.warning(self,'导入失败',str(e))
+    def import_tef(self):
+        if not self.guard(): return
+        path,_=QFileDialog.getOpenFileName(self,'只读导入原版配置','','配置 (*.lua)')
+        if path: self._import_tef_path(path)
+    def choose_game_root(self):
+        path=QFileDialog.getExistingDirectory(self,'选择《魔兽世界》游戏目录',self.game_root or str(Path.home()))
+        if path:
+            self.game_root=path; self.settings.setValue('game/root',path); self.statusBar().showMessage('游戏目录已保存：'+path,6000)
+    def import_original(self):
+        if not self.guard(): return
+        try: candidates=discover_configs(game_roots(self.game_root or None))
+        except (OSError,ValueError,TypeError) as exc:
+            QMessageBox.warning(self,'查找配置失败',str(exc)); return
+        if len(candidates)==1: path=str(candidates[0])
+        else:
+            if candidates: QMessageBox.information(self,'发现多个账户','找到 '+str(len(candidates))+' 个原版配置，请选择要导入的账户。')
+            initial=str(candidates[0].parent) if candidates else ''
+            path,_=QFileDialog.getOpenFileName(self,'选择原版 TEF_DB 文件',initial,'原版配置 (*.lua)')
+        if path: self._import_tef_path(path)
+        elif not candidates: self.statusBar().showMessage('未自动发现 TEF_DB；可手动选择配置或设置游戏目录。',6000)
+    def _import_tef_path(self,path):
+        try: self.workspace.import_tef(path); self.history.clear(); self.future.clear(); self.refresh_plans(); self.statusBar().showMessage('已只读导入原版 TEF_DB；请另存为 Qt 独立工作区。',7000)
+        except (ValueError,OSError,TypeError) as e: QMessageBox.warning(self,'导入失败',str(e))
+    def save(self):
+        try: self.workspace.save(); self.statusBar().showMessage('已保存 Qt 独立工作区',5000)
+        except (ValueError,OSError,TypeError) as e: QMessageBox.warning(self,'保存失败',str(e))
+    def load_assets(self):
+        path,_=QFileDialog.getOpenFileName(self,'选择实验资源清单','','Lua 配置 (*.lua)')
+        if path: self.assets.load_manifest(path); self.statusBar().showMessage('正在后台读取资源清单…')
+    def convert_asset(self):
+        file_id,ok=QInputDialog.getInt(self,'本地资源转换','输入公开 FileDataID：',1,1,2147483647)
+        if not ok: return
+        path,_=QFileDialog.getOpenFileName(self,'选择已提取的 BLP 文件','','BLP 图片 (*.blp)')
+        if path: self.assets.convert(path,file_id); self.statusBar().showMessage('正在后台转换本地图标…')
+    def export_pack(self):
+        if self.workspace.data is None: return
+        try:
+            content=export_pack('all',bundle_from_db(self.workspace.data)); path,_=QFileDialog.getSaveFileName(self,'导出方案包','','方案包 (*.json)')
+            if path: Path(path).write_text(content,encoding='utf8')
+        except (ValueError,OSError,TypeError) as e: QMessageBox.warning(self,'导出失败',str(e))
+    def export_one(self):
+        if not self.selected: return
+        try:
+            kind,cls,scene,rows=self.selected
+            content=export_pack('plan',rows,{'source':kind,'class':cls,'scene':scene})
+            path,_=QFileDialog.getSaveFileName(self,'导出当前方案','','方案包 (*.json)')
+            if path: Path(path).write_text(content,encoding='utf8')
+        except (ValueError,OSError,TypeError) as e: QMessageBox.warning(self,'导出失败',str(e))
+    def import_pack(self):
+        if self.workspace.data is None: QMessageBox.warning(self,'无法导入','请先导入已有工作区作为目标。'); return
+        path,_=QFileDialog.getOpenFileName(self,'导入方案包','','方案包 (*.json)')
+        if not path: return
+        try:
+            source=Path(path)
+            if source.stat().st_size>MAX_BYTES: raise ValueError('方案包过大')
+            kind,metadata,data=import_pack(source.read_text(encoding='utf-8-sig'))
+            if kind=='all':
+                merged=apply_bundle(self.workspace.data,data)
+                self.checkpoint(); self.workspace.data=merged; self.refresh_plans()
+            else:
+                if not self.selected: raise ValueError('请选择目标方案')
+                source_name,cls,scene,rows=self.selected
+                if metadata.get('source')!=source_name or metadata.get('class')!=cls: raise ValueError('方案类型或职业不匹配')
+                sequence(data,16); self.checkpoint(); rows.clear(); rows.update(copy.deepcopy(data)); self.refresh_rows()
+        except (ValueError,OSError,TypeError) as e: QMessageBox.warning(self,'导入失败',str(e))
+    def share_dialog(self,title,code='',editable=False):
+        dialog=QDialog(self); dialog.setWindowTitle(title); dialog.resize(700,420); layout=QVBoxLayout(dialog)
+        layout.addWidget(QLabel('分享码使用原版格式；未知字段不能无损转换时请使用 JSON 整包。'))
+        text=QPlainTextEdit(); text.setPlainText(code); text.setReadOnly(not editable); layout.addWidget(text)
+        buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel); buttons.accepted.connect(dialog.accept); buttons.rejected.connect(dialog.reject); layout.addWidget(buttons)
+        return text.toPlainText() if dialog.exec()==QDialog.DialogCode.Accepted else None
+    def export_share_plan(self):
+        if not self.selected: return
+        try:
+            kind,cls,scene,rows=self.selected
+            if kind not in ('列表循环','优先级推荐'): raise ValueError('当前类型不支持单方案分享码')
+            source='manual' if kind=='列表循环' else 'apl'
+            names=(self.workspace.data.get('planNames') or {}).get(cls.split(':')[0],{}).get(source,{})
+            name=names.get(scene) or {'single':'方案一','multi':'方案二','third':'方案三'}.get(scene,'方案')
+            value={'schema':1,'class':cls.split(':')[0],'source':source,'name':name,'rows':copy.deepcopy(rows)}
+            self.share_dialog('方案分享码',dump_code('TEFPLAN',validate_plan(value)))
+        except (ValueError,TypeError,KeyError,RecursionError) as exc: QMessageBox.warning(self,'分享码不可用',str(exc))
+    def export_share_policy(self):
+        path,row=self.selected_row()
+        if not self.selected or not row: return
+        try:
+            value={'schema':1,'class':self.selected[1].split(':')[0],'strategies':copy.deepcopy(row.get('strategies') or {})}
+            self.share_dialog('策略分享码',dump_code('TEFPOLICY',validate_policy(value)))
+        except (ValueError,TypeError,KeyError,RecursionError) as exc: QMessageBox.warning(self,'分享码不可用',str(exc))
+    def make_bundle(self,cls):
+        name=cls.split(':')[0]; db=self.workspace.data
+        manual=(db.get('classProfiles') or {}).get(name+':base') or {}
+        apl=((db.get('apl') or {}).get('custom') or {}).get(name) or {}
+        if not isinstance(manual,dict) or not isinstance(apl,dict): raise ValueError('方案结构未知')
+        names=(db.get('planNames') or {}).get(name,{})
+        if not isinstance(names,dict): raise ValueError('方案名称结构未知')
+        result={'schema':1,'class':name,'plans':{'manual':{},'apl':{}}}
+        for source,group in (('manual',manual),('apl',apl)):
+            source_names=names.get(source,{})
+            if not isinstance(source_names,dict): raise ValueError('方案名称结构未知')
+            for scene in ('single','multi','third'):
+                result['plans'][source][scene]={'schema':1,'class':name,'source':source,
+                    'name':source_names.get(scene) or {'single':'方案一','multi':'方案二','third':'方案三'}[scene],
+                    'rows':copy.deepcopy(group.get(scene,{}) or {})}
+        maintenance=(db.get('maintenance') or {}).get(name)
+        if maintenance is not None:
+            if not isinstance(maintenance,dict) or not isinstance(maintenance.get('rows'),dict): raise ValueError('增益与紧急格式未知')
+            result['schema']=2; result['maintenance']={'rows':copy.deepcopy(maintenance['rows'])}
+        return validate_bundle(result)
+    def export_share_bundle(self):
+        if not self.selected: return
+        try: self.share_dialog('职业分享码',dump_code('TEFBUNDLE',self.make_bundle(self.selected[1])))
+        except (ValueError,TypeError,KeyError,AttributeError,RecursionError) as exc: QMessageBox.warning(self,'分享码不可用',str(exc))
+    def import_share(self):
+        if not self.selected: return
+        code=self.share_dialog('导入分享码',editable=True)
+        if code is None: return
+        try:
+            tag,value=load_code(code); kind,cls,scene,rows=self.selected
+            if value.get('class')!=cls.split(':')[0]: raise ValueError('分享码职业与目标不一致')
+            if tag=='TEFPLAN':
+                validate_plan(value); source='manual' if kind=='列表循环' else 'apl' if kind=='优先级推荐' else None
+                if value['source']!=source: raise ValueError('分享码类型与目标不一致')
+                names_root=self.workspace.data.get('planNames',{})
+                if not isinstance(names_root,dict) or not isinstance(names_root.get(cls.split(':')[0],{}),dict) or not isinstance(names_root.get(cls.split(':')[0],{}).get(source,{}),dict): raise ValueError('方案名称配置格式未知')
+                self.checkpoint(); rows.clear(); rows.update(copy.deepcopy(value['rows']))
+                names=self.workspace.data.setdefault('planNames',{}).setdefault(cls.split(':')[0],{}).setdefault(source,{})
+                names[scene]=value['name']; self.refresh_rows()
+            elif tag=='TEFPOLICY':
+                validate_policy(value); self.save_strategies(copy.deepcopy(value['strategies']))
+            elif tag=='TEFBUNDLE':
+                validate_bundle(value); name=cls.split(':')[0]; db=copy.deepcopy(self.workspace.data)
+                manual=db.setdefault('classProfiles',{}).setdefault(name+':base',{})
+                apl=db.setdefault('apl',{}).setdefault('custom',{}).setdefault(name,{})
+                names=db.setdefault('planNames',{}).setdefault(name,{})
+                if not all(isinstance(v,dict) for v in (manual,apl,names)): raise ValueError('目标方案结构未知')
+                for source,target in (('manual',manual),('apl',apl)):
+                    named=names.setdefault(source,{})
+                    if not isinstance(named,dict): raise ValueError('目标方案名称结构未知')
+                    for slot,plan in value['plans'][source].items(): target[slot]=copy.deepcopy(plan['rows']); named[slot]=plan['name']
+                if value['schema']==2:
+                    maintenance=db.setdefault('maintenance',{}).setdefault(name,{})
+                    if not isinstance(maintenance,dict): raise ValueError('目标增益配置结构未知')
+                    maintenance['rows']=copy.deepcopy(value['maintenance']['rows'])
+                self.checkpoint(); self.workspace.data=db; self.refresh_plans()
+            else: raise ValueError('分享码类型未知')
+        except (ValueError,TypeError,KeyError,AttributeError,RecursionError) as exc: QMessageBox.warning(self,'导入失败',str(exc))
+    def discard(self):
+        if self.guard(): self.workspace.discard(); self.history.clear(); self.future.clear(); self.refresh_plans()
+    def checkpoint(self):
+        self.history.append(copy.deepcopy(self.workspace.data)); self.history=self.history[-50:]; self.future.clear()
+        if self.selected:
+            kind,cls,scene,rows=self.selected
+            if kind=='列表循环': self.workspace.data['classProfiles'][cls].setdefault(scene,rows)
+            elif kind=='优先级推荐': self.workspace.data['apl']['custom'][cls[:-5]].setdefault(scene,rows)
+    def undo(self): self.restore(self.history,self.future)
+    def redo(self): self.restore(self.future,self.history)
+    def restore(self,source,dest):
+        if source: dest.append(copy.deepcopy(self.workspace.data)); self.workspace.data=source.pop(); self.refresh_plans()
+    def change_class(self): self.browse=self.class_box.currentData(); self.refresh_plans(preserve=False)
+    def refresh_plans(self,preserve=True):
+        token=self.current_class if self.browse=='自动' else None if self.browse=='全部' else self.browse
+        previous=tuple(self.selected[:3]) if preserve and self.selected else None
+        scroll=self.plan_tree.verticalScrollBar().value(); selection=self.plan_tree.selectionModel(); blocked=selection.blockSignals(True)
+        self.plans=class_plans(self.workspace.plans(),token); self.selected=None; self.plan_model.clear(); self.row_model.removeRows(0,self.row_model.rowCount()); self.enable_editor(False)
+        for i,(kind,cls,scene,rows) in enumerate(self.plans):
+            name=scene
+            try:
+                source='manual' if kind=='列表循环' else 'apl'
+                if kind in ('列表循环','优先级推荐'): name=self.workspace.data['planNames'][cls.split(':')[0]][source].get(scene) or scene
+            except (KeyError,TypeError,AttributeError): pass
+            item=QStandardItem(f'{kind} · {cls} · {name} ({len(rows)})'); item.setData(i,Qt.ItemDataRole.UserRole); self.plan_model.appendRow(item)
+        self.plan_title.setText('请选择方案'); self.refresh_library(); self._sync_loop_mode()
+        restored=None
+        if previous:
+            for i,plan in enumerate(self.plans):
+                if tuple(plan[:3])==previous: restored=self.plan_model.index(i,0); break
+        if restored and restored.isValid(): selection.setCurrentIndex(restored,selection.SelectionFlag.ClearAndSelect|selection.SelectionFlag.Rows)
+        else: selection.clearSelection(); selection.setCurrentIndex(self.plan_model.index(-1,0),selection.SelectionFlag.Clear)
+        self.plan_tree.verticalScrollBar().setValue(scroll if preserve else 0); selection.blockSignals(blocked)
+        if restored and restored.isValid(): self.select_plan(restored,self.plan_model.index(-1,0))
+        else: self.refresh_rows(preserve=False)
+        self.sync_dispatch_toggle()
+    def select_plan(self,current,previous):
+        i=current.data(Qt.ItemDataRole.UserRole) if current.isValid() else None
+        self.selected=self.plans[i] if isinstance(i,int) and i<len(self.plans) else None
+        self._sync_loop_mode()
+        self.refresh_rows(preserve=False)
+        self.sync_dispatch_toggle()
+    def rename_plan(self):
+        if not self.selected or self.selected[0] not in ('列表循环','优先级推荐'): return
+        kind,cls,scene,_=self.selected; text,ok=QInputDialog.getText(self,'重命名方案','输入方案名称：')
+        if not ok: return
+        text=text.strip()
+        if not text or len(text.encode('utf8'))>64 or any(ord(c)<32 or c=='|' for c in text): QMessageBox.warning(self,'名称无效','名称须为 1～64 字节，且不能包含控制字符或竖线。'); return
+        try:
+            db=copy.deepcopy(self.workspace.data); source='manual' if kind=='列表循环' else 'apl'
+            names=db.setdefault('planNames',{}).setdefault(cls.split(':')[0],{}).setdefault(source,{})
+            if not isinstance(names,dict): raise ValueError('名称配置格式未知')
+            names[scene]=text; self.checkpoint(); self.workspace.data=db; self.refresh_plans()
+        except (ValueError,TypeError,AttributeError) as e: QMessageBox.warning(self,'无法重命名',str(e))
+    def toggle_plan(self):
+        if not self.selected: return
+        kind,cls,scene,_=self.selected
+        try:
+            db=copy.deepcopy(self.workspace.data)
+            if kind=='增益与紧急':
+                name=cls.split(':')[0]; group=db.setdefault('maintenance',{}).setdefault(name,{'enabled':False,'rows':{}})
+                if not isinstance(group,dict) or type(group.get('enabled')) is not bool: raise ValueError('增益方案状态未知')
+                group['enabled']=not group['enabled']
+            else:
+                source='manual' if kind=='列表循环' else 'apl'; group=db.setdefault('enabledPlans',{}).setdefault(source,{})
+                if not isinstance(group,dict) or type(group.get(scene,scene=='single')) is not bool: raise ValueError('方案状态未知')
+                group[scene]=not group.get(scene,scene=='single')
+            self.checkpoint(); self.workspace.data=db; self.refresh_plans()
+        except (ValueError,TypeError,AttributeError) as e: QMessageBox.warning(self,'无法切换方案',str(e))
+    def select_active_plan(self):
+        if not self.selected or self.selected[0] not in ('列表循环','优先级推荐'): return
+        kind,_,scene,_=self.selected; source='manual' if kind=='列表循环' else 'apl'
+        try:
+            db=copy.deepcopy(self.workspace.data); enabled=(db.get('enabledPlans') or {}).get(source,{})
+            if not isinstance(enabled,dict) or type(enabled.get(scene,scene=='single')) is not bool: raise ValueError('方案启用状态未知')
+            if not enabled.get(scene,scene=='single'): raise ValueError('请先启用该方案')
+            selected=db.setdefault('selectedPlans',{})
+            if not isinstance(selected,dict): raise ValueError('方案选择配置未知')
+            selected[source]=scene; self.checkpoint(); self.workspace.data=db; self.refresh_plans()
+        except (ValueError,TypeError,AttributeError) as e: QMessageBox.warning(self,'无法选择方案',str(e))
+    def _row_index_for_path(self,path):
+        if not path: return self.row_model.index(-1,0)
+        def search(parent):
+            for row in range(self.row_model.rowCount(parent)):
+                index=self.row_model.index(row,0,parent)
+                value=index.data(Qt.ItemDataRole.UserRole)
+                if isinstance(value,(tuple,list)) and tuple(value)==tuple(path): return index
+                found=search(index)
+                if found.isValid(): return found
+            return self.row_model.index(-1,0)
+        return search(self.row_model.index(-1,0))
+    def _condition_index_for_path(self,path):
+        if not path: return self.strategy_model.index(-1,0)
+        def search(parent):
+            for row in range(self.strategy_model.rowCount(parent)):
+                index=self.strategy_model.index(row,0,parent)
+                value=index.data(Qt.ItemDataRole.UserRole)
+                if isinstance(value,(tuple,list)) and tuple(value)==tuple(path): return index
+                found=search(index)
+                if found.isValid(): return found
+            return self.strategy_model.index(-1,0)
+        return search(self.strategy_model.index(-1,0))
+    def _all_row_paths(self,parent=None):
+        parent=parent if parent is not None else self.row_model.index(-1,0)
+        paths=[]
+        for row in range(self.row_model.rowCount(parent)):
+            index=self.row_model.index(row,0,parent)
+            value=index.data(Qt.ItemDataRole.UserRole)
+            if isinstance(value,(tuple,list)):
+                paths.append((tuple(value),index))
+            paths.extend(self._all_row_paths(index))
+        return paths
+    def refresh_rows(self,preserve=True,select_path=None,restore_condition=None):
+        current=self.rows.currentIndex()
+        old_path=current.siblingAtColumn(0).data(Qt.ItemDataRole.UserRole) if current.isValid() else None
+        if not isinstance(old_path,(tuple,list)): old_path=None
+        scroll=self.rows.verticalScrollBar().value()
+        expanded={tuple(path) for path,index in self._all_row_paths() if self.rows.isExpanded(index)} if preserve else set()
+        selection=self.rows.selectionModel(); blocked=selection.blockSignals(True)
+        self.row_model.removeRows(0,self.row_model.rowCount()); self.enable_editor(False)
+        if not self.selected:
+            selection.clearSelection(); selection.setCurrentIndex(self.row_model.index(-1,0),selection.SelectionFlag.Clear)
+            selection.blockSignals(blocked); self.select_row(self.row_model.index(-1,0),self.row_model.index(-1,0)); return
+        kind,cls,scene,rows=self.selected
+        try:
+            if kind=='增益与紧急':
+                config=(self.workspace.data.get('maintenance') or {}).get(cls.split(':')[0],{}); enabled=config.get('enabled',False)
+                state='启用' if enabled is True else '停用' if enabled is False else '未知'
+            else:
+                source='manual' if kind=='列表循环' else 'apl'; enabled=(self.workspace.data.get('enabledPlans') or {}).get(source,{})
+                selected=(self.workspace.data.get('selectedPlans') or {}).get(source,'single')
+                active=enabled.get(scene,scene=='single'); state=('启用' if active is True else '停用' if active is False else '未知')+(' · 草稿使用' if selected==scene else '')
+        except (AttributeError,TypeError): state='未知'
+        self.plan_title.setText(f'{kind} · {cls} · {scene} · {state}')
+        for k,row in sorted(rows.items(),key=lambda x:str(x[0]).zfill(8)):
+            if not isinstance(row,dict): continue
+            self.append_row(None,(k,),row)
+            group=row.get('group')
+            if isinstance(group,dict) and isinstance(group.get('steps'),dict):
+                parent=self.row_model.item(self.row_model.rowCount()-1,0)
+                for step,child in group['steps'].items():
+                    if isinstance(child,dict): self.append_row(parent,(k,step),child)
+        if preserve:
+            for path,index in self._all_row_paths(): self.rows.setExpanded(index,path in expanded)
+        else: self.rows.expandAll()
+        self.rows.resizeColumnToContents(0)
+        wanted=select_path if select_path is not None else old_path if preserve else None
+        index=self._row_index_for_path(wanted) if wanted else self.row_model.index(-1,0)
+        if index.isValid(): selection.setCurrentIndex(index,selection.SelectionFlag.ClearAndSelect|selection.SelectionFlag.Rows)
+        else: selection.clearSelection(); selection.setCurrentIndex(self.row_model.index(-1,0),selection.SelectionFlag.Clear)
+        self.rows.verticalScrollBar().setValue(scroll if preserve else 0)
+        selection.blockSignals(blocked)
+        self.select_row(self.rows.currentIndex(),self.row_model.index(-1,0))
+        if restore_condition:
+            condition_index=self._condition_index_for_path(restore_condition)
+            if condition_index.isValid(): self.strategy_tree.setCurrentIndex(condition_index)
+    def append_row(self,parent,path,row):
+        sid=row.get('spellID'); group=row.get('group'); group_name=group.get('name') if isinstance(group,dict) else None
+        name=row.get('name') or group_name or next((x.get('name') for x in self.actions if x.get('id')==sid and x.get('name')),None) or '名称未知'
+        binding=next((key_label(x.get('key')) for x in self.actions if x.get('id')==sid and key_label(x.get('key'))),None)
+        items=[QStandardItem(str(name)+' / '+str(sid or '—')),QStandardItem(binding or '—'),QStandardItem('启用' if row.get('enabled',True) else '停用'),QStandardItem(str(len(row.get('strategies') or {}))+' 组')]
+        items[0].setData(path,Qt.ItemDataRole.UserRole); items[0].setData(('spell',sid),Qt.ItemDataRole.UserRole+1); items[0].setIcon(self.assets.icon('spell',sid))
+        (parent.appendRow(items) if parent else self.row_model.appendRow(items))
+    def selected_priority_usage(self):
+        expected=self.priority_config; current=self.selected
+        if (expected and current and current[0]=='优先级推荐'
+                and current[1].split(':')[0]==expected[0] and current[2]==expected[1]
+                and current[3]==expected[2]):
+            return dict(self.priority_usage_counts)
+        return {}
+    def selected_row(self):
+        index=self.rows.currentIndex(); path=index.siblingAtColumn(0).data(Qt.ItemDataRole.UserRole) if index.isValid() else None
+        if not self.selected or not isinstance(path,(tuple,list)) or not path: return None,None
+        row=self.selected[3].get(path[0]); row=((row.get('group') or {}).get('steps') or {}).get(path[1]) if len(path)==2 and isinstance(row,dict) else row
+        return path,row if isinstance(row,dict) else None
+    def enable_editor(self,enabled):
+        for w in (self.enabled,self.repeat,self.skip,self.target,self.trigger,self.cd,self.scope,self.preempt,self.preempt_channel,self.emergency,self.after,self.group_exit,self.group_maintain,self.adopt_cast): w.setEnabled(enabled)
+        self.group_name.setEnabled(False); self.group_rounds.setEnabled(False)
+    def select_row(self,current,previous):
+        path,row=self.selected_row(); self.enable_editor(row is not None)
+        if row is None: self.row_title.setText('请选择条目'); self.strategy_model.clear(); self.clear_inline(); self.hud.set_action(None,None,None); return
+        self.update_hud_action(row)
+        self.row_title.setText(str(row.get('name') or '技能')+' · '+str(row.get('spellID','—')))
+        controls=(self.enabled,self.repeat,self.skip,self.target,self.trigger,self.cd,self.group_name,self.group_rounds,self.scope,self.preempt,self.preempt_channel,self.emergency,self.after,self.group_exit,self.group_maintain,self.adopt_cast)
+        for w in controls: w.blockSignals(True)
+        self.enabled.setChecked(row.get('enabled',True) is not False); self.repeat.setValue(row.get('repeatCount',1) if type(row.get('repeatCount',1)) is int else 1); self.skip.setChecked(row.get('skipUnavailable') is True)
+        target=row.get('targetMode','auto'); behavior=row.get('behavior') if isinstance(row.get('behavior'),dict) else {}; trigger=behavior.get('trigger','continuous')
+        self.target.setCurrentIndex(('auto','self','friendly','enemy','ground').index(target) if target in ('auto','self','friendly','enemy','ground') else -1)
+        self.trigger.setCurrentIndex(('continuous','edge','target','combat').index(trigger) if trigger in ('continuous','edge','target','combat') else -1)
+        self.scope.setCurrentIndex(self.scope.findData(behavior.get('scope','entry'))); self.preempt.setChecked(behavior.get('preempt') is True); self.preempt_channel.setChecked(behavior.get('preemptChannel') is True)
+        self.emergency.setChecked(behavior.get('emergency') is True); self.after.setCurrentIndex(self.after.findData(behavior.get('after','resume')))
+        seconds=0
+        for strategy in (row.get('strategies') or {}).values() if isinstance(row.get('strategies') or {},dict) else ():
+            if isinstance(strategy,dict):
+                for condition in (strategy.get('conditions') or {}).values() if isinstance(strategy.get('conditions') or {},dict) else ():
+                    if isinstance(condition,dict) and condition.get('kind')=='internalCooldown' and type(condition.get('threshold')) in (int,float): seconds=condition['threshold']
+        self.cd.setValue(seconds); self.show_strategies(row); self.update_strategy_preview(row)
+        group=row.get('group') if isinstance(row.get('group'),dict) else None
+        self.group_name.setEnabled(group is not None); self.group_rounds.setEnabled(group is not None)
+        self.group_name.setText(str(group.get('name','')) if group else ''); self.group_rounds.setValue(group.get('rounds',1) if group and type(group.get('rounds',1)) is int else 1)
+        self.group_exit.setCurrentIndex(self.group_exit.findData(group.get('exit','next') if group else 'next'))
+        self.group_maintain.setChecked(group.get('maintain') is True if group else False); self.adopt_cast.setChecked(group.get('adoptCurrentCast') is True if group else False)
+        group_enabled=group is not None and len(path)==1
+        for w in (self.group_exit,self.group_maintain,self.adopt_cast): w.setEnabled(group_enabled)
+        is_apl=self.selected and self.selected[0]=='优先级推荐' and group is None
+        is_maintenance=self.selected and self.selected[0]=='增益与紧急'
+        self.scope.setEnabled(is_apl); self.preempt.setEnabled(is_apl); self.preempt_channel.setEnabled(is_apl and self.preempt.isChecked())
+        self.emergency.setEnabled(is_maintenance); self.after.setEnabled(is_maintenance)
+        for w in controls: w.blockSignals(False)
+    def update_field(self,key,value):
+        path,row=self.selected_row()
+        if not row: return
+        if key not in ('trigger','internalCooldown') and row.get(key)==value: return
+        try:
+            updated=set_behavior(row,{key:value}) if key in ('trigger','scope','emergency','after','preempt','preemptChannel') else set_internal_cd(row,value) if key=='internalCooldown' else set_fields(row,{key:value})
+            if updated==row: return
+            if len(path)>1:
+                parent=self.selected[3][path[0]]; steps=copy.deepcopy(parent['group']['steps']); steps[path[1]]=updated
+                updated=replace_group(parent,{},steps)
+            self.checkpoint(); self.selected[3][path[0]]=updated
+            self.statusBar().showMessage('草稿未保存',5000); self.refresh_rows(select_path=tuple(path))
+        except ValueError as e: QMessageBox.warning(self,'设置无效',str(e))
+    def commit_cd(self):
+        if self.cd.lineEdit().isModified():
+            self.update_field('internalCooldown',self.cd.value()); self.cd.lineEdit().setModified(False)
+    def update_group(self,key,value):
+        path,row=self.selected_row()
+        if not row or len(path)!=1 or not isinstance(row.get('group'),dict) or key not in ('name','rounds','exit','maintain','adoptCurrentCast') or row['group'].get(key)==value: return
+        try:
+            updated=replace_group(row,{key:value},row['group'].get('steps'))
+            self.checkpoint(); self.selected[3][path[0]]=updated; self.refresh_rows(select_path=tuple(path))
+        except (ValueError,TypeError,KeyError) as e: QMessageBox.warning(self,'技能组设置无效',str(e))
+    def show_strategies(self,row):
+        self.strategy_model.clear(); strategies=row.get('strategies') or {}
+        if not isinstance(strategies,dict): self.strategy_model.appendRow(QStandardItem('策略结构未知，已保留')); return
+        roots={}
+        for si,group in strategies.items():
+            if not isinstance(group,dict): self.strategy_model.appendRow(QStandardItem('未知策略，已保留')); continue
+            mode=group.get('mode')
+            if mode not in roots:
+                title='使用策略（所有组均需满足）' if mode=='use' else '跳过策略（任一组满足即跳过）' if mode=='skip' else '未知策略'
+                roots[mode]=QStandardItem(title); self.strategy_model.appendRow(roots[mode])
+            parent=QStandardItem('规则 '+str(si)+' · 本组条件全部满足'); parent.setData((si,),Qt.ItemDataRole.UserRole); roots[mode].appendRow(parent)
+            for ci,c in (group.get('conditions') or {}).items() if isinstance(group.get('conditions') or {},dict) else ():
+                title=KINDS.get(c.get('kind'),str(c.get('kind','未知'))) if isinstance(c,dict) else '未知条件'
+                details=[]
+                if isinstance(c,dict):
+                    if c.get('kind') in ('enemies','nearbyEnemies','comboPoints','arcaneBlastStacks','distance'):
+                        low=c.get('min'); high=c.get('max'); details.append(str(low) if low is not None else '不限')
+                        details.append('至 '+(str(high) if high is not None else '不限'))
+                        if c.get('radius') is not None: details.append(str(c['radius'])+' 码内')
+                    elif c.get('kind')=='targetType': details.append(str(c.get('target','未知')))
+                    else:
+                        state=c.get('value')
+                        if type(state) is bool: details.append('存在' if state else '不存在')
+                        if c.get('control'): details.append(str(c['control']))
+                    if c.get('spellID') is not None: details.append('ID '+str(c['spellID']))
+                child=QStandardItem(title+(' · '+' · '.join(details) if details else '')); child.setData((si,ci),Qt.ItemDataRole.UserRole); parent.appendRow(child)
+        self.strategy_tree.expandAll()
+    def update_strategy_preview(self,row=None):
+        if row is None: _,row=self.selected_row()
+        if self.selected and self.selected[0]=='优先级推荐':
+            now=time.monotonic(); runtime=self.cast_history.state_for_rows(self.selected[3],now)
+            runtime['priority_usage_counts']=self.selected_priority_usage()
+            report=preview_priority(self.selected[3],self.latest_fields,now,runtime_state=runtime,
+                                    trigger_policy=self.priority_trigger_policy)
+            candidate=report.get('candidate')
+            if candidate:
+                title='当前候选：第 %s 项 · ID %s · %s' % (candidate['index'],candidate['spellID'],candidate['binding'])
+            else: title='当前候选：'+report.get('status','UNKNOWN')
+            lines=['优先级只读预览：'+title,report.get('reason','原因未知')]
+            for item in report.get('rows',[])[:8]:
+                lines.append('%s · ID %s · %s · %s' % (item.get('index','?'),item.get('spellID','?'),item.get('result'),item.get('reason','原因未知')))
+            lines.append('此处按原版优先级模型模拟公开条件，不代表目标选择、输入门禁或已派发。')
+            self.strategy_preview.setText('\n'.join(lines)); return
+        if not isinstance(row,dict):
+            self.strategy_preview.setText('策略条件预览：请选择条目'); return
+        now=time.monotonic(); runtime=self.cast_history.state_for_rows({1:row},now)
+        from strategy_preview import public_state
+        state=public_state(self.latest_fields,now)
+        if state is None: result,reason=None,'等待有效且新鲜的 Format 10 公开帧'
+        else:
+            state.update(runtime)
+            from maintenance_preview import evaluate_row
+            result,reason=evaluate_row(row,state)
+        label='满足' if result is True else '不满足' if result is False else '未知'
+        self.strategy_preview.setText('策略条件预览：'+label+' · '+reason+'（只检查策略条件，不代表技能可用或可派发）')
+    def select_condition(self,current,previous):
+        chosen=current.data(Qt.ItemDataRole.UserRole) if current.isValid() else None
+        path,row=self.selected_row()
+        if not row or not isinstance(chosen,(tuple,list)) or len(chosen)!=2:
+            self.clear_inline(); return
+        try: condition=row['strategies'][chosen[0]]['conditions'][chosen[1]]
+        except (KeyError,TypeError): self.clear_inline(); return
+        identity=tuple(chosen); selected=tuple(path)
+        def commit(value):
+            current_path,current_row=self.selected_row()
+            if not current_row or tuple(current_path)!=selected: raise ValueError('当前条目已变化')
+            strategies=copy.deepcopy(current_row.get('strategies') or {})
+            if strategies[identity[0]]['conditions'][identity[1]]!=condition: raise ValueError('条件已变化，请重新选择')
+            strategies[identity[0]]['conditions'][identity[1]]=value; self.save_strategies(strategies,selected,identity)
+        self.inline_area.setWidget(InlineCondition(condition,commit,self.inline_area))
+    def clear_inline(self):
+        old=self.inline_area.takeWidget()
+        if old: old.deleteLater()
+    def strategy_selection(self):
+        idx=self.strategy_tree.currentIndex(); return idx.data(Qt.ItemDataRole.UserRole) if idx.isValid() else None
+    def save_strategies(self,strategies,restore_row=None,restore_condition=None):
+        path,row=self.selected_row()
+        if not row: return
+        updated=replace_strategies(row,strategies)
+        if len(path)==2:
+            parent=self.selected[3][path[0]]; steps=copy.deepcopy(parent['group']['steps']); steps[path[1]]=updated; updated=replace_group(parent,{},steps)
+        self.checkpoint(); self.selected[3][path[0]]=updated
+        self.refresh_rows(select_path=tuple(restore_row) if restore_row else tuple(path),restore_condition=restore_condition)
+    def add_condition(self,mode):
+        path,row=self.selected_row()
+        if not row: return
+        chosen=self.strategy_selection(); strategies=copy.deepcopy(row.get('strategies') or {})
+        try:
+            sequence(strategies,8)
+            if mode is None:
+                if not chosen: raise ValueError('请选择条件组')
+                si=chosen[0]; conditions=sequence(strategies[si]['conditions'],8)
+                if len(conditions)>=8: raise ValueError('条件组最多 8 条')
+            elif len(strategies)>=8: raise ValueError('最多 8 组策略')
+            dialog=ConditionDialog(self)
+            if dialog.exec()!=dialog.DialogCode.Accepted: return
+            if mode is None:
+                condition_index=len(conditions)+1; conditions[condition_index]=dialog.result_condition; condition_path=(si,condition_index)
+            else:
+                strategy_index=len(strategies)+1; strategies[strategy_index]={'mode':mode,'conditions':{1:dialog.result_condition}}; condition_path=(strategy_index,1)
+            self.save_strategies(strategies,tuple(path),condition_path)
+        except (ValueError,TypeError,KeyError) as exc: QMessageBox.warning(self,'无法添加条件',str(exc))
+    def edit_condition(self):
+        path,row=self.selected_row(); chosen=self.strategy_selection()
+        if not row or not chosen or len(chosen)!=2: return
+        try:
+            strategies=copy.deepcopy(row.get('strategies') or {}); condition=strategies[chosen[0]]['conditions'][chosen[1]]
+            if not isinstance(condition,dict) or condition.get('kind') not in KINDS: raise ValueError('未知或旧版条件仅保留，不能在此编辑。')
+            dialog=ConditionDialog(self,condition)
+            if dialog.exec()!=dialog.DialogCode.Accepted: return
+            strategies[chosen[0]]['conditions'][chosen[1]]=dialog.result_condition; self.save_strategies(strategies,tuple(path),tuple(chosen))
+        except (ValueError,TypeError,KeyError) as exc: QMessageBox.warning(self,'无法编辑条件',str(exc))
+    def delete_condition(self):
+        path,row=self.selected_row(); chosen=self.strategy_selection()
+        if not row or not chosen: return
+        try:
+            strategies=copy.deepcopy(sequence(row.get('strategies') or {},8)); si=chosen[0]
+            restore=None
+            if len(chosen)==1: del strategies[si]
+            else:
+                conditions=sequence(strategies[si]['conditions'],8); del conditions[chosen[1]]
+                if conditions:
+                    strategies[si]['conditions']={i+1:v for i,v in enumerate(conditions.values())}
+                    restore=(si,min(chosen[1],len(conditions)))
+                else: del strategies[si]
+            normalized={i+1:v for i,v in enumerate(strategies.values())}
+            if restore and si!=restore[0]: restore=(si,restore[1])
+            self.save_strategies(normalized,tuple(path),restore)
+        except (ValueError,TypeError,KeyError) as exc: QMessageBox.warning(self,'无法删除策略',str(exc))
+    def refresh_library(self):
+        previous=self.library.currentIndex().data(Qt.ItemDataRole.UserRole) if self.library.currentIndex().isValid() else None
+        pos=self.library.verticalScrollBar().value()
+        self.library_model.clear()
+        show_actions=self.browse in ('自动','全部') or (self.current_class is not None and self.browse==self.current_class)
+        entries=[{'kind':'spell','id':x['spellID'],'name':x['name'],'key':0} for x in plan_library(self.plans)]
+        observed=self.actions if show_actions else ()
+        for entry in entries:
+            match=next((x for x in observed if x.get('kind') in ('spell','macro') and x.get('id')==entry['id']),None)
+            if match: entry.update(name=match.get('name') or entry['name'],key=match.get('key',0))
+        seen={(x['kind'],x['id']) for x in entries}
+        for action in observed:
+            if (action.get('kind'),action.get('id')) not in seen: entries.append(action); seen.add((action.get('kind'),action.get('id')))
+        for action in entries:
+            item=QStandardItem(f"{action.get('name') or '名称待同步'} · {action.get('id')} · {key_label(action.get('key')) or '无绑定'}"); item.setData(action,Qt.ItemDataRole.UserRole); item.setIcon(self.assets.icon(action.get('kind'),action.get('id'))); self.library_model.appendRow(item)
+            if isinstance(previous,dict) and (previous.get('kind'),previous.get('id'))==(action.get('kind'),action.get('id')):
+                index=self.proxy.mapFromSource(item.index())
+                if index.isValid(): self.library.setCurrentIndex(index)
+        self.library.verticalScrollBar().setValue(pos)
+    def update_icons(self):
+        for i in range(self.library_model.rowCount()):
+            item=self.library_model.item(i); action=item.data(Qt.ItemDataRole.UserRole)
+            if isinstance(action,dict): item.setIcon(self.assets.icon(action.get('kind'),action.get('id')))
+        def update_item(item):
+            identity=item.data(Qt.ItemDataRole.UserRole+1)
+            if isinstance(identity,(tuple,list)) and len(identity)==2: item.setIcon(self.assets.icon(identity[0],identity[1]))
+            for child in range(item.rowCount()): update_item(item.child(child,0))
+        for i in range(self.row_model.rowCount()): update_item(self.row_model.item(i,0))
+        _,row=self.selected_row()
+        if row: self.update_hud_action(row)
+        self.statusBar().showMessage('本地资源已更新',4000)
+    def queue_icon_refresh(self):
+        if not self.icon_timer.isActive(): self.icon_timer.start(50)
+    def update_hud_action(self,row):
+        sid=row.get('spellID'); match=next((a for a in self.actions if a.get('id')==sid and a.get('kind') in ('spell','macro')),None)
+        visual=match.get('visual',{}) if isinstance(match,dict) else {}
+        cooldown=visual.get('冷却已就绪') if isinstance(visual,dict) else None
+        name=row.get('name') or (match.get('name') if match else None) or '名称未知'
+        self.hud.set_action(str(name),self.assets.icon('spell',sid).pixmap(36,36),cooldown)
+    def add_library_skill(self,index):
+        action=index.data(Qt.ItemDataRole.UserRole)
+        if not isinstance(action,dict): return
+        if action.get('kind')=='item': QMessageBox.warning(self,'无法添加','物品身份已保留；现有技能方案尚无确认的物品条目格式。'); return
+        self.add_skill(action.get('id'),action.get('name'))
+    def add_id(self):
+        if not self.selected: return
+        sid,ok=QInputDialog.getInt(self,'添加技能','输入精确技能 ID：',1,1,16777215)
+        if ok: self.add_skill(sid,None)
+    def add_skill(self,sid,name):
+        if not self.selected or type(sid) is not int or sid<=0 or sid==7268: return
+        try:
+            kind,cls,scene,rows=self.selected; path,parent=self.selected_row()
+            new_path=None
+            if path and len(path)==2: parent=rows.get(path[0])
+            if isinstance(parent,dict) and isinstance(parent.get('group'),dict):
+                if not name: raise ValueError('组内技能需要可确认的名称，请从动作目录选择。')
+                steps=copy.deepcopy(sequence(parent['group'].get('steps'),36))
+                if len(steps)>=36: raise ValueError('技能组最多 36 步')
+                steps[len(steps)+1]={'name':name,'spellID':sid,'matchIDs':{1:sid},'repeatCount':1,'usagePolicy':'always','enabled':True}
+                changed=replace_group(parent,{},steps); self.checkpoint(); rows[path[0]]=changed; new_path=(path[0],len(steps))
+            else:
+                sequence(rows,16)
+                if len(rows)>=16: raise ValueError('方案最多 16 项')
+                if kind=='增益与紧急':
+                    if any(isinstance(existing,dict) and existing.get('spellID')==sid for existing in rows.values()): raise ValueError('增益与紧急不支持重复技能 ID。')
+                    if sid==7268: raise ValueError('该技能 ID 不可用于方案。')
+                    condition={'kind':'lossOfControl','control':'stun','value':True} if sid==1259718 else {'kind':'cdmBuff','value':False,'spellID':sid}
+                    row={'spellID':sid,'enabled':True,'strategies':{1:{'mode':'use','conditions':{1:condition}}}}
+                elif kind=='列表循环':
+                    if not name:
+                        name,ok=QInputDialog.getText(self,'技能名称','输入显示名称：')
+                        if not ok: return
+                    if not name or len(name.encode('utf8'))>128 or any(ord(c)<32 or c=='|' for c in name): raise ValueError('技能名称无效')
+                    row={'name':name,'spellID':sid,'matchIDs':{1:sid},'repeatCount':1,'usagePolicy':'always','enabled':True}
+                else: row={'spellID':sid,'enabled':True}
+                self.checkpoint(); rows[len(rows)+1]=row; new_path=(len(rows),)
+            self.refresh_rows(select_path=new_path); self.statusBar().showMessage('草稿未保存',5000)
+        except (ValueError,TypeError,KeyError) as e: QMessageBox.warning(self,'无法添加',str(e))
+    def add_group(self):
+        path,row=self.selected_row()
+        if not self.selected or self.selected[0]=='增益与紧急' or not row or row.get('group') or len(path)!=1: return
+        try:
+            rows=self.selected[3]; sequence(rows,16)
+            if len(rows)>=16: raise ValueError('方案最多 16 项')
+            sid=row.get('spellID'); name=row.get('name') or '名称未知'
+            if type(sid) is not int or sid<1: raise ValueError('首步技能身份未知')
+            step={'name':name,'spellID':sid,'matchIDs':{1:sid},'repeatCount':1,'usagePolicy':'always','enabled':True}
+            group={'name':'新技能组','rounds':1,'steps':{1:step}}
+            parent={'spellID':sid,'enabled':True,'group':group}
+            if self.selected[0]=='列表循环': parent.update(name='新技能组',matchIDs={1:sid},repeatCount=1,usagePolicy='always')
+            self.checkpoint(); rows[len(rows)+1]=parent; self.refresh_rows(select_path=(len(rows),))
+        except (ValueError,TypeError) as e: QMessageBox.warning(self,'无法新建技能组',str(e))
+    def copy_row(self):
+        path,row=self.selected_row()
+        if not self.selected or not row or len(path)!=1: return
+        try:
+            rows=sequence(self.selected[3],16)
+            if len(rows)>=16: raise ValueError('方案最多 16 项')
+            if self.selected[0]=='增益与紧急': raise ValueError('增益与紧急不支持复制同一技能。')
+            self.checkpoint(); rows[len(rows)+1]=copy.deepcopy(row); self.refresh_rows(select_path=(len(rows),))
+        except ValueError as e: QMessageBox.warning(self,'无法复制',str(e))
+    def delete_row(self):
+        path,row=self.selected_row()
+        if not self.selected or not row: return
+        try:
+            rows=self.selected[3]
+            if len(path)==2:
+                parent=rows[path[0]]; steps=sequence(parent['group']['steps'],36)
+                if len(steps)<=1: raise ValueError('技能组至少保留一步')
+                new={i+1:copy.deepcopy(v) for i,(k,v) in enumerate((k,v) for k,v in steps.items() if k!=path[1])}
+                changed=replace_group(parent,{},new); self.checkpoint(); rows[path[0]]=changed
+                target_path=(path[0],min(path[1],len(new)))
+            else:
+                sequence(rows,16); new=[v for k,v in rows.items() if k!=path[0]]; self.checkpoint(); rows.clear(); rows.update({i+1:v for i,v in enumerate(new)})
+                target_path=(min(path[0],len(new)),) if new else None
+            self.refresh_rows(select_path=target_path)
+        except (ValueError,KeyError,TypeError) as e: QMessageBox.warning(self,'无法删除',str(e))
+    def move_row(self,delta):
+        path,row=self.selected_row()
+        if not self.selected or not row: return
+        try:
+            rows=self.selected[3]; source=sequence(rows,16) if len(path)==1 else copy.deepcopy(sequence(rows[path[0]]['group']['steps'],36))
+            idx=path[-1]; other=idx+delta
+            if other not in source: return
+            if len(path)==1: self.checkpoint(); source[idx],source[other]=source[other],source[idx]
+            else:
+                source[idx],source[other]=source[other],source[idx]; changed=replace_group(rows[path[0]],{},source); self.checkpoint(); rows[path[0]]=changed
+            self.refresh_rows(select_path=(other,) if len(path)==1 else (path[0],other))
+        except (ValueError,KeyError,TypeError) as e: QMessageBox.warning(self,'无法排序',str(e))
+    def reorder_path(self,source,dest,after):
+        if not self.selected or not source or not dest or len(source)!=len(dest) or source[:-1]!=dest[:-1] or len(source)>2: return False
+        try:
+            rows=self.selected[3]
+            original=sequence(rows,16) if len(source)==1 else sequence(rows[source[0]]['group']['steps'],36)
+            start,end=source[-1],dest[-1]
+            if type(start) is not int or type(end) is not int or start not in original or end not in original: return False
+            values=list(original.values()); value=values.pop(start-1); target=end-1+(1 if after else 0)
+            if start-1<target: target-=1
+            values.insert(target,value); reordered={i+1:v for i,v in enumerate(values)}
+            if reordered==original: return False
+            if len(source)==1: self.checkpoint(); rows.clear(); rows.update(reordered)
+            else:
+                updated=replace_group(rows[source[0]],{},reordered); self.checkpoint(); rows[source[0]]=updated
+            self.refresh_rows(select_path=(target+1,) if len(source)==1 else (source[0],target+1)); self.statusBar().showMessage('草稿未保存',5000); return True
+        except (ValueError,KeyError,TypeError) as e: QMessageBox.warning(self,'无法排序',str(e)); return False
+    def _focus_disarms(self,old,new):
+        if self.maintenance_run.phase=='ARMED' and new is not None and new.window() is self:
+            self.stop_maintenance('工作台获得焦点')
+        if (self.priority_run.phase=='ARMED' or (self.dispatch_kind=='sequence' and self.priority_active)) and new is not None and new.window() is self:
+            self.stop_priority('工作台获得焦点')
+    def start_protection(self):
+        try:
+            if self.protection is None: self.protection=InputProtection()
+            ok=self.protection.start()
+            self.protection_label.setText('输入保护：等待采集新帧' if ok else '输入保护：监控未就绪或启动失败')
+            if not ok: self.protection.stop()
+        except Exception as exc: self.protection_label.setText('输入保护启动失败：'+str(exc))
+    def stop_protection(self):
+        self.stop_maintenance('输入保护停止')
+        self.stop_priority('输入保护停止')
+        if self.protection is None: return
+        ok,reason=self.protection.stop(); self.protection_label.setText('输入保护：'+reason)
+        if not ok: QMessageBox.warning(self,'不能停止检测',reason)
+    def arm_maintenance(self):
+        try:
+            if self.workspace.error or not isinstance(self.workspace.saved,dict): raise ValueError('请先导入并保存原版方案')
+            saved=(self.workspace.saved.get('maintenance') or {}).get('MAGE')
+            current=(self.workspace.data or {}).get('maintenance',{}).get('MAGE') if isinstance(self.workspace.data,dict) else None
+            if saved!=current: raise ValueError('增益草稿有未保存修改')
+            if not formal_tek_clear(): raise ValueError('正式 TEK 正在运行或进程状态未知')
+            if self.maintenance_journal.exists(): raise ValueError('存在未关联的旧尝试，请先核查并解除锁定')
+            scoped=arcane_only_config(current)
+            if not self.maintenance_run.arm(scoped,'MAGE'): raise ValueError(self.maintenance_run.reason)
+            if self.maintenance_lease is None: self.maintenance_lease=MaintenanceLease()
+            if not self.maintenance_lease.acquire(): raise ValueError('另一实验实例已启用增益输入')
+            self.maintenance_audit=SessionLog(self.root/'maintenance-audit',max_bytes=1024*1024)
+            if not self.maintenance_audit.write('maintenance_armed',class_token='MAGE',mode='one_attempt'):
+                raise ValueError('审计日志不可写')
+            if self.protection is None: self.protection=InputProtection()
+            if not self.protection.start():
+                self.protection.stop(); raise ValueError('输入监控启动失败')
+            self.maintenance_config=copy.deepcopy(current)
+            if self.observer and (not self.observer.thread or not self.observer.thread.is_alive()): self.observer.start()
+            self.maintenance_last_block=None
+            self.maintenance_audit.write('maintenance_ready')
+            self.maintenance_status.setText('增益实验：已手动启用，仅允许一次尝试；等待游戏前台与条件')
+        except (ValueError,TypeError,RuntimeError) as exc:
+            if self.maintenance_audit: self.maintenance_audit.write('maintenance_start_failed',reason=str(exc))
+            self.maintenance_run.stop(); self.maintenance_config=None
+            if self.maintenance_lease and not self.maintenance_run.attempted: self.maintenance_lease.close()
+            self.maintenance_status.setText('增益实验未启用：'+str(exc))
+    def arm_priority_once(self):
+        try:
+            if self.priority_active: raise ValueError('优先级派发已经启动')
+            self.dispatch_kind='priority'
+            if self.workspace.error or self.workspace.dirty or not isinstance(self.workspace.saved,dict): raise ValueError('请先保存工作区草稿，再启动优先级派发')
+            if not self.selected or self.selected[0]!='优先级推荐': raise ValueError('请先选择优先级推荐方案')
+            _,class_ref,scene,rows=self.selected; class_token=class_ref.split(':')[0]
+            custom=((self.workspace.saved.get('apl') or {}).get('custom') or {})
+            saved_rows=(custom.get(class_token) or {}).get(scene)
+            if saved_rows!=rows: raise ValueError('当前优先级方案与已保存配置不一致')
+            enabled=((self.workspace.saved.get('enabledPlans') or {}).get('apl') or {})
+            selected=(self.workspace.saved.get('selectedPlans') or {}).get('apl','single')
+            if enabled.get(scene,scene=='single') is not True or selected!=scene: raise ValueError('请先启用并设为当前使用的优先级方案')
+            if not formal_tek_clear(): raise ValueError('正式 TEK 正在运行或进程状态未知')
+            if self.maintenance_journal.exists(): raise ValueError('存在未关联的旧尝试，请先核查并解除锁定')
+            if self.maintenance_run.phase=='ARMED' or self.priority_active or self.priority_run.phase=='ARMED': raise ValueError('已有实验正在等待输入')
+            self.priority_run=SingleAttempt()
+            if not self.priority_run.arm_priority(rows,class_token): raise ValueError(self.priority_run.reason)
+            if self.maintenance_lease is None: self.maintenance_lease=MaintenanceLease()
+            if not self.maintenance_lease.acquire(): raise ValueError('另一实验实例已启用输入派发')
+            self.priority_audit=SessionLog(self.root/'priority-audit',max_bytes=1024*1024)
+            if not self.priority_audit.write('priority_armed',class_token=class_token,scene=scene,mode='continuous_with_exact_cast_receipts'):
+                raise ValueError('优先级审计日志不可写')
+            if self.protection is None: self.protection=InputProtection()
+            if not self.protection.start():
+                self.protection.stop(); raise ValueError('输入监控启动失败')
+            self.priority_config=(class_token,scene,copy.deepcopy(rows))
+            self.dispatch_kind='priority'; self.sequence_run.stop('优先级方案运行中')
+            self.priority_receipt=ReceiptMatcher(); self.priority_request_id=uuid.uuid4().hex
+            self.priority_receipt_epoch=None; self.priority_receipt_state=None; self.priority_input_sent=False
+            self.priority_usage_counts={}; self.priority_row_index=None
+            self.priority_group_run=None; self.priority_group_index=None; self.priority_group_step_index=None
+            self.priority_trigger_policy=TriggerPolicyState(); self.priority_pending_trigger=None
+            self.priority_combat_state=None; self.priority_combat_session=None
+            self.priority_active=True; self.priority_retry_at=None
+            if self.observer and (not self.observer.thread or not self.observer.thread.is_alive()): self.observer.start()
+            self.priority_last_block=None; self.priority_audit.write('priority_ready')
+            self.priority_status.setText('优先级派发：已手动启动连续评估；等待门禁、策略与输入保护')
+            self.sync_dispatch_toggle()
+        except (ValueError,TypeError,RuntimeError) as exc:
+            if self.priority_audit: self.priority_audit.write('priority_start_failed',reason=str(exc))
+            self.priority_active=False; self.priority_run.stop(); self.priority_config=None
+            if self.maintenance_lease and not self.priority_run.attempted: self.maintenance_lease.close()
+            self.priority_status.setText('优先级派发未启动：'+str(exc))
+            self.sync_dispatch_toggle()
+    def arm_sequence(self):
+        try:
+            if self.priority_active: raise ValueError('已有派发运行正在启动')
+            self.priority_group_run=None; self.priority_group_index=None; self.priority_group_step_index=None
+            self.dispatch_kind='sequence'
+            if self.workspace.error or self.workspace.dirty or not isinstance(self.workspace.saved,dict): raise ValueError('请先保存工作区草稿，再启动列表循环')
+            if not self.selected or self.selected[0]!='列表循环': raise ValueError('请先选择列表循环方案')
+            _,class_ref,scene,rows=self.selected; class_token=class_ref.split(':')[0]
+            saved_rows=((self.workspace.saved.get('classProfiles') or {}).get(class_ref) or {}).get(scene)
+            if saved_rows!=rows: raise ValueError('当前列表循环与已保存配置不一致')
+            enabled=((self.workspace.saved.get('enabledPlans') or {}).get('manual') or {})
+            selected=(self.workspace.saved.get('selectedPlans') or {}).get('manual','single')
+            if enabled.get(scene,scene=='single') is not True or selected!=scene: raise ValueError('请先启用并设为当前使用的列表循环方案')
+            if not formal_tek_clear(): raise ValueError('正式 TEK 正在运行或进程状态未知')
+            if self.maintenance_journal.exists(): raise ValueError('存在未关联的旧尝试，请先核查并解除锁定')
+            if self.maintenance_run.phase=='ARMED' or self.priority_active or self.priority_run.phase=='ARMED': raise ValueError('已有实验正在等待输入')
+            mode=self._read_loop_mode(self.workspace.saved)
+            self.sequence_run=ListLoopRun()
+            if not self.sequence_run.arm(rows,mode): raise ValueError(self.sequence_run.reason)
+            self.priority_run=SingleAttempt()
+            if self.maintenance_lease is None: self.maintenance_lease=MaintenanceLease()
+            if not self.maintenance_lease.acquire(): raise ValueError('另一实验实例已启用输入派发')
+            self.priority_audit=SessionLog(self.root/'list-audit',max_bytes=1024*1024)
+            if not self.priority_audit.write('list_armed',class_token=class_token,scene=scene,mode=mode,
+                    note='仅支持已迁移的平铺法术步骤；技能组等未迁移语义会明确阻断'):
+                raise ValueError('列表循环审计日志不可写')
+            if self.protection is None: self.protection=InputProtection()
+            if not self.protection.start():
+                self.protection.stop(); raise ValueError('输入监控启动失败')
+            self.priority_config=(class_token,scene,copy.deepcopy(rows))
+            self.dispatch_kind='sequence'; self.priority_receipt=ReceiptMatcher(); self.priority_request_id=uuid.uuid4().hex
+            self.priority_receipt_epoch=None; self.priority_receipt_state=None; self.priority_input_sent=False
+            self.priority_usage_counts={}; self.priority_row_index=None; self.priority_retry_at=None
+            self.priority_combat_state=None; self.priority_combat_session=None; self.priority_active=True
+            if self.observer and (not self.observer.thread or not self.observer.thread.is_alive()): self.observer.start()
+            self.sequence_last_block=None; self.priority_audit.write('list_ready')
+            self.sequence_status.setText('列表循环派发：已手动启动；等待游戏门禁、当前步骤策略与输入保护')
+            self.sync_dispatch_toggle()
+        except (ValueError,TypeError,RuntimeError) as exc:
+            if self.priority_audit and self.dispatch_kind=='sequence': self.priority_audit.write('list_start_failed',reason=str(exc))
+            self.priority_active=False; self.sequence_run.stop('启动失败'); self.priority_run.stop(); self.priority_config=None
+            if self.maintenance_lease and not self.priority_run.attempted: self.maintenance_lease.close()
+            self.sequence_status.setText('列表循环未启动：'+str(exc))
+            self.sync_dispatch_toggle()
+    def stop_priority(self,reason='手动停止'):
+        was_active=self.priority_active or self.priority_run.phase=='ARMED'; kind=self.dispatch_kind; self.priority_active=False; self.priority_run.stop()
+        self.priority_group_run=None; self.priority_group_index=None; self.priority_group_step_index=None
+        self.priority_pending_trigger=None; self.priority_trigger_policy=TriggerPolicyState()
+        if kind=='sequence': self.sequence_run.stop(reason)
+        if was_active and self.priority_audit: self.priority_audit.write('list_stopped' if kind=='sequence' else 'priority_stopped',reason=reason)
+        if self.maintenance_lease and not self.maintenance_journal.exists(): self.maintenance_lease.close()
+        if kind=='sequence': self.sequence_status.setText('列表循环派发：'+reason)
+        else: self.priority_status.setText('优先级派发：'+self.priority_run.reason)
+        self.sync_dispatch_toggle()
+    def stop_maintenance(self,reason='手动或配置操作停止'):
+        was_armed=self.maintenance_run.phase=='ARMED'; self.maintenance_run.stop()
+        if was_armed and self.maintenance_audit: self.maintenance_audit.write('maintenance_stopped',reason=reason)
+        if self.maintenance_lease and not self.maintenance_run.attempted: self.maintenance_lease.close()
+        self.maintenance_status.setText('增益实验：'+self.maintenance_run.reason)
+    def clear_maintenance_lock(self):
+        if self.priority_active or self.maintenance_run.phase=='ARMED' or self.priority_run.phase=='ARMED': self.maintenance_status.setText('请先停止当前输入实验'); return
+        if not self.maintenance_journal.exists(): self.maintenance_status.setText('没有跨进程待核查记录'); return
+        if self.protection and self.protection.dispatcher.recovery_pending(): self.maintenance_status.setText('存在待恢复按键，不能解除'); return
+        if self.maintenance_lease is None: self.maintenance_lease=MaintenanceLease()
+        if not self.maintenance_lease.acquire(): self.maintenance_status.setText('另一实验实例正在运行'); return
+        answer=QMessageBox.question(self,'核查旧尝试','请先检查游戏及审计日志，并确认相关按键已经释放。解除锁定不会证明旧施法成功。确定手动解除吗？',QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No)
+        if answer!=QMessageBox.StandardButton.Yes:
+            if not self.maintenance_run.attempted: self.maintenance_lease.close()
+            return
+        if self.maintenance_audit is None: self.maintenance_audit=SessionLog(self.root/'maintenance-audit',max_bytes=1024*1024)
+        if not self.maintenance_audit.write('maintenance_manual_unlock',note='用户确认已核查；不推断旧请求成功'):
+            self.maintenance_status.setText('审计日志不可写，不能解除锁定'); return
+        if not self.maintenance_journal.clear(): self.maintenance_status.setText('锁定记录无法清除'); return
+        self.maintenance_run=SingleAttempt(); self.priority_run=SingleAttempt(); self.priority_config=None; self.priority_active=False; self.sequence_run.stop('旧锁已解除'); self.maintenance_lease.close()
+        self.maintenance_status.setText('旧尝试已由用户手动核查并解除；未推断成功')
+    def toggle_observation(self):
+        if self.observer is None:
+            self.statusBar().showMessage('观察服务不可用',5000); return
+        if self.observer.thread and self.observer.thread.is_alive() and not self.observer.stop_event.is_set(): self.stop_observation()
+        else: self.start_observation()
+    def start_observation(self):
+        if self.observer is None: return
+        self.observer.start(); self.observe_action.setText('停止 Format 10 观察'); self.state.setText('等待 Format 10 观察')
+    def stop_observation(self):
+        if self.observer is None: return
+        self.stop_maintenance('AP 观察停止')
+        self.stop_priority('AP 观察停止')
+        if self.protection and self.protection.started: self.protection.observe_frame(None,None,False)
+        self.observer.stop()
+        self.latest_fields=None
+        while not self.observer.events.empty():
+            try: self.observer.events.get_nowait()
+            except queue.Empty: break
+        self.observe_action.setText('启动 Format 10 观察'); self.state.setText('观察已停止'); self.hud.update_state('DISCONNECTED',None)
+        self.update_strategy_preview()
+    def tick_maintenance(self,fields,actions):
+        if self.maintenance_run.phase!='ARMED': return
+        current=self.workspace.data if isinstance(self.workspace.data,dict) else {}
+        if (current.get('maintenance') or {}).get('MAGE')!=self.maintenance_config:
+            self.stop_maintenance(); self.maintenance_status.setText('增益配置已修改，实验已停止'); return
+        if not self.protection or not self.protection.started:
+            self.maintenance_run.stop(); self.maintenance_status.setText('增益实验：输入保护未运行'); return
+        log=self.maintenance_audit
+        if not log or log.error or log.stopped:
+            self.stop_maintenance(); self.maintenance_status.setText('增益实验已停止：诊断日志不可用'); return
+        def audit(decision):
+            if not self.maintenance_journal.seal(decision): return False
+            return log.write('maintenance_attempt_sealed',spellID=decision.spell_id,token=decision.token,ap_session=decision.session,ap_tick=decision.tick,observed_at=decision.observed_at,control_revision=decision.control_revision)
+        try:
+            runtime=self.cast_history.state_for_rows(self.maintenance_run.rows,time.monotonic())
+            result,reason=attempt_once(self.maintenance_run,fields,actions,time.monotonic(),self.protection,lambda:self.observer.latest if self.observer else None,time.monotonic,audit,formal_tek_clear,runtime_state=runtime)
+        except Exception as exc:
+            self.stop_maintenance(); log.write('maintenance_error',error=type(exc).__name__); self.maintenance_status.setText('增益实验已停止：内部异常 '+type(exc).__name__); return
+        detail=self.maintenance_run.diagnostic
+        self.maintenance_status.setText('增益实验：'+reason+('；'+detail['category']+'：'+detail['detail'] if detail else ''))
+        block=(reason,repr(detail))
+        if result is None and block!=self.maintenance_last_block:
+            log.write('maintenance_waiting',reason=reason,diagnostic=detail); self.maintenance_last_block=block
+        if result is not None and not log.write('maintenance_attempt',spellID=self.maintenance_run.attempted_spell_id,input_sent=result,reason=reason,receipt='UNKNOWN',diagnostic=detail):
+            self.maintenance_status.setText('增益实验已锁定：结果日志写入失败；输入结果需人工核查')
+    def update_priority_combat_lifecycle(self,fields):
+        if not isinstance(fields,dict): return
+        frame=fields.get('采集帧身份')
+        session=frame.get('session') if isinstance(frame,dict) else None
+        combat=fields.get('战斗')
+        if combat not in (0,1) or type(combat) is not int: return
+        if type(session) is not int: return
+        if self.priority_combat_session is not None and session!=self.priority_combat_session:
+            self.stop_priority('AP 会话变化')
+            self.priority_status.setText('优先级派发已停止：AP 会话变化，轮次和施法身份需重新确认')
+            return
+        current=bool(combat)
+        self.priority_usage_counts=reset_combat_usage_on_entry(
+            self.priority_config[2] if self.priority_config else {},
+            self.priority_usage_counts,self.priority_combat_state,current)
+        self.priority_combat_session=session
+        self.priority_combat_state=current
+    def tick_priority(self,fields,actions):
+        if self.dispatch_kind!='priority': return
+        self.update_priority_combat_lifecycle(fields)
+        if self.priority_active:
+            observed_at=time.monotonic()
+            runtime=self.cast_history.state_for_rows(self.priority_config[2],observed_at) if self.priority_config else {}
+            observe_priority_edges(self.priority_config[2] if self.priority_config else {},fields,
+                                   observed_at,self.priority_trigger_policy,runtime)
+            if self.priority_group_run is not None:
+                group_runtime=self.cast_history.state_for_rows(self.priority_group_run.rows,observed_at)
+                self.priority_group_run.observe_edges(fields,observed_at,group_runtime)
+        if self.priority_run.phase=='LOCKED' and self.priority_input_sent:
+            event_state=fields.get('施法事件观察') if isinstance(fields,dict) else None
+            frame=fields.get('采集帧身份') if isinstance(fields,dict) else None
+            epoch=(self.protection.guard.epoch() if self.protection and self.protection.guard else None)
+            manual_clear=type(epoch) is int and epoch==self.priority_receipt_epoch
+            identity=frame.get('session') if isinstance(frame,dict) else None
+            if isinstance(event_state,dict) and isinstance(identity,int):
+                result=self.priority_receipt.observe(identity,event_state.get('事件',()),True,manual_clear,
+                    event_state.get('身份版本'),event_state.get('序号'))
+                new_state=(self.priority_receipt.state,self.priority_receipt.reason)
+                if new_state!=self.priority_receipt_state and self.priority_audit:
+                    self.priority_audit.write('priority_receipt_state',request_id=self.priority_request_id,
+                        state=new_state[0],reason=new_state[1],event_sequence=event_state.get('序号'),
+                        matches=result,manual_input_unchanged=manual_clear)
+                    self.priority_receipt_state=new_state
+                if result:
+                    observed=result[-1]
+                    terminal='SUCCEEDED' if observed['status']=='OBSERVED_SUCCEEDED' else 'FAILED'
+                    if not self.maintenance_journal.resolve(self.priority_request_id,terminal,observed):
+                        self.priority_active=False
+                        self.priority_status.setText('优先级派发已锁定：精确回执已观察，但持久审计无法结清；停止后续输入')
+                        return
+                    if terminal=='SUCCEEDED' and type(self.priority_row_index) is int:
+                        self.priority_usage_counts[self.priority_row_index]=self.priority_usage_counts.get(self.priority_row_index,0)+1
+                    pending_trigger=self.priority_pending_trigger
+                    had_group=self.priority_group_run is not None
+                    consume_trigger=False
+                    if terminal=='SUCCEEDED' and isinstance(pending_trigger,dict):
+                        if had_group and pending_trigger.get('group') is True and pending_trigger.get('index')==self.priority_group_index:
+                            consume_trigger=True
+                        elif not had_group and pending_trigger.get('group') is not True:
+                            index=pending_trigger.get('index')
+                            row=(self.priority_config[2].get(index) if self.priority_config else None)
+                            limit=row.get('repeatCount',1) if isinstance(row,dict) else None
+                            consume_trigger=(type(index) is int and type(limit) is int
+                                and self.priority_usage_counts.get(index,0)>=limit)
+                    if consume_trigger and not self.priority_trigger_policy.succeeded(
+                            pending_trigger.get('key'),pending_trigger.get('trigger'),
+                            epoch=pending_trigger.get('epoch')):
+                        self.priority_active=False; self.priority_input_sent=False; self.priority_run.stop()
+                        if self.priority_audit: self.priority_audit.write('priority_trigger_state_error',index=pending_trigger.get('index'))
+                        self.priority_status.setText('优先级派发已锁定：精确成功已确认，但无法安全保存条件触发额度')
+                        return
+                    if consume_trigger:
+                        if self.priority_audit: self.priority_audit.write('priority_trigger_consumed',index=pending_trigger.get('index'),trigger=pending_trigger.get('trigger'))
+                        self.priority_pending_trigger=None
+                    if terminal=='SUCCEEDED' and self.priority_group_run is not None:
+                        if not self.priority_group_run.succeeded(self.priority_group_step_index):
+                            self.priority_active=False
+                            self.priority_audit.write('priority_group_progress_error',reason=self.priority_group_run.reason,
+                                group_index=self.priority_group_index,step_index=self.priority_group_step_index)
+                            self.priority_status.setText('优先级派发已停止：技能组成功回执与当前步骤不匹配')
+                            return
+                        if self.priority_group_run.phase=='COMPLETED':
+                            if self.priority_group_run.completed_groups>0 and type(self.priority_group_index) is int:
+                                group_index=self.priority_group_index
+                                self.priority_usage_counts[group_index]=self.priority_usage_counts.get(group_index,0)+1
+                            if self.priority_audit:
+                                self.priority_audit.write('priority_group_completed',group_index=self.priority_group_index,
+                                    successful_groups=self.priority_group_run.completed_groups)
+                            self.priority_group_run=None; self.priority_group_index=None; self.priority_group_step_index=None
+                    if self.priority_audit and not self.priority_audit.write('priority_attempt_resolved',request_id=self.priority_request_id,
+                            outcome=terminal,receipt=observed):
+                        self.priority_active=False
+                        self.priority_status.setText('优先级派发已锁定：回执已落盘，审计日志写入失败；停止后续输入')
+                        return
+                    self.priority_input_sent=False
+                    can_continue=False
+                    expected=self.priority_config; current=self.selected
+                    if (self.priority_active and expected and current and current[0]=='优先级推荐'
+                            and current[1].split(':')[0]==expected[0] and current[2]==expected[1]
+                            and current[3]==expected[2] and not self.workspace.dirty
+                            and self.protection and self.protection.started):
+                        self.priority_run=SingleAttempt()
+                        can_continue=self.priority_run.arm_priority(expected[2],expected[0])
+                    if can_continue:
+                        self.priority_receipt=ReceiptMatcher(); self.priority_request_id=uuid.uuid4().hex
+                        self.priority_receipt_epoch=None; self.priority_receipt_state=None
+                        self.priority_retry_at=time.monotonic()+0.15
+                        self.priority_status.setText('优先级派发：上次施法'+('成功' if terminal=='SUCCEEDED' else '失败')+
+                            '已按 castGUID 核实；重新评估当前策略，间隔 150 毫秒')
+                    else:
+                        self.priority_active=False; self.priority_run.stop()
+                        if self.maintenance_lease: self.maintenance_lease.close()
+                        self.priority_status.setText('优先级派发：本次施法'+('成功' if terminal=='SUCCEEDED' else '失败')+
+                            '已核实；当前运行意图或工作区状态已结束')
+                elif self.priority_receipt.state=='PENDING':
+                    self.priority_status.setText('优先级派发：已发送；等待同一 castGUID 的成功／失败事件')
+                else:
+                    self.priority_active=False; self.priority_input_sent=False
+                    self.priority_status.setText('优先级派发已停止：回执无法安全关联：'+self.priority_receipt.reason+'；未决持久锁保留')
+            return
+        if self.priority_run.phase!='ARMED': return
+        if self.priority_retry_at is not None:
+            now=time.monotonic()
+            if now<self.priority_retry_at:
+                self.priority_status.setText('优先级派发：施法回执已核实；等待重新评估间隔')
+                return
+            self.priority_retry_at=None
+        expected=self.priority_config; current=self.selected
+        if (not expected or not current or current[0]!='优先级推荐' or current[1].split(':')[0]!=expected[0]
+                or current[2]!=expected[1] or current[3]!=expected[2] or self.workspace.dirty):
+            self.stop_priority('方案选择或保存状态变化'); self.priority_status.setText('优先级派发：方案已变化，已停止'); return
+        if not self.protection or not self.protection.started:
+            self.priority_run.stop(); self.priority_status.setText('优先级派发：输入保护未运行'); return
+        log=self.priority_audit
+        if not log or log.error or log.stopped:
+            self.stop_priority('审计日志不可用'); self.priority_status.setText('优先级派发已停止：审计日志不可用'); return
+        def audit(decision):
+            if not self.priority_receipt.begin(ReceiptAttempt(self.priority_request_id,decision.session,
+                    decision.event_baseline,decision.spell_id,time.monotonic())): return False
+            if not self.maintenance_journal.seal(decision,self.priority_request_id): self.priority_receipt.reset(); return False
+            self.priority_row_index=None if self.priority_group_run is not None else decision.row_index
+            if self.priority_group_run is not None:
+                self.priority_group_step_index=decision.row_index
+            self.priority_receipt_epoch=self.protection.guard.epoch()
+            return log.write('priority_attempt_sealed',request_id=self.priority_request_id,spellID=decision.spell_id,
+                row_index=decision.row_index,group_index=self.priority_group_index,
+                token=decision.token,ap_session=decision.session,ap_tick=decision.tick,observed_at=decision.observed_at,
+                control_revision=decision.control_revision,event_baseline=decision.event_baseline,
+                manual_epoch=self.priority_receipt_epoch)
+        try:
+            now=time.monotonic()
+            priority_rows=self.priority_config[2]
+            runtime=self.cast_history.state_for_rows(priority_rows,now)
+            runtime['priority_usage_counts']=dict(self.priority_usage_counts)
+            if self.priority_group_run is None:
+                selection=preview_priority(priority_rows,fields,now,runtime,
+                                            trigger_policy=self.priority_trigger_policy,
+                                            observe_triggers=True)
+                selected=selection.get('candidate')
+                if isinstance(selected,dict) and selected.get('trigger') in ('edge','combat'):
+                    self.priority_pending_trigger={'key':selected.get('trigger_key'),'trigger':selected.get('trigger'),
+                                                   'index':selected.get('index'),'group':selected.get('group') is True,
+                                                   'epoch':selected.get('trigger_epoch')}
+                else:
+                    self.priority_pending_trigger=None
+                if selected and selected.get('group') is True:
+                    parent_index=selected['index']
+                    group_row=copy.deepcopy(priority_rows[parent_index])
+                    group_row['repeatCount']=1
+                    group_runner=ListLoopRun()
+                    if not group_runner.arm({1:group_row}):
+                        self.priority_status.setText('优先级技能组无法启动：'+group_runner.reason); return
+                    self.priority_group_run=group_runner; self.priority_group_index=parent_index
+            if self.priority_group_run is not None:
+                group_rows=self.priority_group_run.rows
+                group_runtime=self.cast_history.state_for_rows(group_rows,now)
+                group_runtime['priority_usage_counts']=self.priority_group_run.usage_counts()
+                adopted_before=self.priority_group_run.adopted_success_count
+                failed_before=self.priority_group_run.adopted_failure_count
+                group_report=self.priority_group_run.prepare(fields,actions,now,group_runtime)
+                adopted_success=self.priority_group_run.adopted_success_count>adopted_before
+                adopted_failure=self.priority_group_run.adopted_failure_count>failed_before
+                if adopted_success:
+                    pending=self.priority_pending_trigger
+                    if isinstance(pending,dict) and pending.get('group') is True:
+                        if pending.get('index')!=self.priority_group_index or not self.priority_trigger_policy.succeeded(
+                                pending.get('key'),pending.get('trigger'),epoch=pending.get('epoch')):
+                            self.stop_priority('沿用当前施法成功后无法安全记录优先级触发额度')
+                            self.priority_status.setText('优先级技能组已锁定：沿用施法成功，但触发额度无法安全保存')
+                            return
+                        if self.priority_audit:
+                            self.priority_audit.write('priority_trigger_consumed',index=pending.get('index'),
+                                trigger=pending.get('trigger'),source='adopted_current_cast')
+                        self.priority_pending_trigger=None
+                group_status=group_report.get('status')
+                if group_status=='CANDIDATE':
+                    candidate=group_report['candidate']
+                    self.priority_group_step_index=candidate['dispatch_index']
+                    self.priority_run=SingleAttempt()
+                    if not self.priority_run.arm_sequence(candidate['dispatch_rows'],self.priority_config[0],
+                            candidate['dispatch_index'],candidate.get('context_rows',()),
+                            candidate.get('target_generation'),candidate.get('event_sequence')):
+                        self.stop_priority(self.priority_run.reason)
+                        self.priority_status.setText('优先级技能组已停止：'+self.priority_run.reason); return
+                    runtime=self.cast_history.state_for_rows(candidate['dispatch_rows'],now)
+                    runtime['priority_usage_counts']=self.priority_group_run.usage_counts()
+                elif group_status in ('COMPLETED','NO_CANDIDATE'):
+                    if self.priority_group_run.completed_groups>0 and type(self.priority_group_index) is int:
+                        group_index=self.priority_group_index
+                        self.priority_usage_counts[group_index]=self.priority_usage_counts.get(group_index,0)+1
+                    if log:
+                        log.write('priority_group_finished',group_index=self.priority_group_index,
+                            completed_groups=self.priority_group_run.completed_groups,
+                            reason=group_report.get('reason'))
+                    self.priority_group_run=None; self.priority_group_index=None; self.priority_group_step_index=None
+                    if isinstance(self.priority_pending_trigger,dict) and self.priority_pending_trigger.get('group') is True:
+                        self.priority_pending_trigger=None
+                    self.priority_run=SingleAttempt()
+                    if not self.priority_run.arm_priority(priority_rows,self.priority_config[0]):
+                        self.stop_priority(self.priority_run.reason); return
+                    runtime=self.cast_history.state_for_rows(priority_rows,now)
+                    runtime['priority_usage_counts']=dict(self.priority_usage_counts)
+                elif group_status=='STOPPED':
+                    self.stop_priority(group_report.get('reason','技能组已停止'))
+                    self.priority_status.setText('优先级技能组已停止：'+group_report.get('reason','状态机停止')); return
+                else:
+                    reason=group_report.get('reason','技能组状态未知')
+                    if adopted_success or adopted_failure:
+                        self.priority_retry_at=time.monotonic()+0.15
+                        self.priority_status.setText('优先级技能组：'+
+                            ('沿用的当前施法已成功' if adopted_success else '沿用的当前施法失败或被打断')+
+                            '；等待 150 毫秒后重新评估')
+                        return
+                    self.priority_status.setText('优先级技能组：'+reason)
+                    block=('group',group_status,reason,self.priority_group_index)
+                    if block!=self.priority_last_block:
+                        log.write('priority_group_waiting',group_index=self.priority_group_index,
+                            status=group_status,reason=reason)
+                        self.priority_last_block=block
+                    return
+                if adopted_success:
+                    self.priority_retry_at=time.monotonic()+0.15
+                    self.priority_status.setText('优先级技能组：沿用的当前施法已成功；等待 150 毫秒后继续')
+                    return
+            result,reason=attempt_once(self.priority_run,fields,actions,time.monotonic(),self.protection,lambda:self.observer.latest if self.observer else None,time.monotonic,audit,formal_tek_clear,runtime_state=runtime)
+        except Exception as exc:
+            self.stop_priority('内部异常'); log.write('priority_error',error=type(exc).__name__); self.priority_status.setText('优先级派发已停止：内部异常 '+type(exc).__name__); return
+        detail=self.priority_run.diagnostic
+        self.priority_status.setText('优先级派发：'+reason+('；'+detail['category']+'：'+detail['detail'] if detail else ''))
+        block=(reason,repr(detail))
+        if result is None and block!=self.priority_last_block:
+            log.write('priority_waiting',reason=reason,diagnostic=detail); self.priority_last_block=block
+        if result is not None: self.priority_input_sent=result is True
+        if result is not None and not log.write('priority_attempt',request_id=self.priority_request_id,spellID=self.priority_run.attempted_spell_id,input_sent=result,reason=reason,receipt='WAITING_CAST_GUID' if result else 'UNKNOWN',diagnostic=detail):
+            self.priority_status.setText('优先级派发已锁定：结果日志写入失败；输入结果需人工核查')
+    def tick_sequence(self,fields,actions):
+        if self.dispatch_kind!='sequence': return
+        if self.priority_active:
+            observed_at=time.monotonic()
+            runtime=self.cast_history.state_for_rows(self.sequence_run.rows or {},observed_at)
+            self.sequence_run.observe_edges(fields,observed_at,runtime)
+        if self.priority_run.phase=='LOCKED' and self.priority_input_sent:
+            event_state=fields.get('施法事件观察') if isinstance(fields,dict) else None
+            frame=fields.get('采集帧身份') if isinstance(fields,dict) else None
+            epoch=(self.protection.guard.epoch() if self.protection and self.protection.guard else None)
+            manual_clear=type(epoch) is int and epoch==self.priority_receipt_epoch
+            identity=frame.get('session') if isinstance(frame,dict) else None
+            if isinstance(event_state,dict) and isinstance(identity,int):
+                result=self.priority_receipt.observe(identity,event_state.get('事件',()),True,manual_clear,
+                    event_state.get('身份版本'),event_state.get('序号'))
+                new_state=(self.priority_receipt.state,self.priority_receipt.reason)
+                if new_state!=self.priority_receipt_state and self.priority_audit:
+                    self.priority_audit.write('list_receipt_state',request_id=self.priority_request_id,
+                        state=new_state[0],reason=new_state[1],event_sequence=event_state.get('序号'),
+                        matches=result,manual_input_unchanged=manual_clear)
+                    self.priority_receipt_state=new_state
+                if result:
+                    observed=result[-1]
+                    terminal='SUCCEEDED' if observed['status']=='OBSERVED_SUCCEEDED' else 'FAILED'
+                    if not self.maintenance_journal.resolve(self.priority_request_id,terminal,observed):
+                        self.priority_active=False
+                        self.sequence_status.setText('列表循环已锁定：精确回执已观察，但持久审计无法结清')
+                        return
+                    if terminal=='SUCCEEDED' and not self.sequence_run.succeeded(self.priority_row_index):
+                        self.priority_active=False
+                        self.priority_audit.write('list_progress_error',reason=self.sequence_run.reason)
+                        self.sequence_status.setText('列表循环已锁定：'+self.sequence_run.reason)
+                        return
+                    if self.priority_audit and not self.priority_audit.write('list_attempt_resolved',request_id=self.priority_request_id,
+                            outcome=terminal,receipt=observed,index=self.priority_row_index,
+                            next_index=self.sequence_run.index,step_successes=self.sequence_run.step_successes):
+                        self.priority_active=False
+                        self.sequence_status.setText('列表循环已锁定：回执已观察但审计日志写入失败')
+                        return
+                    self.priority_input_sent=False
+                    if self.sequence_run.phase=='COMPLETED':
+                        self.priority_active=False; self.priority_run.stop()
+                        if self.maintenance_lease: self.maintenance_lease.close()
+                        self.sequence_status.setText('列表循环：'+self.sequence_run.reason)
+                        return
+                    expected=self.priority_config; current=self.selected
+                    if (not expected or not current or current[0]!='列表循环'
+                            or current[1].split(':')[0]!=expected[0] or current[2]!=expected[1]
+                            or current[3]!=expected[2] or self.workspace.dirty
+                            or not self.protection or not self.protection.started):
+                        self.stop_priority('运行配置或输入保护状态变化')
+                        self.sequence_status.setText('列表循环：施法已核实；运行配置或保护状态变化，已停止')
+                        return
+                    self.priority_run=SingleAttempt(); self.priority_receipt=ReceiptMatcher()
+                    self.priority_request_id=uuid.uuid4().hex; self.priority_receipt_epoch=None
+                    self.priority_receipt_state=None; self.priority_retry_at=time.monotonic()+0.15
+                    self.sequence_status.setText('列表循环：上次施法'+('成功' if terminal=='SUCCEEDED' else '失败')+
+                        '已由 castGUID 核实；'+('推进到下一步' if terminal=='SUCCEEDED' else '保留当前步骤重试')+'，等待 150 毫秒')
+                elif self.priority_receipt.state=='PENDING':
+                    self.sequence_status.setText('列表循环：已发送；等待同一 castGUID 的成功／失败回执')
+                else:
+                    self.priority_active=False; self.priority_input_sent=False
+                    self.sequence_status.setText('列表循环已停止：回执无法安全关联：'+self.priority_receipt.reason+'；旧锁定保留')
+            return
+        if not self.priority_active: return
+        if self.priority_run.phase=='LOCKED':
+            self.priority_active=False
+            self.sequence_status.setText('列表循环已锁定：输入结果没有可关联回执；需人工核查并解除旧锁定')
+            return
+        if self.priority_retry_at is not None:
+            now=time.monotonic()
+            if now<self.priority_retry_at:
+                self.sequence_status.setText('列表循环：施法回执已核实；等待重新评估间隔')
+                return
+            self.priority_retry_at=None
+        expected=self.priority_config; current=self.selected
+        if (not expected or not current or current[0]!='列表循环' or current[1].split(':')[0]!=expected[0]
+                or current[2]!=expected[1] or current[3]!=expected[2] or self.workspace.dirty):
+            self.stop_priority('列表循环方案选择或保存状态变化')
+            self.sequence_status.setText('列表循环：方案已变化，已停止'); return
+        if not self.protection or not self.protection.started:
+            self.stop_priority('输入保护未运行'); self.sequence_status.setText('列表循环：输入保护未运行，已停止'); return
+        log=self.priority_audit
+        if not log or log.error or log.stopped:
+            self.stop_priority('审计日志不可用'); self.sequence_status.setText('列表循环已停止：审计日志不可用'); return
+        now=time.monotonic(); runtime=self.cast_history.state_for_rows(self.sequence_run.rows,now)
+        runtime['priority_usage_counts']=self.sequence_run.usage_counts()
+        if self.priority_run.phase!='ARMED':
+            adopted_success_before=self.sequence_run.adopted_success_count
+            adopted_failure_before=self.sequence_run.adopted_failure_count
+            report=self.sequence_run.prepare(fields,actions,now,runtime)
+            adopted_success=self.sequence_run.adopted_success_count>adopted_success_before
+            adopted_failure=self.sequence_run.adopted_failure_count>adopted_failure_before
+            if report['status']=='STOPPED':
+                self.stop_priority(report['reason']); self.sequence_status.setText('列表循环已停止：'+report['reason']); return
+            if report['status']=='COMPLETED':
+                self.priority_active=False
+                if self.maintenance_lease: self.maintenance_lease.close()
+                self.sequence_status.setText('列表循环：'+report['reason']); return
+            if report['status']!='CANDIDATE':
+                if adopted_success or adopted_failure:
+                    self.priority_retry_at=time.monotonic()+0.15
+                    self.sequence_status.setText('列表循环：'+('沿用的当前施法已成功' if adopted_success else '沿用的当前施法失败或被打断')+
+                        '；等待 150 毫秒后重新评估')
+                    return
+                self.sequence_status.setText('列表循环：'+report['reason'])
+                block=(report['status'],report['reason'],self.sequence_run.index)
+                if block!=self.sequence_last_block:
+                    log.write('list_waiting',status=report['status'],reason=report['reason'],index=self.sequence_run.index)
+                    self.sequence_last_block=block
+                return
+            if adopted_success or adopted_failure:
+                self.priority_retry_at=time.monotonic()+0.15
+                self.sequence_status.setText('列表循环：'+('沿用的当前施法已成功' if adopted_success else '沿用的当前施法失败或被打断')+
+                    '；等待 150 毫秒后重新评估')
+                return
+            self.sequence_last_block=None
+            self.priority_run=SingleAttempt()
+            candidate=report['candidate']
+            if not self.priority_run.arm_sequence(candidate.get('dispatch_rows',self.sequence_run.rows),expected[0],
+                    candidate.get('dispatch_index',candidate['index']),candidate.get('context_rows',()),
+                    candidate.get('target_generation'),candidate.get('event_sequence')):
+                self.stop_priority(self.priority_run.reason); self.sequence_status.setText('列表循环已停止：'+self.priority_run.reason); return
+        def audit(decision):
+            if not self.priority_receipt.begin(ReceiptAttempt(self.priority_request_id,decision.session,
+                    decision.event_baseline,decision.spell_id,time.monotonic())): return False
+            if not self.maintenance_journal.seal(decision,self.priority_request_id): self.priority_receipt.reset(); return False
+            self.priority_row_index=decision.row_index
+            self.priority_receipt_epoch=self.protection.guard.epoch()
+            return log.write('list_attempt_sealed',request_id=self.priority_request_id,index=decision.row_index,
+                spellID=decision.spell_id,token=decision.token,ap_session=decision.session,ap_tick=decision.tick,
+                observed_at=decision.observed_at,control_revision=decision.control_revision,
+                event_baseline=decision.event_baseline,manual_epoch=self.priority_receipt_epoch)
+        try:
+            result,reason=attempt_once(self.priority_run,fields,actions,time.monotonic(),self.protection,
+                lambda:self.observer.latest if self.observer else None,time.monotonic,audit,formal_tek_clear,
+                runtime_state=runtime)
+        except Exception as exc:
+            self.stop_priority('内部异常'); log.write('list_error',error=type(exc).__name__)
+            self.sequence_status.setText('列表循环已停止：内部异常 '+type(exc).__name__); return
+        detail=self.priority_run.diagnostic
+        self.sequence_status.setText('列表循环：步骤 '+str(self.sequence_run.index)+' · '+reason+
+            ('；'+detail['category']+'：'+detail['detail'] if detail else ''))
+        block=(reason,repr(detail))
+        if result is None and block!=self.sequence_last_block:
+            log.write('list_waiting',index=self.sequence_run.index,reason=reason,diagnostic=detail)
+            self.sequence_last_block=block
+        if result is not None: self.priority_input_sent=result is True
+        if result is not None and not log.write('list_attempt',request_id=self.priority_request_id,
+                index=self.priority_row_index,spellID=self.priority_run.attempted_spell_id,input_sent=result,
+                reason=reason,receipt='WAITING_CAST_GUID' if result else 'UNKNOWN',diagnostic=detail):
+            self.sequence_status.setText('列表循环已锁定：结果日志写入失败；输入结果需人工核查')
+    def update_maintenance_diagnostic(self,class_token,fields):
+        config=((self.workspace.data.get('maintenance') or {}).get(class_token)
+                if class_token and isinstance(self.workspace.data,dict) else None)
+        report=trace_maintenance(config,class_token,fields,time.monotonic())
+        lines=['增益维护逐项只读诊断：'+report['reason']]
+        control=fields.get('游戏派发控制') if isinstance(fields,dict) else None
+        if isinstance(control,dict) and control.get('quality')=='VALID':
+            lines.append('游戏端控制：模式 %s · 许可%s · AP信号%s · 意图%s · 门禁%s · 修订%s' % (
+                control.get('mode'), '开' if control.get('permission') else '关',
+                '开' if control.get('signal') else '关', '开' if control.get('intent') else '关',
+                control.get('gate'), control.get('revision')))
+            if control.get('mode')=='semi':
+                lines[-1]+=' · 半自动键 '+str(control.get('semi_key') or '未设置')
+        elif isinstance(control,dict):
+            lines.append('游戏端控制：%s · %s' % (control.get('quality','UNKNOWN'),control.get('reason','原因未知')))
+        else:
+            lines.append('游戏端控制：未接收')
+        if report.get('actions_count') is not None:
+            lines.append('当前动作目录：%s 项；状态：%s' % (report['actions_count'],report['status']))
+        for row in report.get('rows',[]):
+            skill='ID '+str(row.get('spellID') or '未知')
+            binding='；按键 '+row['binding'] if row.get('binding') else ''
+            strategy='策略满足' if row.get('strategy_result') is True else '策略不满足' if row.get('strategy_result') is False else '策略未知'
+            lines.append('%s · %s · %s · %s：%s%s' % (row.get('index','?'),skill,strategy,row.get('status','UNKNOWN'),row.get('reason','原因未知'),binding))
+        lines.append('此诊断仅说明公开证据与首个阻断原因，不代表输入保护通过或派发成功。')
+        text='\n'.join(lines)
+        if self.maintenance_diagnostic.toPlainText()!=text:
+            self.maintenance_diagnostic.setPlainText(text)
+    def poll(self):
+        if not self.observer or self.observer.stop_event.is_set(): self.sync_dispatch_toggle(); return
+        try: status,reason,fields=self.observer.events.get_nowait()
+        except queue.Empty: self.sync_dispatch_toggle(); return
+        self.latest_fields=fields if status=='OBSERVING' and isinstance(fields,dict) else None
+        if self.latest_fields is not None: self.cast_history.observe(self.latest_fields,time.monotonic())
+        control=fields.get('游戏派发控制') if isinstance(fields,dict) else None
+        if self.protection:
+            semi_key=(control.get('semi_key') if isinstance(control,dict) and control.get('quality')=='VALID'
+                      and control.get('mode')=='semi' else None)
+            configure_semi=getattr(self.protection,'configure_semi_auto',None)
+            if callable(configure_semi): configure_semi(semi_key)
+        if isinstance(control,dict):
+            control_hint=(' · 游戏控制 '+control.get('mode','未知')+'／意图'+('开' if control.get('intent') else '关')+
+                          '／门禁'+str(control.get('gate','未知'))+
+                          ('／半自动键'+str(control.get('semi_key') or '未设置') if control.get('mode')=='semi' else '')
+                          if control.get('quality')=='VALID' else ' · 游戏控制 '+control.get('reason','未知'))
+        else: control_hint=''
+        self.state.setText(status+' · '+reason+control_hint); token=public_class(status,fields)
+        self.update_maintenance_diagnostic(token, fields if status=='OBSERVING' else None)
+        if self.protection and self.protection.started:
+            identity=fields.get('采集帧身份') if status in ('VALID','OBSERVING') and isinstance(fields,dict) else None
+            if isinstance(identity,dict): self.protection.observe_frame(identity.get('session'),identity.get('tick'),True,observed_at=identity.get('observed_at'),source_bounds=identity.get('bounds'))
+            else: self.protection.observe_frame(None,None,False)
+            _,protection_reason=self.protection.preflight('F1'); self.protection_label.setText('输入保护（F1 示例）：'+protection_reason)
+        self.hud.update_state(status,token)
+        if self.diag.isVisible():
+            data={k:v for k,v in (fields or {}).items() if k!='动作目录'} if isinstance(fields,dict) else {}
+            text='状态：'+status+'\n'+reason+'\n动作数量：'+str(len(fields.get('动作目录',[])) if isinstance(fields,dict) else '未知')+'\n'+str(data)
+            if self.diag_text.toPlainText()!=text: self.diag_text.setPlainText(text)
+        if token and token!=self.current_class:
+            self.current_class=token
+            if self.browse=='自动': self.refresh_plans()
+        actions=fields.get('动作目录',[]) if status in ('VALID','OBSERVING') and isinstance(fields,dict) else []
+        signature=tuple((a.get('kind'),a.get('id'),a.get('name'),a.get('key')) for a in actions if isinstance(a,dict))
+        if signature!=self.action_signature: self.actions=actions; self.action_signature=signature; self.refresh_library()
+        else: self.actions=actions
+        if status in ('VALID','OBSERVING') and isinstance(fields,dict):
+            self.tick_maintenance(fields,actions); self.tick_priority(fields,actions); self.tick_sequence(fields,actions)
+        _,row=self.selected_row()
+        if row: self.update_hud_action(row); self.update_strategy_preview(row)
+        self.sync_dispatch_toggle()
+    def closeEvent(self,event):
+        if not self.guard(): event.ignore(); return
+        if self.maintenance_run.phase=='ARMED': self.stop_maintenance('工作台关闭')
+        if self.priority_active or self.priority_run.phase=='ARMED': self.stop_priority('工作台关闭')
+        if self.protection:
+            ok,reason=self.protection.stop()
+            if not ok: QMessageBox.warning(self,'输入保护尚未停止',reason); event.ignore(); return
+        if self.maintenance_lease: self.maintenance_lease.close()
+        if not self.assets.close(): self.statusBar().showMessage('资源任务仍在运行，请稍后关闭。',5000); event.ignore(); return
+        self.timer.stop()
+        self.icon_timer.stop()
+        if self.observer:
+            self.observer.stop()
+            if self.observer.thread: self.observer.thread.join(timeout=1)
+        self.settings.setValue('hud/position',self.hud.pos()); self.settings.setValue('hud/mini',self.hud.mini); self.settings.setValue('hud/locked',self.hud.locked); self.settings.setValue('hud/scale',self.hud.scale); self.hud.close()
+        self.settings.setValue('window/geometry',self.saveGeometry()); self.settings.setValue('window/splitter',self.split.saveState()); self.settings.sync()
+        super().closeEvent(event)

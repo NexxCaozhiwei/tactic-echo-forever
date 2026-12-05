@@ -23,3 +23,8 @@ def test_only_matching_receipt_releases_pending_and_same_frame_cannot_repeat():
     assert not engine.offer(sample(),gates(),10.2)
     assert engine.offer(sample(2),gates(),10.2)
     engine.uncertain('部分输入未知'); assert engine.phase==Phase.LOCKED
+
+def test_format10_frame_identity_uses_full_width_fields():
+    engine=ExecutionGate(); engine.start()
+    candidate=Candidate(1531727484,0xffffffff,10.0,10157,17,True,True)
+    assert engine.offer(candidate,gates(),10.1)

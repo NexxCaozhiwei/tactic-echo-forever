@@ -6,6 +6,7 @@ from workspace_context import public_class, game_roots, discover_configs, class_
 def test_public_class_does_not_guess_or_reuse_disconnected():
     assert public_class('VALID',{'职业':8})=='MAGE'
     assert public_class('VALID',{'职业':2})=='PALADIN'
+    assert public_class('OBSERVING',{'职业':2})=='PALADIN'
     assert public_class('DISCONNECTED',{'职业':8}) is None
     assert public_class('VALID',{'职业':True}) is None
     assert public_class('VALID',{'职业':255}) is None

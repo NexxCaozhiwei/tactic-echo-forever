@@ -1,10 +1,39 @@
--- 独立模拟帧；不得与现有实验信号源同时显示。
+-- 独立只读信号；不得与现有实验信号源同时显示。
 local _,lab=...
 local frame=CreateFrame("Frame",nil,UIParent)
 frame:SetFrameStrata("TOOLTIP"); frame:EnableMouse(false); frame:Hide()
 local cells,previous={},{}
 local session=math.random(1,2147483647)
 local sequence,elapsed=0,0
+local function actions(payload)
+ local catalog=lab.ActionCatalog
+ if not catalog then return end
+ if catalog.dirty then
+  local ok=pcall(catalog.refresh)
+  if not ok then catalog.available=false; catalog.dirty=false end
+ end
+ for i=0,11 do payload[929+i]=0; payload[941+i]=0 end
+ for i=0,95 do
+  local row=catalog.available and catalog.buttons and catalog.buttons[i+1]
+  local id=row and row.id or 0
+  local base=160+i*8
+  payload[base+1]=id%256; payload[base+2]=math.floor(id/256)%256; payload[base+3]=math.floor(id/65536)%256
+  payload[base+4]=row and row.token or 0
+  if row and row.macro and id>0 then local k=929+math.floor(i/8); payload[k]=payload[k]+2^(i%8) end
+  if row and row.item and id>0 then local k=941+math.floor(i/8); payload[k]=payload[k]+2^(i%8) end
+ end
+ payload[953]=184; payload[954]=catalog.revision or 0; payload[955]=catalog.available and 1 or 0
+ for i=0,23 do payload[2101+i]=0 end
+ local learned={}
+ for _,row in ipairs(catalog.rows or {}) do if row.learned~=nil then learned[row.id]=row.learned end end
+ for i=0,95 do
+  local row=catalog.available and catalog.buttons and catalog.buttons[i+1]
+  local value=row and not row.item and row.id and learned[row.id]
+  local code=value==true and 1 or value==false and 2 or 0
+  local index=2101+math.floor(i/4); payload[index]=payload[index]+code*4^(i%4)
+ end
+ payload[2125]=catalog.available and 1 or 0
+end
 local function geometry()
  if type(issecretvalue)~="function" or not PixelUtil or type(PixelUtil.GetPixelToUIUnitFactor)~="function" then return nil end
  local ok,factor=pcall(PixelUtil.GetPixelToUIUnitFactor)
@@ -27,7 +56,7 @@ local function stop(message)
  frame:Hide(); frame:SetScript("OnUpdate",nil)
  if message then print("TEF Format 10："..message) end
 end
-local function start()
+local function start(mode)
  if legacyLoaded()~=false then stop("旧实验插件仍加载或状态未知；请先关闭旧实验插件并重载。") return end
  local units=geometry()
  if not units then stop("无法确认像素缩放。") return end
@@ -38,13 +67,37 @@ local function start()
   local t=cells[i+1] or frame:CreateTexture(nil,"ARTWORK"); cells[i+1]=t
   t:ClearAllPoints(); t:SetPoint("TOPLEFT",frame,"TOPLEFT",(i%160)*cell,-math.floor(i/160)*cell); t:SetSize(cell,cell)
  end
- local payload={}; for i=1,2560 do payload[i]=(i-1)%256 end
+ if lab.Format10Aura then lab.Format10Aura.layout(frame,cell,mode==1) end
+ if lab.Format10CDM then lab.Format10CDM.layout(frame,cell,mode==1) end
+ if lab.Format10Resources then lab.Format10Resources.layout(frame,cell,mode==1) end
+ if lab.Format10Casts then lab.Format10Casts.layout(frame,cell,mode==1) end
+ if lab.Format10Actions then lab.Format10Actions.layout(frame,cell,mode==1) end
+ if lab.Format10Arcane then lab.Format10Arcane.layout(frame,cell,mode==1) end
+ if lab.Format10Environment then lab.Format10Environment.reset() end
+ local payload={}; for i=1,2560 do payload[i]=mode==0 and (i-1)%256 or 0 end
  frame:SetScript("OnUpdate",function(_,dt)
   if legacyLoaded()~=false then stop("检测到旧实验插件，已停止。") return end
   elapsed=elapsed+dt; if elapsed<0.05 then return end; elapsed=0
   sequence=sequence+1
   if sequence>4294967295 then stop("序号耗尽，请重新开始。") return end
-  local bytes=lab.Format10Codec.encode(payload,session,sequence,1,0,3)
+  if mode==1 then
+   if lab.RuntimeControls then lab.RuntimeControls.update() end
+   local values=lab.Format10PublicState.collect()
+   for i=1,9 do payload[18+i]=values[i] end
+   payload[28]=161 -- 零基27：公开状态布局标记
+   actions(payload)
+   if lab.Format10Aura then lab.Format10Aura.write(payload) end
+   if lab.Format10CDM then lab.Format10CDM.write(payload,0.05) end
+   if lab.Format10Environment then lab.Format10Environment.write(payload) end
+   if lab.Format10Resources then lab.Format10Resources.update(0.05) end
+   if lab.Format10Casts then lab.Format10Casts.update() end
+   if lab.Format10Actions then lab.Format10Actions.update(0.05); lab.Format10Actions.write(payload) end
+   if lab.Format10Arcane then lab.Format10Arcane.update(0.05) end
+   if lab.Format10Names then lab.Format10Names.write(payload) end
+   if lab.Format10Events then lab.Format10Events.write(payload) end
+   if lab.RuntimeControls then lab.RuntimeControls.write(payload) end
+  end
+  local bytes=lab.Format10Codec.encode(payload,session,sequence,1,mode,3)
   if not bytes then stop("模拟帧编码失败。") return end
   for i=1,2560 do
    local value=bytes[i]
@@ -55,11 +108,37 @@ local function start()
    end
   end
  end)
- frame:Show(); print("TEF Format 10：模拟帧已显示，不包含真实状态或输入。")
+ frame:Show(); print(mode==0 and "TEF Format 10：模拟帧已显示，不包含真实状态或输入。" or "TEF Format 10：公开状态只读观察已启动，不允许派发。")
 end
 SLASH_TEFFORMAT10PROBE1="/tef10probe"
 SlashCmdList.TEFFORMAT10PROBE=function(message)
- if message=="start" then start() elseif message=="stop" then stop("已关闭。") else print("TEF Format 10：/tef10probe start 或 stop；仅模拟帧。") end
+ if message=="start" then start(0) elseif message=="live" then start(1) elseif message=="stop" then stop("已关闭。")
+ elseif message=="settings" and lab.RuntimeControls then lab.RuntimeControls.openPanel()
+ elseif (message=="obsui" or message=="observations") and lab.ObservationPanel then lab.ObservationPanel.open()
+ elseif message:match("^cdm%s") and lab.Format10CDM then lab.Format10CDM.command(message:match("^cdm%s+(.+)$") or "")
+ elseif message:match("^aura%s") and lab.Format10CDM then lab.Format10CDM.auraCommand(message:match("^aura%s+(.+)$") or "")
+ elseif message:match("^control%s") and lab.RuntimeControls then lab.RuntimeControls.command(message:match("^control%s+(.+)$") or "")
+ else print("TEF Format 10：/tef10probe start、live、stop、settings、obsui、cdm list、aura list 或 control status。") end
 end
 frame:RegisterEvent("PLAYER_LOGIN")
-frame:SetScript("OnEvent",function(_,event) if event=="PLAYER_LOGIN" then start() end end)
+for _,event in ipairs({"PLAYER_TARGET_CHANGED","PLAYER_LEAVING_WORLD","PLAYER_ENTERING_WORLD","UNIT_SPELLCAST_SENT","UNIT_SPELLCAST_START","UNIT_SPELLCAST_STOP","UNIT_SPELLCAST_SUCCEEDED","UNIT_SPELLCAST_FAILED","UNIT_SPELLCAST_FAILED_QUIET","UNIT_SPELLCAST_INTERRUPTED","UNIT_SPELLCAST_CHANNEL_START","UNIT_SPELLCAST_CHANNEL_STOP","UNIT_SPELLCAST_INTERRUPTIBLE","UNIT_SPELLCAST_NOT_INTERRUPTIBLE","ACTIONBAR_SLOT_CHANGED","ACTIONBAR_PAGE_CHANGED","SPELLS_CHANGED","UPDATE_BINDINGS","UPDATE_OVERRIDE_ACTIONBAR","UPDATE_BONUS_ACTIONBAR","UPDATE_SHAPESHIFT_FORM","UPDATE_MACROS","PLAYER_EQUIPMENT_CHANGED","BAG_UPDATE_DELAYED","ITEM_DATA_LOAD_RESULT","GET_ITEM_INFO_RECEIVED"}) do pcall(frame.RegisterEvent,frame,event) end
+frame:SetScript("OnEvent",function(_,event,...)
+ if lab.Format10Casts then lab.Format10Casts.event(event,...) end
+ if lab.Format10Events then lab.Format10Events.event(event,...) end
+ if event=="PLAYER_LOGIN" then
+  if TEF10DB==nil then TEF10DB={} end
+  if TEF10ControlsCharacterDB==nil then TEF10ControlsCharacterDB={} end
+  if lab.RuntimeControls then lab.RuntimeControls.initialize(TEF10ControlsCharacterDB) end
+  start(1)
+ elseif event=="PLAYER_REGEN_ENABLED" then if lab.RuntimeControls then lab.RuntimeControls.retryKeys() end
+ elseif event=="UPDATE_BINDINGS" then if lab.RuntimeControls then lab.RuntimeControls.pendingKeys=true; lab.RuntimeControls.retryKeys(); lab.RuntimeControls.validateSemiKey() end
+ elseif event=="PLAYER_ENTERING_WORLD" then if lab.RuntimeControls then lab.RuntimeControls.worldChanged() end
+ elseif event=="PLAYER_TARGET_CHANGED" or event=="PLAYER_LEAVING_WORLD" then
+  if lab.Format10Environment then lab.Format10Environment.resetTarget() end
+  if lab.Format10Resources then lab.Format10Resources.resetTarget() end
+  if lab.Format10Actions then lab.Format10Actions.resetTarget() end
+ elseif lab.ActionCatalog then
+  if event=="ITEM_DATA_LOAD_RESULT" or event=="GET_ITEM_INFO_RECEIVED" then lab.ActionCatalog.itemDataLoaded(...) end
+  lab.ActionCatalog.dirty=true
+ end
+end)

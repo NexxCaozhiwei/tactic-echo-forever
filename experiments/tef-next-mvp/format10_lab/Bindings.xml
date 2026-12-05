@@ -1,0 +1,5 @@
+<Bindings>
+  <Binding name="TEF10_TOGGLE_INTENT" header="TEF_NEXT" runOnUp="true">TEF10_RuntimeControlHotkey("intent", keystate)</Binding>
+  <Binding name="TEF10_OPEN_GATE" runOnUp="true">TEF10_RuntimeControlHotkey("open", keystate)</Binding>
+  <Binding name="TEF10_CLOSE_GATE" runOnUp="true">TEF10_RuntimeControlHotkey("close", keystate)</Binding>
+</Bindings>

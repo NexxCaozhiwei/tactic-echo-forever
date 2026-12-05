@@ -92,10 +92,14 @@ def condition(c, row, state):
         types=probe.get('types',{})
         if not isinstance(types,dict): return None,'公开状态未知：lossOfControl'
         groups={'stun':('STUN','STUN_MECHANIC'),'fear':('FEAR','FEAR_MECHANIC'),'confuse':('CONFUSE',)}
-        if control=='any': matched=bool(types)
-        elif control in groups: matched=any(types.get(k) not in (None,False) for k in groups[control])
+        keys=('STUN','STUN_MECHANIC','FEAR','FEAR_MECHANIC','CONFUSE')
+        absent=False if probe.get('complete') is True else None
+        if control=='any': selected=tuple(types.get(k,absent) for k in keys)
+        elif control in groups: selected=tuple(types.get(k,absent) for k in groups[control])
         else: return None,'公开状态未知：lossOfControl'
-        value=True if matched else False if probe.get('complete') is True else None
+        if any(item is True for item in selected): value=True
+        elif selected and all(item is False for item in selected) and probe.get('complete') is True: value=False
+        else: value=None
     elif kind in ('learned','succeeded'):
         value=_bool(state.get(kind,{}).get(c.get('spellID') or row.get('spellID')))
     elif kind=='targetType':

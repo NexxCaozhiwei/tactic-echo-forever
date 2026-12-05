@@ -10,7 +10,7 @@ CATEGORIES = {
     '技能状态': ('usable','range','cooldown','learned','succeeded'),
     '自身状态': ('moving','combat','lossOfControl'),
     '目标与环境': ('distance','enemies','nearbyEnemies','targetType'),
-    'CDM状态': ('cdmCooldown','cdmBuff'),
+    '光环与 CDM状态': ('cdmCooldown','cdmBuff'),
     '职业专属': ('comboPoints','arcaneBlastStacks'),
 }
 BOOLEAN_LABELS = {'usable':('可用','不可用'),'range':('范围内','范围外'),'moving':('移动中','站定'),'combat':('战斗中','脱战'),'cooldown':('冷却中','可用'),'cdmCooldown':('活动','非活动'),'cdmBuff':('存在','不存在'),'learned':('已学','未学'),'succeeded':('已成功','未成功'),'lossOfControl':('存在','不存在')}
@@ -88,7 +88,7 @@ class Inspector(ttk.Frame):
             for field,label in (('min','下限'),('max','上限')):
                 self.number(panel,si,ci,c,field,label,2000 if kind=='distance' else 10 if kind=='comboPoints' else 4 if kind=='arcaneBlastStacks' else 40,kind!='distance')
             if kind=='nearbyEnemies': self.choice(panel,si,ci,c,'radius','范围', {f'{n} 码':n for n in (5,10,20,25,30,35,40)})
-        elif kind=='targetType': self.choice(panel,si,ci,c,'target','目标',{'敌对':'enemy','友方':'friendly','自身':'self','无目标':'none'})
+        elif kind=='targetType': self.choice(panel,si,ci,c,'target','目标',{'敌对':'enemy','友方':'friendly','自身':'self','无目标':'none','中立':'neutral'})
         else:
             yes,no=BOOLEAN_LABELS.get(kind,('是','否')); self.choice(panel,si,ci,c,'value','状态',{yes:True,no:False},True)
             if kind=='lossOfControl': self.choice(panel,si,ci,c,'control','类型',{'任意':'any','昏迷':'stun','恐惧':'fear','迷惑':'confuse'})

@@ -9,12 +9,20 @@ from input_protection import InputProtection
 from tek.src.physical_input import PhysicalInputPause
 
 class Monitor:
-    def __init__(self): self.error=None; self.held={}; self.stopped=False
+    def __init__(self): self.error=None; self.held={}; self.stopped=False; self.semi_auto_trigger=None
     def start(self): return True
     def wait_until_ready(self,**kwargs): return self.error is None
     def health_reason(self): return self.error
     def is_key_physically_down(self,key): return self.held.get(key,False)
     def stop(self): self.stopped=True; return True
+    def configure_semi_auto(self,key):
+        if key is None: self.semi_auto_trigger=None
+        elif self.semi_auto_trigger is None or self.semi_auto_trigger.key!=key: self.semi_auto_trigger=Trigger(key)
+        return self.semi_auto_trigger
+class Trigger:
+    def __init__(self,key): self.key=key; self.sessions=[]; self.cancelled=0
+    def observe_session(self,session): self.sessions.append(session)
+    def cancel(self): self.cancelled+=1
 class Foreground:
     def __init__(self): self.ok=True; self.changed=False
     def snapshot(self): return SimpleNamespace(ok=self.ok,reason='not_game',hwnd=1,process_id=2)
@@ -40,7 +48,7 @@ def test_foreground_manual_input_freshness_and_pre_dispatch_recheck():
     p.guard.begin_manual_hold('E',now=now[0]); assert not p.recheck(permit)[0]
     p.guard.end_manual_hold('E',now=now[0]); now[0]+=.04
     assert not p.preflight('ALT+1')[0]
-    p.observe_frame(1,0,True,source_bounds=(0,0,100,100)); p.observe_frame(1,1,True,source_bounds=(0,0,100,100)); p.observe_frame(1,2,True,source_bounds=(0,0,100,100))
+    p.observe_frame(1,256,True,source_bounds=(0,0,100,100)); p.observe_frame(1,257,True,source_bounds=(0,0,100,100)); p.observe_frame(1,258,True,source_bounds=(0,0,100,100))
     assert p.preflight('ALT+1')[0]
     now[0]+=1; assert not p.preflight('ALT+1')[0]
 
@@ -63,9 +71,32 @@ def test_frame_timestamp_and_window_identity_fail_closed():
     p,now,_,_,_=setup(); permit,_=p.preflight('1'); assert permit
     p.window_bounds=lambda hwnd:(5,0,105,100)
     assert not p.recheck(permit)[0] and not p.preflight('1')[0]
+
+def test_32_bit_frame_sequence_wraps_only_at_uint32_boundary():
+    p,now,_,_,_=setup()
+    assert p.observe_frame(2,0xFFFFFFFF,True,source_bounds=(0,0,100,100)) is False
+    assert p.observe_frame(2,0,True,source_bounds=(0,0,100,100)) is True
+    assert p.tick==0
     p.window_bounds=lambda hwnd:(0,0,100,100)
     assert not p.observe_frame(1,0,True,observed_at=now[0]-1,source_bounds=(0,0,100,100))
     assert not p.preflight('1')[0]
+
+def test_format10_32bit_frame_identity_is_supported_without_truncation():
+    p,now,_,_,_=setup()
+    assert not p.observe_frame(0x12345678,0x10000,True,source_bounds=(0,0,100,100))
+    now[0]+=.05
+    assert p.observe_frame(0x12345678,0x10001,True,source_bounds=(0,0,100,100))
+    assert p.session==0x12345678 and p.tick==0x10001
+
+def test_semi_auto_trigger_follows_frame_session_and_cancels_on_invalid_frame():
+    p,now,monitor,_,_=setup()
+    trigger=p.configure_semi_auto('E')
+    assert trigger is monitor.semi_auto_trigger and trigger.key=='E'
+    assert not p.observe_frame(2,1,True,source_bounds=(0,0,100,100))
+    assert trigger.sessions==[2]
+    assert not p.observe_frame(None,None,False)
+    assert trigger.cancelled==1
+    assert p.configure_semi_auto('CTRL-E') is None
 
 @pytest.mark.skipif(os.name!='nt',reason='需要 Windows 键盘钩子')
 def test_real_hook_can_start_and_stop_without_input():

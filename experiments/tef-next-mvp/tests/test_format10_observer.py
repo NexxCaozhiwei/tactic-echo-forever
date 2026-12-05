@@ -4,6 +4,7 @@ root=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(root/'tek_next'),str(root/'tek_lab')]
 from format10_observer import Format10Observer
 from format10_wire import encode_frame, CELLS
+from format10_palette import VISUAL
 
 def test_simulation_recognised_but_never_authorises_input():
     obs=Format10Observer()
@@ -13,14 +14,222 @@ def test_simulation_recognised_but_never_authorises_input():
     state,reason,fields=obs.read(b,1,1.1)
     assert state=='SIMULATED' and fields is None and 'Format 10' in reason
 
-def test_unfinished_live_never_produces_dispatchable_fields():
+def test_unfinished_live_requires_public_layout_marker():
     obs=Format10Observer()
     obs.read(encode_frame(bytes(CELLS),1,1,1,mode=1,size=1),1,1)
     state,reason,fields=obs.read(encode_frame(bytes(CELLS),1,2,1,mode=1,size=1),1,1.1)
-    assert state=='UNSUPPORTED' and fields is None
+    assert state=='INVALID' and fields is None
+
+def test_live_public_state_is_read_only_and_unknown_omitted():
+    obs=Format10Observer(); payload=bytearray(CELLS)
+    payload[18:27]=bytes((8,60,1,0,0,0,255,255,0)); payload[27]=161
+    obs.read(encode_frame(payload,1,1,1,mode=1,size=1),1,1)
+    state,reason,fields=obs.read(encode_frame(payload,1,2,1,mode=1,size=1),1,1.1)
+    assert state=='OBSERVING' and fields['职业']==8 and fields['目标存在']==0
+    assert fields['观察帧时间']==1.1
+    assert '目标敌对' not in fields and '采集帧身份' not in fields and '输入保护门禁' in reason
+
+def test_enabled_aura_slot_decodes_identity_presence_and_frame_time():
+    payload=bytearray(CELLS)
+    payload[18:28]=bytes((8,60,1,0,0,0,255,255,0,161))
+    payload[28]=1
+    offset=960
+    payload[offset]=1; payload[offset+1]=1; payload[offset+4]=9
+    payload[offset+5:offset+8]=(10157).to_bytes(3,'big')
+    payload[offset+11]=0
+    visual={offset+15:VISUAL['unmatched']}
+    obs=Format10Observer()
+    first=encode_frame(payload,1,1,1,mode=1,size=1,visual=visual)
+    second=encode_frame(payload,1,2,1,mode=1,size=1,visual=visual)
+    assert obs.read(first,1,1)[0]=='WAITING'
+    state,_,fields=obs.read(second,1,1.1)
+    assert state=='OBSERVING'
+    assert fields['光环观察']==[{'slot':1,'spellID':10157,'threshold':0,'condition':'presence',
+        'value':False,'source':'NATIVE_VISUAL','quality':'OBSERVATION_ONLY','observed_at':1.1}]
+
+def test_target_generation_marker_is_decoded_and_old_frames_remain_unknown():
+    payload=bytearray(CELLS)
+    payload[18:28]=bytes((8,60,1,0,0,0,255,255,0,161))
+    payload[1990:1995]=bytes((236,0,0,1,7))
+    obs=Format10Observer()
+    obs.read(encode_frame(payload,1,1,1,mode=1,size=1),1,1)
+    state,_,fields=obs.read(encode_frame(payload,1,2,1,mode=1,size=1),1,1.1)
+    assert state=='OBSERVING' and fields['目标代次']==263
+    payload[1990:1995]=bytes((0,0,0,0,0))
+    obs=Format10Observer(); obs.read(encode_frame(payload,1,1,1,mode=1,size=1),1,1)
+    state,_,fields=obs.read(encode_frame(payload,1,2,1,mode=1,size=1),1,1.1)
+    assert state=='OBSERVING' and fields['目标代次'] is None
+
+def test_game_dispatch_control_segment_is_decoded_and_version_checked():
+    payload=bytearray(CELLS); payload[18:28]=bytes((8,60,1,0,0,0,255,255,0,161))
+    payload[64:74]=bytes((235,2,1,1,4,0,1,1,9,5))
+    obs=Format10Observer(); obs.read(encode_frame(payload,1,1,1,mode=1,size=1),1,1)
+    state,_,fields=obs.read(encode_frame(payload,1,2,1,mode=1,size=1),1,1.1)
+    assert state=='OBSERVING'
+    assert fields['游戏派发控制']=={'quality':'VALID','permission':True,'signal':True,
+        'mode':'semi','auto_start':False,'intent':True,'gate':1,'revision':9,'semi_key':'E',
+        'shortcut_state':'UNCONFIGURED'}
+    payload[65]=3
+    obs=Format10Observer(); obs.read(encode_frame(payload,1,1,1,mode=1,size=1),1,1)
+    state,reason,fields=obs.read(encode_frame(payload,1,2,1,mode=1,size=1),1,1.1)
+    assert state=='OBSERVING' and fields['游戏派发控制']['quality']=='INVALID'
+
+def test_game_dispatch_controls_reject_conflicting_permission_intent_and_gate():
+    payload=bytearray(CELLS); payload[18:28]=bytes((8,60,1,0,0,0,255,255,0,161))
+    payload[64:74]=bytes((235,2,0,1,2,0,1,1,9,0))
+    obs=Format10Observer(); obs.read(encode_frame(payload,1,1,1,mode=1,size=1),1,1)
+    state,_,fields=obs.read(encode_frame(payload,1,2,1,mode=1,size=1),1,1.1)
+    assert state=='OBSERVING' and fields['游戏派发控制']=={'quality':'INVALID','reason':'游戏端许可、意图与门禁状态冲突'}
+
+def test_legacy_control_segment_without_semi_key_remains_decodable_but_cannot_enable_semi():
+    payload=bytearray(CELLS); payload[18:28]=bytes((8,60,1,0,0,0,255,255,0,161))
+    payload[64:73]=bytes((235,1,1,1,4,0,1,1,9))
+    obs=Format10Observer(); obs.read(encode_frame(payload,1,1,1,mode=1,size=1),1,1)
+    state,_,fields=obs.read(encode_frame(payload,1,2,1,mode=1,size=1),1,1.1)
+    assert state=='OBSERVING' and fields['游戏派发控制']['quality']=='VALID'
+    assert fields['游戏派发控制']['semi_key'] is None
+    payload[65]=2; payload[73]=49
+    obs=Format10Observer(); obs.read(encode_frame(payload,1,1,1,mode=1,size=1),1,1)
+    state,_,fields=obs.read(encode_frame(payload,1,2,1,mode=1,size=1),1,1.1)
+    assert state=='OBSERVING' and fields['游戏派发控制']=={'quality':'INVALID','reason':'半自动触发键编码无效'}
 
 def test_invalid_frame_clears_freshness():
     obs=Format10Observer(); a=encode_frame(bytes(CELLS),1,1,1,mode=0,size=1)
     obs.read(a,1,1); broken=a.copy(); broken.putpixel((30,0),(255,0,0))
     assert obs.read(broken,1,1.1)[0]=='INVALID'
     assert obs.read(encode_frame(bytes(CELLS),1,2,1,mode=0,size=1),1,1.2)[0]=='WAITING'
+
+def test_live_action_catalog_keeps_identity_kind_and_binding():
+    payload=bytearray(CELLS)
+    payload[18:28]=bytes((8,60,1,0,0,0,255,255,0,161))
+    payload[160:164]=bytes((0xad,0x27,0,17))  # 10157，F2
+    payload[168:172]=bytes((0xff,0x58,0,18))  # 22783，F3
+    payload[176:180]=bytes((0x34,0x12,0,5))
+    payload[928]=2; payload[940]=4
+    payload[952:955]=bytes((184,7,1))
+    payload[2100]=1; payload[2124]=1
+    obs=Format10Observer()
+    obs.read(encode_frame(payload,1,1,1,mode=1,size=1),1,1)
+    state,_,fields=obs.read(encode_frame(payload,1,2,1,mode=1,size=1),1,1.1)
+    assert state=='OBSERVING'
+    assert [(a['id'],a['key'],a['kind']) for a in fields['动作目录']]==[(10157,17,'spell'),(22783,18,'macro'),(4660,5,'item')]
+    assert fields['动作目录代次']==7 and '采集帧身份' not in fields
+    assert fields['动作目录'][0]['learned'] is True and fields['动作目录'][1]['learned'] is None
+
+def test_public_action_qualification_and_capture_identity_are_decoded():
+    payload=bytearray(CELLS)
+    payload[18:28]=bytes((8,60,1,0,0,0,255,255,0,161))
+    payload[160:164]=bytes((0xad,0x27,0,17))
+    payload[952:955]=bytes((184,7,1)); payload[2100]=1; payload[2124]=1
+    payload[2126]=85  # 可用、资源足够、范围内、冷却就绪
+    payload[2222:2225]=bytes((217,1,1))
+    obs=Format10Observer(); bounds=(100,200,580,248)
+    obs.read(encode_frame(payload,0x1234,0x10000,1,mode=1,size=1),1,1)
+    state,_,fields=obs.read(encode_frame(payload,0x1234,0x10001,1,mode=1,size=1),1,1.05,bounds)
+    assert state=='OBSERVING'
+    assert fields['采集帧身份']=={'session':0x1234,'tick':0x10001,'observed_at':1.05,'bounds':bounds}
+    assert fields['当前精确技能资格'][10157] is True
+    assert fields['动作目录'][0]['public_state']=={'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}
+
+def test_format10_cdm_page_is_adapted_for_maintenance_with_unknown_slots_preserved():
+    payload=bytearray(CELLS); payload[18:28]=bytes((8,60,1,0,0,0,255,255,0,161))
+    payload[29:31]=bytes((1,9)); payload[1216:1227]=bytes((2,1,1,0,0,0,39,173,0,0,123))
+    obs=Format10Observer(); obs.read(encode_frame(payload,1,1,1,mode=1,size=1),1,1)
+    state,_,fields=obs.read(encode_frame(payload,1,2,1,mode=1,size=1),1,1.1)
+    assert state=='OBSERVING' and fields['配置观察质量']=='VALID'
+    assert fields['配置观察诊断']=={'revision':9,'total':16,'reason':'Format 10 CDM 公开分页'}
+    assert len(fields['配置观察'])==16 and fields['配置观察'][0]['quality']=='PUBLIC'
+    assert fields['配置观察'][1]['kind']=='unused' and fields['配置观察'][1]['quality']=='UNKNOWN'
+
+def test_conflicting_action_types_rejects_frame():
+    payload=bytearray(CELLS); payload[18:28]=bytes((8,60,1,0,0,0,255,255,0,161))
+    payload[160]=1; payload[928]=1; payload[940]=1; payload[952:955]=bytes((184,1,1))
+    obs=Format10Observer(); obs.read(encode_frame(payload,1,1,1,mode=1,size=1),1,1)
+    assert obs.read(encode_frame(payload,1,2,1,mode=1,size=1),1,1.1)[0]=='INVALID'
+
+def test_native_aura_visual_is_observation_only_and_unknown_on_bad_color():
+    from format10_palette import VISUAL
+    payload=bytearray(CELLS); payload[18:29]=bytes((8,60,1,0,0,0,255,255,0,161,1))
+    payload[960:968]=bytes((1,1,0,0,9,0,0x27,0xad))
+    obs=Format10Observer(); obs.read(encode_frame(payload,1,1,1,mode=1,size=1),1,1)
+    state,_,fields=obs.read(encode_frame(payload,1,2,1,mode=1,size=1,visual={975:VISUAL['matched']}),1,1.1)
+    assert state=='OBSERVING' and fields['光环观察'][0]['spellID']==10157
+    assert fields['光环观察'][0]['value'] is True and fields['光环观察'][0]['source']=='NATIVE_VISUAL'
+    state,_,fields=obs.read(encode_frame(payload,1,3,1,mode=1,size=1,visual={975:(1,2,3)}),1,1.2)
+    assert fields['光环观察'][0]['value'] is None and fields['光环观察'][0]['quality']=='UNKNOWN'
+
+def test_cdm_public_and_native_visual_are_distinct():
+    from format10_palette import VISUAL
+    payload=bytearray(CELLS); payload[18:28]=bytes((8,60,1,0,0,0,255,255,0,161)); payload[29:31]=bytes((1,3))
+    payload[1216:1227]=bytes((2,1,1,0,0,0,39,173,0,0,123))
+    obs=Format10Observer(); obs.read(encode_frame(payload,1,1,1,mode=1,size=1),1,1)
+    state,_,fields=obs.read(encode_frame(payload,1,2,1,mode=1,size=1),1,1.1)
+    assert state=='OBSERVING' and fields['CDM观察'][0]['source']=='PUBLIC' and fields['CDM观察'][0]['value'] is True
+    payload[1218]=0; payload[1220]=8
+    _,_,fields=obs.read(encode_frame(payload,1,3,1,mode=1,size=1,visual={1231:VISUAL['unmatched']}),1,1.2)
+    assert fields['CDM观察'][0]['source']=='NATIVE_VISUAL' and fields['CDM观察'][0]['value'] is False
+    assert fields['CDM观察'][0]['quality']=='OBSERVATION_ONLY'
+
+def test_environment_and_resource_visual_are_observation_only():
+    from format10_palette import base_color
+    payload=bytearray(CELLS); payload[18:28]=bytes((8,60,1,0,0,0,255,255,0,161))
+    for i in range(15): payload[32+2*i:34+2*i]=(4095).to_bytes(2,'big')
+    payload[32:34]=(2).to_bytes(2,'big'); payload[62]=226
+    obs=Format10Observer(); obs.read(encode_frame(payload,1,1,1,mode=1,size=1),1,1)
+    state,_,fields=obs.read(encode_frame(payload,1,2,1,mode=1,size=1,visual={1791:base_color(48)}),1,1.1)
+    assert state=='OBSERVING' and '可攻击' in fields['环境观察']
+    assert fields['生命和资源观察']['目标生命']['区间']==(30,40)
+    assert fields['生命和资源观察']['自身生命']['区间'] is None
+
+def test_cast_time_thresholds_reject_ambiguous_or_inconsistent_colors():
+    from format10_palette import VISUAL
+    from format10_observer import time_range
+    pixels={i:VISUAL['unmatched'] for i in range(1603,1633)}
+    pixels[1603]=pixels[1604]=VISUAL['matched']
+    assert time_range(pixels,1603,tuple((i+1)*0.2 for i in range(30)))==(0.4,0.6000000000000001)
+    pixels[1605]=VISUAL['unknown']
+    assert time_range(pixels,1603,tuple((i+1)*0.2 for i in range(30))) is None
+    pixels[1605]=VISUAL['unmatched']; pixels[1606]=VISUAL['matched']
+    assert time_range(pixels,1603,tuple((i+1)*0.2 for i in range(30))) is None
+
+def test_resource_palette_is_unique_under_supported_display_models():
+    from format10_palette import base_color, display_color
+    from format10_observer import resource_band
+    for index in range(10):
+        for gamma in (1.0,1.2):
+            assert resource_band(display_color(base_color(index*16),gamma),10)==index
+
+def test_fragmented_action_names_are_bound_to_identity():
+    payload=bytearray(CELLS); payload[18:28]=bytes((8,60,1,0,0,0,255,255,0,161))
+    payload[160:164]=bytes((0xad,0x27,0,17)); payload[952:955]=bytes((184,1,1))
+    name='奥术智慧等级一'.encode('utf-8')
+    payload[2080:2086]=bytes((201,0,0x27,0xad,0,len(name))); payload[2086:2098]=name[:12]
+    obs=Format10Observer(); obs.read(encode_frame(payload,1,1,1,mode=1,size=1),1,1)
+    _,_,fields=obs.read(encode_frame(payload,1,2,1,mode=1,size=1),1,1.1)
+    assert fields['动作目录'][0]['name'] is None
+    payload[2084]=1; payload[2086:2098]=name[12:].ljust(12,b'\0')
+    _,_,fields=obs.read(encode_frame(payload,1,3,1,mode=1,size=1),1,1.2)
+    assert fields['动作目录'][0]['name']=='奥术智慧等级一'
+
+def test_cast_events_are_observed_not_dispatch_receipts():
+    payload=bytearray(CELLS); payload[18:28]=bytes((8,60,1,0,0,0,255,255,0,161))
+    payload[1920:1942]=bytes((214,0,0,0,2,2,
+                              3,0,0x27,0xad,0,0,0,5,
+                              8,0,0x27,0xad,0,0,0,5))
+    obs=Format10Observer(); obs.read(encode_frame(payload,1,1,1,mode=1,size=1),1,1)
+    status,_,fields=obs.read(encode_frame(payload,1,2,1,mode=1,size=1),1,1.1)
+    events=fields['施法事件观察']['事件']
+    assert status=='OBSERVING' and [event['类型'] for event in events]==[3,8]
+    assert [event['技能ID'] for event in events]==[10157,10157]
+    assert fields['施法事件观察']['身份版本']==2
+    assert [event['施法身份'] for event in events]==[5,5]
+    assert '仍须匹配在途请求' in fields['施法事件观察']['说明']
+
+def test_legacy_cast_events_remain_visible_without_a_linkable_identity():
+    payload=bytearray(CELLS); payload[18:28]=bytes((8,60,1,0,0,0,255,255,0,161))
+    payload[1920:1930]=bytes((213,0,0,0,1,1,8,0,0x27,0xad))
+    obs=Format10Observer(); obs.read(encode_frame(payload,1,1,1,mode=1,size=1),1,1)
+    status,_,fields=obs.read(encode_frame(payload,1,2,1,mode=1,size=1),1,1.1)
+    event=fields['施法事件观察']['事件'][0]
+    assert status=='OBSERVING' and fields['施法事件观察']['身份版本']==1
+    assert event['技能ID']==10157 and event['施法身份'] is None

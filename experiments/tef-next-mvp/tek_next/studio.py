@@ -266,7 +266,8 @@ class App:
         def audit(decision):
             if not self.maintenance_journal.seal(decision): return False
             return log.write('maintenance_attempt_sealed',spellID=decision.spell_id,token=decision.token,
-                ap_session=decision.session,ap_tick=decision.tick,observed_at=decision.observed_at)
+                ap_session=decision.session,ap_tick=decision.tick,observed_at=decision.observed_at,
+                control_revision=decision.control_revision)
         try:
             result,reason=attempt_once(self.maintenance_run,fields,actions,time.monotonic(),self.protection,lambda:self.observer.latest,time.monotonic,audit,formal_tek_clear)
         except Exception as exc:
@@ -321,11 +322,11 @@ class App:
                     else: self.protection.observe_frame(None,None,False)
                     _,protection_reason=self.protection.preflight('F1')
                     self.protection_label.config(text='输入保护（F1示例）：'+protection_reason)
-                labels={'VALID':'已连接','WAITING':'等待心跳','DISCONNECTED':'未连接','STALE':'已过期','INVALID':'识别失败','SIMULATED':'模拟帧','UNSUPPORTED':'真实字段未接入','REPLAY':'帧序号倒退','INCOMPLETE':'区域不足'}
+                labels={'VALID':'已连接','OBSERVING':'公开只读','WAITING':'等待心跳','DISCONNECTED':'未连接','STALE':'已过期','INVALID':'识别失败','SIMULATED':'模拟帧','UNSUPPORTED':'真实字段未接入','REPLAY':'帧序号倒退','INCOMPLETE':'区域不足'}
                 self.ap_label.config(text='● AP '+labels.get(status,status),foreground='#16813b' if status=='VALID' else MUTED)
                 self.status.config(text='AP：'+labels.get(status,status)+' | 协议：'+('Format 10' if 'Format 10' in reason else '未确认')+' | '+reason)
-                shown={k:v for k,v in fields.items() if k not in ('动作目录','字段质量诊断')} if status=='VALID' and isinstance(fields,dict) else None
-                self.observed_fields=shown if status=='VALID' else None
+                shown={k:v for k,v in fields.items() if k not in ('动作目录','字段质量诊断')} if status in ('VALID','OBSERVING') and isinstance(fields,dict) else None
+                self.observed_fields=shown if status in ('VALID','OBSERVING') else None
                 self.update_current_class(status,fields)
                 config_text,quality_text=observation_summary(status,fields,labels)
                 self.config_label.config(text=config_text); self.quality_label.config(text=quality_text)

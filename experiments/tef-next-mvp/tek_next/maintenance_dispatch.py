@@ -3,12 +3,14 @@ from dataclasses import dataclass
 import copy
 import math
 from maintenance_preview import evaluate_row, cdm_state
+from strategy_preview import action_public_state, public_state as format10_public_state
 from plan_model import sequence
 from binding_codes import binding_from_token
 from tek.src.input_planner import plan_binding
 
 ALLOWED_FIELDS={'spellID','enabled','activity','behavior','distanceOp','cdmState','moving','cdmKind','experimentalEnemies','strategies','targetMode','name','matchIDs'}
 ALLOWED_BEHAVIOR={'emergency','after','trigger','preemptChannel','preempt','scope'}
+CLASS_IDS={'WARRIOR':1,'PALADIN':2,'HUNTER':3,'ROGUE':4,'PRIEST':5,'DEATHKNIGHT':6,'SHAMAN':7,'MAGE':8,'WARLOCK':9,'MONK':10,'DRUID':11,'DEMONHUNTER':12,'EVOKER':13}
 def arcane_only_config(config):
     if not isinstance(config,dict): raise ValueError('法师增益配置未知')
     rows=sequence(config.get('rows'),16)
@@ -29,6 +31,10 @@ class Decision:
     session:int
     tick:int
     observed_at:float
+    control_revision:int
+    row_index:int
+    source:str='maintenance'
+    event_baseline:int|None=None
 
 def diagnostic_snapshot(fields, decision, now, rows=None):
     """只导出有限的公开元数据；不改变任何派发判断。"""
@@ -68,66 +74,182 @@ def diagnostic_snapshot(fields, decision, now, rows=None):
             'revision':meta.get('revision'),'total':meta.get('total'),'observed_count':len(records),
             'configuration_quality':fields.get('配置观察质量'),
             'player':{name:fields.get(name) for name in ('职业','玩家存活','战斗','施法','目标存在','目标敌对')},
-            'spellID':sid,'known_ready':known.get(sid),'direct_matches':len(matching),
+            'dispatch_control':fields.get('游戏派发控制'),
+            'row_index':getattr(decision,'row_index',None),'spellID':sid,'known_ready':known.get(sid),'direct_matches':len(matching),
             'matching_tokens':[a.get('key') for a in matching[:8]],
             'token_uses':sum(1 for a in actions if isinstance(a,dict) and a.get('key')==token) if token is not None else None,
             'cdm':relevant}
 
+def decision_difference(expected,actual):
+    if actual is None: return None
+    if expected.control_revision!=actual.control_revision: return '游戏端运行控制设置已更改'
+    if expected.session!=actual.session: return 'AP 会话已更改'
+    if expected.row_index!=actual.row_index: return '策略条目身份已更改'
+    if expected.spell_id!=actual.spell_id: return '候选技能身份已更改'
+    if expected.token!=actual.token or expected.binding!=actual.binding: return '技能按键身份已更改'
+    if expected.event_baseline is not None and expected.event_baseline!=actual.event_baseline: return '施法事件序号在派发前已变化'
+    return None
+
 class SingleAttempt:
     """仅一个受控输入尝试；无精确回执时锁定，不重试、不自动推进。"""
     def __init__(self):
-        self.rows=None; self.phase='STOPPED'; self.reason='未启用'; self.attempted=False; self.attempted_spell_id=None; self.diagnostic=None
+        self.rows=None; self.phase='STOPPED'; self.reason='未启用'; self.attempted=False; self.attempted_spell_id=None; self.diagnostic=None; self.source='maintenance'; self.class_token='MAGE'; self.sequence_index=None; self.sequence_context_rows=[]; self.sequence_target_generation=None; self.sequence_event_sequence=None
     def arm(self,config,class_token):
         if self.attempted: self.reason='本次进程已有在途尝试，缺少精确回执'; return False
         if class_token!='MAGE' or not isinstance(config,dict) or config.get('enabled') is not True:
             self.reason='仅支持法师且须明确启用增益维护'; return False
         try: rows=sequence(config.get('rows'),16)
         except ValueError: self.reason='增益列表无效'; return False
-        self.rows=copy.deepcopy(rows); self.phase='ARMED'; self.reason='等待有效观察'; return True
+        self.rows=copy.deepcopy(rows); self.source='maintenance'; self.class_token='MAGE'; self.phase='ARMED'; self.reason='等待有效观察'; return True
+    def arm_priority(self,rows,class_token):
+        if self.attempted: self.reason='本次进程已有在途尝试，缺少精确回执'; return False
+        token=class_token.split(':')[0] if isinstance(class_token,str) else None
+        if token not in CLASS_IDS: self.reason='优先级方案职业未知'; return False
+        try: rows=sequence(rows,16)
+        except ValueError: self.reason='优先级方案列表无效'; return False
+        self.rows=copy.deepcopy(rows); self.source='priority'; self.class_token=token; self.phase='ARMED'; self.reason='等待有效观察'; return True
+    def arm_sequence(self,rows,class_token,index,context_rows=(),target_generation=None,event_sequence=None):
+        if self.attempted: self.reason='本次进程已有在途尝试，缺少精确回执'; return False
+        token=class_token.split(':')[0] if isinstance(class_token,str) else None
+        if token not in CLASS_IDS: self.reason='列表循环方案职业未知'; return False
+        try: rows=sequence(rows,36)
+        except ValueError: self.reason='列表循环方案无效'; return False
+        if type(index) is not int or index not in rows: self.reason='当前列表步骤身份无效'; return False
+        if not isinstance(context_rows,(list,tuple)) or len(context_rows)>1 or any(not isinstance(row,dict) for row in context_rows):
+            self.reason='列表循环上下文策略无效'; return False
+        if target_generation is not None and (type(target_generation) is not int or not 0<=target_generation<=0xffffffff):
+            self.reason='技能组目标代次无效'; return False
+        if event_sequence is not None and (type(event_sequence) is not int or not 0<=event_sequence<=0xffffffff):
+            self.reason='技能组施法事件代次无效'; return False
+        self.rows=copy.deepcopy(rows); self.sequence_context_rows=copy.deepcopy(list(context_rows)); self.sequence_target_generation=target_generation; self.sequence_event_sequence=event_sequence; self.source='sequence'; self.class_token=token; self.sequence_index=index; self.phase='ARMED'; self.reason='等待有效观察'; return True
     def stop(self):
         self.phase='LOCKED' if self.attempted else 'STOPPED'; self.reason='已停止，等待精确回执' if self.attempted else '已停止'
-    def choose(self,fields,actions,now,verify_locked=False):
+    @staticmethod
+    def _row_uses_cdm(rows):
+        for row in rows.values():
+            if not isinstance(row,dict): continue
+            strategies=row.get('strategies')
+            if not isinstance(strategies,dict): continue
+            for strategy in strategies.values():
+                conditions=strategy.get('conditions') if isinstance(strategy,dict) else None
+                if not isinstance(conditions,dict): continue
+                if any(isinstance(c,dict) and c.get('kind') in ('cdmBuff','cdmCooldown') for c in conditions.values()): return True
+        return False
+    def choose(self,fields,actions,now,verify_locked=False,runtime_state=None):
         if self.phase!='ARMED' and not (verify_locked and self.phase=='LOCKED' and self.attempted): return None
         if not isinstance(fields,dict) or type(now) not in (int,float) or not math.isfinite(now): self.reason='状态未知'; return None
         frame=fields.get('采集帧身份')
         if not isinstance(frame,dict): self.reason='帧身份未知'; return None
         stamp=frame.get('observed_at'); session=frame.get('session'); tick=frame.get('tick')
-        if type(stamp) not in (int,float) or not math.isfinite(stamp) or now<stamp or now-stamp>0.5 or type(session) is not int or not 1<=session<=255 or type(tick) is not int or not 0<=tick<=255:
+        if type(stamp) not in (int,float) or not math.isfinite(stamp) or now<stamp or now-stamp>0.5 or type(session) is not int or not 1<=session<=0xffffffff or type(tick) is not int or not 0<=tick<=0xffffffff:
             self.reason='观察帧过期或身份未知'; return None
-        if any(type(fields.get(k)) is not int for k in ('职业','玩家存活','战斗','施法','目标存在')) or fields.get('职业')!=8 or fields.get('玩家存活')!=1 or fields.get('战斗') not in (0,1) or fields.get('施法')!=0:
+        if any(type(fields.get(k)) is not int for k in ('职业','玩家存活','战斗','施法','目标存在')) or fields.get('职业')!=CLASS_IDS.get(self.class_token) or fields.get('玩家存活')!=1 or fields.get('战斗') not in (0,1) or fields.get('施法')!=0:
             self.reason='职业、存活、战斗或施法状态未知／阻断'; return None
+        control=fields.get('游戏派发控制')
+        if not isinstance(control,dict) or control.get('quality')!='VALID':
+            self.reason='游戏端派发控制未知：'+str(control.get('reason') if isinstance(control,dict) else '控制区缺失'); return None
+        if type(control.get('revision')) is not int or not 1<=control['revision']<=255:
+            self.reason='游戏端控制代次无效'; return None
+        if control.get('permission') is not True: self.reason='游戏端派发许可已关闭'; return None
+        if control.get('signal') is not True: self.reason='游戏端 AP 信号已关闭'; return None
+        if control.get('intent') is not True: self.reason='游戏端运行意图未开启'; return None
+        if control.get('mode')=='stop': self.reason='游戏端处于停止模式'; return None
+        if control.get('mode') not in ('manual','auto','semi'): self.reason='游戏端运行模式未知'; return None
+        if control.get('mode')=='semi' and not control.get('semi_key'):
+            self.reason='半自动模式尚未配置有效触发键'; return None
+        if control.get('gate')!=1:
+            self.reason='游戏端门禁正在等待进入战斗' if control.get('gate')==2 else '游戏端门禁已关闭'; return None
+        event_baseline=None
+        if self.source in ('priority','sequence'):
+            event_state=fields.get('施法事件观察')
+            event_baseline=event_state.get('序号') if isinstance(event_state,dict) else None
+            if type(event_baseline) is not int or not 0<=event_baseline<=0xffffffff:
+                self.reason='施法事件基线未知，无法安全记录本次尝试'; return None
+            if event_state.get('身份版本')!=2:
+                self.reason='施法事件缺少公开 castGUID 身份，无法关联本次尝试'; return None
+            if self.source=='sequence' and self.sequence_target_generation is not None:
+                if fields.get('目标代次')!=self.sequence_target_generation:
+                    self.phase='STOPPED'; self.reason='技能组目标代次变化；阻止旧目标步骤派发'; return None
+                if self.sequence_event_sequence is None or event_baseline<self.sequence_event_sequence:
+                    self.phase='STOPPED'; self.reason='技能组施法事件代次倒退；阻止派发并重新核对'; return None
+        if control.get('mode')=='auto' and fields.get('战斗')!=1:
+            self.reason='自动模式需要公开战斗状态'; return None
         exists=fields.get('目标存在'); hostile=fields.get('目标敌对')
         if exists not in (0,1) or (exists==1 and hostile!=1): self.reason='友方或未知目标，无法确认施放对象'; return None
-        if fields.get('配置观察质量')!='VALID': self.reason='观察配置分页无效'; return None
-        metadata=fields.get('配置观察诊断')
-        if not isinstance(metadata,dict) or type(metadata.get('revision')) is not int:
-            self.reason='观察配置代次未知'; return None
-        records=fields.get('配置观察',())
-        if not isinstance(records,(list,tuple)) or len(records)!=metadata.get('total') or any(not isinstance(r,dict) or r.get('revision')!=metadata['revision'] for r in records):
-            self.reason='观察配置尚未完整接收'; return None
-        state=cdm_state(records,now,expected_total=metadata.get('total'),public_only=True)
-        for name,key in (('战斗','combat'),('移动','moving')):
-            v=fields.get(name)
-            if type(v) is int and v in (0,1): state[key]=bool(v)
+        observation_rows=({self.sequence_index:self.rows.get(self.sequence_index)}
+                          if self.source=='sequence' and isinstance(self.rows,dict) else self.rows)
+        needs_cdm=(self.source=='maintenance' or self._row_uses_cdm(observation_rows)
+                   or self.source=='sequence' and self._row_uses_cdm({i+1:r for i,r in enumerate(self.sequence_context_rows)}))
+        records=(); metadata={}
+        if needs_cdm:
+            if fields.get('配置观察质量')!='VALID': self.reason='CDM 策略所需的观察配置分页无效'; return None
+            metadata=fields.get('配置观察诊断')
+            if not isinstance(metadata,dict) or type(metadata.get('revision')) is not int:
+                self.reason='观察配置代次未知'; return None
+            records=fields.get('配置观察',())
+            if not isinstance(records,(list,tuple)) or len(records)!=metadata.get('total') or any(not isinstance(r,dict) or r.get('revision')!=metadata['revision'] for r in records):
+                self.reason='观察配置尚未完整接收'; return None
+        state=format10_public_state(fields,now)
+        if state is None:
+            self.reason='Format 10 公开状态帧无效或过期'; return None
+        state.update(action_public_state(actions))
+        if isinstance(runtime_state,dict): state.update(runtime_state)
+        # 使用当前配置分页重新确认 CDM 身份与完整性；公开环境条件复用同一份格式化结果。
+        if needs_cdm: state.update(cdm_state(records,now,expected_total=metadata.get('total'),public_only=True))
+        if self.source=='sequence':
+            for context_row in self.sequence_context_rows:
+                context_result,context_reason=evaluate_row(context_row,state)
+                if context_result is not True:
+                    self.reason='技能组维持策略：'+(context_reason or '条件未明确满足')
+                    if context_result is False: self.phase='STOPPED'
+                    return None
         known=fields.get('当前精确技能资格',{})
         if not isinstance(known,dict): known={}
-        for index in sorted(self.rows):
-            row=self.rows[index]
+        if self.source=='priority':
+            from priority_preview import preview_priority
+            report=preview_priority(self.rows,fields,now,runtime_state=runtime_state)
+            candidate=report.get('candidate')
+            if not candidate:
+                self.reason='优先级方案：'+report.get('reason','没有明确候选'); return None
+            ordered=[(candidate['index'],self.rows[candidate['index']])]
+        elif self.source=='sequence':
+            from priority_preview import preview_priority
+            row=self.rows.get(self.sequence_index)
+            if not isinstance(row,dict): self.reason='当前列表步骤已丢失'; return None
+            candidate_row=copy.deepcopy(row)
+            trial_state=dict(runtime_state) if isinstance(runtime_state,dict) else {}
+            prior_counts=trial_state.get('priority_usage_counts',{})
+            prior_count=prior_counts.get(self.sequence_index,0) if isinstance(prior_counts,dict) else 0
+            # 末次复核只传一个条目，求值器的列表索引必须从1开始；
+            # 原始序号仍保留在外层用于回执身份和列表进度。
+            trial_state['priority_usage_counts']={1:prior_count}
+            report=preview_priority({1:candidate_row},fields,now,runtime_state=trial_state)
+            candidate=report.get('candidate')
+            if not candidate:
+                self.reason='列表循环当前步骤：'+report.get('reason','没有明确候选'); return None
+            ordered=[(self.sequence_index,row)]
+        else: ordered=sorted(self.rows.items())
+        for index,row in ordered:
             if not isinstance(row,dict): self.reason='增益条目无效'; return None
             enabled=row.get('enabled',True)
             if enabled is False: continue
             if enabled is not True: self.reason='条目启用状态未知'; return None
-            if set(row)-ALLOWED_FIELDS or row.get('group') is not None or row.get('activity','any')!='any' or row.get('distanceOp','any')!='any' or row.get('moving','any')!='any' or row.get('cdmKind','none')!='none' or row.get('experimentalEnemies',False) is not False or row.get('targetMode','auto') not in ('auto','self'):
-                self.reason='条目包含尚未支持的旧版条件或目标'; return None
-            behavior=row.get('behavior') or {}
-            if not isinstance(behavior,dict) or set(behavior)-ALLOWED_BEHAVIOR or behavior.get('trigger','continuous')!='continuous' or behavior.get('scope','entry')!='entry' or behavior.get('after','resume')!='resume' or behavior.get('emergency',False) is not False or behavior.get('preempt',False) is not False or behavior.get('preemptChannel',False) is not False:
-                self.reason='触发或抢占语义尚未支持'; return None
+            if self.source=='maintenance':
+                if set(row)-ALLOWED_FIELDS or row.get('group') is not None or row.get('activity','any')!='any' or row.get('distanceOp','any')!='any' or row.get('moving','any')!='any' or row.get('cdmKind','none')!='none' or row.get('experimentalEnemies',False) is not False or row.get('targetMode','auto') not in ('auto','self'):
+                    self.reason='条目包含尚未支持的旧版条件或目标'; return None
+                behavior=row.get('behavior') or {}
+                if not isinstance(behavior,dict) or set(behavior)-ALLOWED_BEHAVIOR or behavior.get('trigger','continuous')!='continuous' or behavior.get('scope','entry')!='entry' or behavior.get('after','resume')!='resume' or behavior.get('emergency',False) is not False or behavior.get('preempt',False) is not False or behavior.get('preemptChannel',False) is not False:
+                    self.reason='触发或抢占语义尚未支持'; return None
             sid=row.get('spellID')
             if type(sid) is not int or sid<=0: self.reason='精确技能身份无效'; return None
             allowed,reason=evaluate_row(row,state)
             if allowed is False: continue
             if allowed is not True: self.reason='条目 %s（技能 ID %s）：%s' % (index,sid,reason); return None
-            if known.get(sid) is not True: self.reason='精确技能已学、身份或公开可用性未知'; return None
+            if known.get(sid) is False: self.reason='公开技能资格未通过：技能未学、冷却中、不可用或资源不足'; return None
+            if known.get(sid) is not True: self.reason='公开技能资格未知：技能学习、可用性、冷却或资源状态不完整'; return None
+            cooldown_active=state.get('cooldown_active',{}).get(sid)
+            if cooldown_active is True: self.reason='技能公开冷却状态为冷却中'; return None
+            if cooldown_active is not False: self.reason='技能公开冷却状态未知'; return None
             if not isinstance(actions,list): self.reason='动作目录未知'; return None
             matches=[a for a in actions if isinstance(a,dict) and a.get('id')==sid and a.get('kind')=='spell']
             if len(matches)!=1: self.reason='直接技能动作身份不唯一'; return None
@@ -137,27 +259,39 @@ class SingleAttempt:
             if sum(1 for a in actions if isinstance(a,dict) and a.get('key')==token)!=1:
                 self.reason='动作按键冲突'; return None
             self.reason='候选已确认，等待输入保护复核'
-            return Decision(sid,token,binding,session,tick,stamp)
+            return Decision(sid,token,binding,session,tick,stamp,control['revision'],index,self.source,event_baseline)
         self.reason='没有符合策略的增益'; return None
     def seal(self,decision):
         if self.phase!='ARMED' or self.attempted or not isinstance(decision,Decision): return False
         self.attempted=True; self.attempted_spell_id=decision.spell_id; self.phase='LOCKED'; self.reason='已封存尝试；等待可关联的精确回执'; return True
 
 
-def attempt_once(run,fields,actions,now,protection,latest,clock,audit,external_clear):
+def attempt_once(run,fields,actions,now,protection,latest,clock,audit,external_clear,runtime_state=None):
     """封存一次身份后才调用独立输入实例；失败与未知均锁定，不推测成功。"""
     run.diagnostic=None
     if not callable(external_clear) or external_clear() is not True: return None,'正式 TEK 正在运行或进程状态未知'
-    initial=run.choose(fields,actions,now)
+    initial=run.choose(fields,actions,now,runtime_state=runtime_state)
     if initial is None: return None,run.reason
     permit,reason=protection.preflight(initial.binding)
     if permit is None:
         run.diagnostic={'stage':'输入保护预检','category':'保护检查失败','detail':reason}; return None,reason
+    semi_trigger=None; semi_ticket=None
+    initial_control=fields.get('游戏派发控制') if isinstance(fields,dict) else None
+    if isinstance(initial_control,dict) and initial_control.get('mode')=='semi':
+        semi_trigger=getattr(getattr(protection,'monitor',None),'semi_auto_trigger',None)
+        if semi_trigger is None or semi_trigger.key!=initial_control.get('semi_key'):
+            return None,'半自动触发键未同步到物理输入监控'
+        semi_ticket,trigger_reason=semi_trigger.ticket(permit.foreground.hwnd)
+        if trigger_reason:
+            return None,{'semi_auto_wait_trigger':'等待半自动触发键按下',
+                         'semi_auto_foreground_changed':'触发按键期间游戏前台已变化',
+                         'semi_auto_wait_hold':'半自动触发尚未达到重复派发间隔'}.get(trigger_reason,'半自动触发授权无效')
     latest_frame=latest()
-    if not isinstance(latest_frame,tuple) or len(latest_frame)!=3 or latest_frame[0]!='VALID' or not isinstance(latest_frame[2],dict): return None,'最新观察帧未知'
-    fresh=latest_frame[2]; refreshed=run.choose(fresh,fresh.get('动作目录'),clock())
-    if refreshed is None or (refreshed.spell_id,refreshed.token,refreshed.binding,refreshed.session)!=(initial.spell_id,initial.token,initial.binding,initial.session):
-        run.diagnostic={'stage':'复核','category':diagnostic_category(run.reason) if refreshed is None else '动作身份变化','detail':run.reason if refreshed is None else '技能、按键或会话身份不一致'}
+    if not isinstance(latest_frame,tuple) or len(latest_frame)!=3 or latest_frame[0] not in ('VALID','OBSERVING') or not isinstance(latest_frame[2],dict): return None,'最新观察帧未知'
+    fresh=latest_frame[2]; refreshed=run.choose(fresh,fresh.get('动作目录'),clock(),runtime_state=runtime_state)
+    difference=decision_difference(initial,refreshed)
+    if refreshed is None or difference:
+        run.diagnostic={'stage':'复核','category':diagnostic_category(run.reason) if refreshed is None else '运行状态变化','detail':run.reason if refreshed is None else difference}
         return None,'复核阻断：'+run.diagnostic['detail']
     frame=fresh.get('采集帧身份')
     if not isinstance(frame,dict): return None,'复核帧身份未知'
@@ -167,17 +301,20 @@ def attempt_once(run,fields,actions,now,protection,latest,clock,audit,external_c
         run.diagnostic={'stage':'输入保护复核','category':'保护检查失败','detail':reason}; return None,reason
     try: plan=plan_binding(refreshed.binding)
     except (ValueError,TypeError): return None,'按键计划无效'
+    if semi_trigger and any(event.key==semi_trigger.key for event in plan.events):
+        return None,'半自动触发键与技能派发按键冲突'
     if not run.seal(refreshed): return None,run.reason
     try: recorded=callable(audit) and audit(refreshed) is True
     except Exception: recorded=False
     if not recorded:
         run.reason='尝试身份记录失败，已锁定且未发送'; return False,run.reason
     final_frame=latest()
-    if not isinstance(final_frame,tuple) or len(final_frame)!=3 or final_frame[0]!='VALID' or not isinstance(final_frame[2],dict):
+    if not isinstance(final_frame,tuple) or len(final_frame)!=3 or final_frame[0] not in ('VALID','OBSERVING') or not isinstance(final_frame[2],dict):
         run.reason='末次观察不可用，已锁定且未发送'; return False,run.reason
-    final=final_frame[2]; final_now=clock(); final_decision=run.choose(final,final.get('动作目录'),final_now,verify_locked=True)
-    if final_decision is None or (final_decision.spell_id,final_decision.token,final_decision.binding,final_decision.session)!=(refreshed.spell_id,refreshed.token,refreshed.binding,refreshed.session):
-        run.diagnostic={'stage':'末次复核','category':diagnostic_category(run.reason) if final_decision is None else '动作身份变化','detail':run.reason if final_decision is None else '技能、按键或会话身份不一致',
+    final=final_frame[2]; final_now=clock(); final_decision=run.choose(final,final.get('动作目录'),final_now,verify_locked=True,runtime_state=runtime_state)
+    difference=decision_difference(refreshed,final_decision)
+    if final_decision is None or difference:
+        run.diagnostic={'stage':'末次复核','category':diagnostic_category(run.reason) if final_decision is None else '运行状态变化','detail':run.reason if final_decision is None else difference,
                         'before':diagnostic_snapshot(fresh,refreshed,final_now,run.rows),'after':diagnostic_snapshot(final,refreshed,final_now,run.rows)}
         run.reason='末次复核阻断：'+run.diagnostic['detail']+'；已锁定且未发送'; return False,run.reason
     frame=final.get('采集帧身份')
@@ -188,6 +325,8 @@ def attempt_once(run,fields,actions,now,protection,latest,clock,audit,external_c
     if not valid:
         run.diagnostic={'stage':'末次输入保护复核','category':'保护检查失败','detail':reason}
         run.reason='末次保护复核失败，已锁定且未发送：'+reason; return False,run.reason
+    if semi_trigger and not semi_trigger.consume(semi_ticket,permit.foreground.hwnd):
+        run.reason='半自动按键已抬起、前台已变化或授权过期，已锁定且未发送'; return False,run.reason
     try:
         result=protection.dispatcher.dispatch(plan)
     except Exception as exc:

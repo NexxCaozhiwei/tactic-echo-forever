@@ -1,16 +1,241 @@
-"""Format 10 模拟帧识别；真实字段尚未验收，不能授权输入。"""
+"""Format 10 只读字段识别；不能授权输入。"""
 from format10_wire import decode_frame
 from format10_freshness import FrameFreshness
+from format10_palette import VISUAL, GAMMAS, display_color, TOLERANCE, base_color
+from environment_state import EnvironmentState
+
+def visual_state(pixel):
+    matches={name for name in ('matched','unmatched') for gamma in GAMMAS
+             if max(abs(a-b) for a,b in zip(pixel,display_color(VISUAL[name],gamma)))<=TOLERANCE}
+    return (next(iter(matches))=='matched') if len(matches)==1 else None
+
+def visual_label(pixel):
+    matches={name for name in ('matched','unmatched','channel') for gamma in GAMMAS
+             if max(abs(a-b) for a,b in zip(pixel,display_color(VISUAL[name],gamma)))<=TOLERANCE}
+    return next(iter(matches)) if len(matches)==1 else None
+
+def time_range(visual,start,thresholds):
+    bits=[visual_state(visual[start+i]) for i in range(len(thresholds))]
+    if any(value is None for value in bits): return None
+    count=sum(bits)
+    if bits!=[True]*count+[False]*(len(bits)-count): return None
+    return (thresholds[count-1] if count else 0, thresholds[count] if count<len(thresholds) else None)
+
+def resource_band(pixel,count):
+    matches={i for i in range(count) for gamma in GAMMAS
+             if max(abs(a-b) for a,b in zip(pixel,display_color(base_color(i*16),gamma)))<=TOLERANCE}
+    return next(iter(matches)) if len(matches)==1 else None
+
+def runtime_controls(payload):
+    """解析游戏端显式控制区；缺失和损坏都不授权派发。"""
+    if len(payload)<73 or payload[64]!=235:
+        return {'quality':'UNKNOWN','reason':'游戏端控制区未接入'}
+    version=payload[65]
+    if version not in (1,2) or (version==2 and len(payload)<74):
+        return {'quality':'INVALID','reason':'游戏端控制区版本不支持'}
+    if any(payload[index] not in (0,1) for index in (66,67,69,70)):
+        return {'quality':'INVALID','reason':'游戏端布尔控制字段无效'}
+    modes={1:'auto',2:'manual',3:'stop',4:'semi'}
+    mode=modes.get(payload[68])
+    if mode is None or payload[71] not in (0,1,2) or not 1<=payload[72]<=255:
+        return {'quality':'INVALID','reason':'游戏端模式、门禁或代次无效'}
+    permission=bool(payload[66]); signal=bool(payload[67]); intent=bool(payload[70]); gate=payload[71]
+    if (gate!=0 and not intent) or (not permission and (intent or gate!=0)) or (not signal and gate!=0) or (mode=='stop' and intent):
+        return {'quality':'INVALID','reason':'游戏端许可、意图与门禁状态冲突'}
+    semi_key=None
+    if version==2:
+        codes={**{i:chr(64+i) for i in range(1,27)},
+               **{27+i:str(i) for i in range(10)},
+               **{36+i:'F%d'%i for i in range(1,13)}}
+        code=payload[73]
+        if type(code) is not int or code not in (0,*codes):
+            return {'quality':'INVALID','reason':'半自动触发键编码无效'}
+        semi_key=codes.get(code)
+    return {'quality':'VALID','permission':permission,'signal':signal,
+            'mode':mode,'auto_start':bool(payload[69]),'intent':intent,
+            'gate':gate,'revision':payload[72],
+            'semi_key':semi_key,
+            'shortcut_state':'UNCONFIGURED'}
 
 class Format10Observer:
-    def __init__(self): self.freshness=FrameFreshness()
-    def reset(self): self.freshness.reset()
-    def read(self,image,size,now):
+    def __init__(self): self.freshness=FrameFreshness(); self.names={}; self.parts={}; self.name_identity=None
+    def reset(self): self.freshness.reset(); self.parts.clear(); self.name_identity=None
+    def read(self,image,size,now,source_bounds=None):
         try: frame=decode_frame(image,size)
-        except (ValueError,TypeError,IndexError):
-            self.reset(); return 'INVALID','Format 10 校验失败或区域不匹配',None
+        except (ValueError,TypeError,IndexError) as exc:
+            self.reset(); return 'INVALID','Format 10 读取失败：'+str(exc),None
         quality=self.freshness.accept(frame,now)
         description='Format 10 · 会话 %s · 序号 %s · 代次 %s · %s' % (frame.session,frame.sequence,frame.revision,quality)
         if quality!='VALID': return quality,description,None
         if frame.mode==0: return 'SIMULATED',description+' · 模拟帧，仅观察',None
-        return 'UNSUPPORTED',description+' · 真实状态尚未接入，禁止输入',None
+        p=frame.public
+        if p[27]!=161 or p[18] not in (*range(1,14),255) or p[19]==0 or any(p[i] not in (0,1,255) for i in range(20,26)) or p[26] not in (0,1,2,255):
+            self.reset(); return 'INVALID',description+' · 公开状态字段无效',None
+        names=('职业','等级','玩家存活','战斗','移动','目标存在','目标敌对','目标存活','施法')
+        fields={name:p[18+i] for i,name in enumerate(names) if p[18+i]!=255}
+        fields['观察帧时间']=now
+        fields['游戏派发控制']=runtime_controls(p)
+        if isinstance(source_bounds,tuple) and len(source_bounds)==4 and all(type(v) is int for v in source_bounds) and source_bounds[2]>source_bounds[0] and source_bounds[3]>source_bounds[1]:
+            fields['采集帧身份']={'session':frame.session,'tick':frame.sequence,'observed_at':now,'bounds':source_bounds}
+        if p[62]==226:
+            pages={i:int.from_bytes(p[32+i*2:34+i*2],'big') for i in range(15)}
+            if any(value>4095 for value in pages.values()):
+                self.reset(); return 'INVALID',description+' · 环境字段无效',None
+            environment=EnvironmentState(); environment.pages={i:(value,now) for i,value in pages.items()}
+            fields['环境观察']=environment.describe(now)
+            fields['环境观察原始页']={i:value for i,value in pages.items() if value!=4095}
+        if p[952]==184 and p[954]==1:
+            actions=[]; action_visual=dict(frame.visual)
+            for i in range(96):
+                offset=160+i*8
+                identity=p[offset]+256*p[offset+1]+65536*p[offset+2]
+                macro=bool(p[928+i//8] & (1 << (i%8)))
+                item=bool(p[940+i//8] & (1 << (i%8)))
+                if macro and item:
+                    self.reset(); return 'INVALID',description+' · 动作类型冲突',None
+                if identity:
+                    states=[visual_state(action_visual[offset+4+j]) for j in range(4)]
+                    actions.append({'button':i+1,'id':identity,'key':p[offset+3],
+                                    'kind':'item' if item else 'macro' if macro else 'spell','name':None,
+                                    'visual':dict(zip(('冷却已就绪','可用','资源足够','范围内'),states)),
+                                    'visual_source':'NATIVE_VISUAL_OBSERVATION_ONLY'})
+                    if p[2124]==1 and not item:
+                        learned=(p[2100+i//4]//(4**(i%4)))%4
+                        if learned==3:
+                            self.reset(); return 'INVALID',description+' · 已学状态无效',None
+                        actions[-1]['learned']={0:None,1:True,2:False}[learned]
+            identity=(frame.session,p[953])
+            if self.name_identity!=identity: self.parts.clear(); self.name_identity=identity
+            marker=p[2080]; name_id=int.from_bytes(p[2081:2084],'big'); part=p[2084]; length=p[2085]
+            item=marker==202
+            if marker in (201,202) and 0<length<=240 and part*12<length and any(a['id']==name_id and (a['kind']=='item')==item for a in actions):
+                if len(self.parts)>=128: self.parts.clear()
+                key=(item,name_id,length); pieces=self.parts.setdefault(key,{})
+                pieces[part]=p[2086:2098][:min(12,length-part*12)]
+                if all(i in pieces for i in range((length+11)//12)):
+                    try: name=b''.join(pieces[i] for i in range((length+11)//12)).decode('utf-8')
+                    except UnicodeDecodeError: name=''
+                    if name and not any(ord(ch)<32 or ord(ch)==127 for ch in name): self.names[(item,name_id)]=name
+                    self.parts.pop(key,None)
+            for action in actions: action['name']=self.names.get((action['kind']=='item',action['id']))
+            fields['动作目录']=actions
+            fields['动作目录代次']=p[953]
+        if p[2222]==217:
+            if p[2223]!=1 or p[2224] not in (0,1) or bool(p[2224])!=(p[954]==1):
+                self.reset(); return 'INVALID',description+' · 动作资格扩展头无效',None
+            action_states=[]; action_by_button={a['button']:a for a in fields.get('动作目录',[])}
+            for i in range(96):
+                packed=p[2126+i]
+                values=((packed>>0)&3,(packed>>2)&3,(packed>>4)&3,(packed>>6)&3)
+                if any(value==3 for value in values):
+                    self.reset(); return 'INVALID',description+' · 动作资格状态码无效',None
+                button=i+1
+                state=dict(zip(('usable','power_ok','in_range','cooldown_ready'),
+                               tuple(None if value==0 else value==1 for value in values)))
+                action=action_by_button.get(button)
+                if action is None and any(value for value in values):
+                    self.reset(); return 'INVALID',description+' · 空动作槽携带资格状态',None
+                if action is not None: action['public_state']=state
+                action_states.append({'button':button,**state})
+            fields['动作公开资格']=action_states
+            fields['动作公开资格质量']='VALID' if p[2224]==1 else 'UNAVAILABLE'
+            direct={}
+            for action in fields.get('动作目录',[]):
+                if action.get('kind')=='spell' and type(action.get('id')) is int:
+                    direct.setdefault(action['id'],[]).append(action)
+            qualifications={}
+            for sid,matches in direct.items():
+                if len(matches)!=1:
+                    qualifications[sid]=None; continue
+                action=matches[0]; state=action.get('public_state') or {}
+                if action.get('learned') is False or any(state.get(k) is False for k in ('usable','power_ok','cooldown_ready')):
+                    qualifications[sid]=False
+                elif action.get('learned') is True and all(state.get(k) is True for k in ('usable','power_ok','cooldown_ready')):
+                    qualifications[sid]=True
+                else: qualifications[sid]=None
+            fields['当前精确技能资格']=qualifications
+        if p[28]==1:
+            visual=dict(frame.visual); auras=[]
+            for i in range(16):
+                offset=960+16*i
+                if p[offset]!=1 or p[offset+1]!=1 or p[offset+4]!=9: continue
+                identity=p[offset+5]*65536+p[offset+6]*256+p[offset+7]
+                if not identity: continue
+                value=visual_state(visual[offset+15])
+                threshold=p[offset+11]
+                auras.append({'slot':i+1,'spellID':identity,'threshold':threshold,
+                              'condition':'presence' if threshold==0 else 'threshold',
+                              'value':value,'source':'NATIVE_VISUAL',
+                              'quality':'OBSERVATION_ONLY' if value is not None else 'UNKNOWN',
+                              'observed_at':now})
+            fields['光环观察']=auras
+        if p[29]==1:
+            visual=dict(frame.visual); records=[]
+            for i in range(16):
+                offset=1216+16*i
+                if p[offset]!=2: continue
+                enabled=p[offset+1]; status=p[offset+2]; reason=p[offset+4]
+                spell=int.from_bytes(p[offset+5:offset+8],'big')
+                cooldown=int.from_bytes(p[offset+8:offset+11],'big')
+                if enabled not in (0,1) or status not in (0,1,2) or not cooldown or p[offset+3]>3:
+                    self.reset(); return 'INVALID',description+' · CDM 槽字段无效',None
+                source='PUBLIC' if status in (1,2) else 'NATIVE_VISUAL' if reason==8 else 'UNKNOWN'
+                value=(status==1) if status in (1,2) else visual_state(visual[offset+15]) if reason==8 else None
+                records.append({'slot':i+1,'enabled':bool(enabled),'category':p[offset+3],
+                                'spellID':spell or None,'cooldownID':cooldown,'value':value,
+                                'source':source,'reason':reason,
+                                'quality':('OBSERVATION_ONLY' if source=='NATIVE_VISUAL' else 'PUBLIC') if value is not None else 'UNKNOWN'})
+            fields['CDM观察']=records; fields['CDM观察代次']=p[30]
+            by_slot={record['slot']:record for record in records}
+            fields['配置观察']=[
+                ({'index':slot,'revision':p[30],'kind':'cdm','enabled':by_slot[slot]['enabled'],
+                  'value':by_slot[slot]['value'],'quality':by_slot[slot]['quality'],'reason':by_slot[slot]['reason'],
+                  'spellID':by_slot[slot]['spellID'],'cooldownID':by_slot[slot]['cooldownID'],'flags':by_slot[slot]['category'],
+                  'observed_at':now} if slot in by_slot else
+                 {'index':slot,'revision':p[30],'kind':'unused','enabled':False,'value':None,
+                  'quality':'UNKNOWN','spellID':None,'cooldownID':None,'flags':None,'observed_at':now})
+                for slot in range(1,17)]
+            fields['配置观察质量']='VALID'
+            fields['配置观察诊断']={'revision':p[30],'total':16,'reason':'Format 10 CDM 公开分页'}
+        visual=dict(frame.visual)
+        bands={}
+        for name,index,count in (('自身生命',1771,5),('当前资源',1772,5),('法力',1773,5),('目标生命',1791,10)):
+            value=resource_band(visual[index],count)
+            bands[name]={'区间':None if value is None else (value*100//count,(value+1)*100//count),
+                         '来源':'NATIVE_VISUAL','质量':'OBSERVATION_ONLY' if value is not None else 'UNKNOWN'}
+        fields['生命和资源观察']=bands
+        labels={'matched':'施法','unmatched':'空闲','channel':'引导'}
+        thresholds=(0.1,0.2,0.3,0.5,1,1.5,2,2.5,3,4,4.0001)
+        total=tuple((i+1)*0.2 for i in range(30))
+        fields['施法观察']={'自身状态':labels.get(visual_label(visual[1600]),'未知'),
+                           '目标状态':labels.get(visual_label(visual[1601]),'未知'),
+                           '目标可打断':visual_state(visual[1602]),
+                           '自身总时长':time_range(visual,1603,total),'自身剩余':time_range(visual,1633,thresholds),
+                           '目标总时长':time_range(visual,1645,total),'目标剩余':time_range(visual,1675,thresholds),
+                           '来源':'NATIVE_VISUAL','质量':'OBSERVATION_ONLY'}
+        fields['奥冲观察']={'有益阈值':[visual_state(visual[i]) for i in range(1777,1782)],
+                         '有害阈值':[visual_state(visual[i]) for i in range(1782,1787)],
+                         'CDM层数阈值':[visual_state(visual[i]) for i in range(1787,1791)],
+                         '来源':'NATIVE_VISUAL','质量':'OBSERVATION_ONLY'}
+        if p[1920] in (213,214):
+            event_version=1 if p[1920]==213 else 2
+            sequence=int.from_bytes(p[1921:1925],'big'); count=p[1925]
+            if count>8 or sequence<count:
+                self.reset(); return 'INVALID',description+' · 施法事件队列无效',None
+            entries=[]
+            for i in range(count):
+                at=1926+i*(8 if event_version==2 else 4); kind=p[at]; spell=int.from_bytes(p[at+1:at+4],'big')
+                cast_token=int.from_bytes(p[at+4:at+8],'big') if event_version==2 else None
+                if kind not in (0,3,4,5,6,7,8,9,10,11) or (kind==0)!=(spell==0) or (kind==0 and cast_token not in (None,0)):
+                    self.reset(); return 'INVALID',description+' · 施法事件字段无效',None
+                entries.append({'序号':sequence-count+i+1,'类型':kind,'技能ID':spell or None,
+                                '施法身份':cast_token if cast_token else None})
+            fields['施法事件观察']={'序号':sequence,'事件':entries,'来源':'PUBLIC','身份版本':event_version,
+                                  '说明':'公开起手和终止事件可按同一 castGUID 身份令牌关联；仍须匹配在途请求'}
+        target_marker=p[1990] if len(p)>1995 else None
+        if target_marker==236:
+            target_generation=int.from_bytes(p[1991:1995],'big')
+            fields['目标代次']=target_generation
+        else:
+            fields['目标代次']=None
+        return 'OBSERVING',description+' · 公开观察有效；输入仍须通过技能资格和输入保护门禁',fields

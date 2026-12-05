@@ -1,3 +1,4 @@
+import copy
 import sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tek_next'))
@@ -15,8 +16,9 @@ def test_arcane_specialist_scope_preserves_saved_plan():
 def data():
     config={'enabled':True,'rows':{1:{'spellID':10157,'enabled':True,'strategies':{1:{'mode':'use','conditions':{1:{'kind':'cdmBuff','value':False,'spellID':10157}}}}}}}
     record={'index':1,'revision':1,'kind':'cdm','flags':2,'cooldownID':199349,'spellID':10157,'enabled':True,'value':False,'quality':'PUBLIC','observed_at':10.0}
-    fields={'采集帧身份':{'session':1,'tick':1,'observed_at':10.0},'职业':8,'玩家存活':1,'战斗':0,'施法':0,'目标存在':0,'配置观察':[record],'配置观察质量':'VALID','配置观察诊断':{'total':1,'revision':1},'当前精确技能资格':{10157:True}}
-    actions=[{'kind':'spell','id':10157,'key':6,'binding':'2','states':(False,True,False,None)}]
+    fields={'采集帧身份':{'session':1,'tick':1,'observed_at':10.0},'观察帧时间':10.0,'环境观察原始页':{0:0,10:0},'职业':8,'玩家存活':1,'战斗':0,'施法':0,'目标存在':0,'游戏派发控制':{'quality':'VALID','permission':True,'signal':True,'mode':'manual','intent':True,'gate':1,'revision':1},'施法事件观察':{'序号':7,'事件':[],'身份版本':2},'配置观察':[record],'配置观察质量':'VALID','配置观察诊断':{'total':1,'revision':1},'当前精确技能资格':{10157:True}}
+    actions=[{'kind':'spell','id':10157,'key':6,'binding':'2','states':(False,True,False,None),
+              'learned':True,'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}]
     return config,fields,actions
 
 def test_one_shot_fails_closed_and_does_not_equate_send_with_success():
@@ -26,12 +28,130 @@ def test_one_shot_fails_closed_and_does_not_equate_send_with_success():
     assert run.choose(fields,actions,10.2) is None
     run.stop(); assert not run.arm(config,'MAGE') and run.phase=='LOCKED'
 
+def test_format10_dispatch_accepts_full_width_session_and_tick_identity():
+    for session,tick in ((1531727484,226),(1,300),(0xffffffff,0xffffffff)):
+        config,fields,actions=data()
+        fields['采集帧身份'].update(session=session,tick=tick)
+        run=SingleAttempt(); assert run.arm(config,'MAGE')
+        assert run.choose(fields,actions,10.2) is not None, (session,tick,run.reason)
+    for session,tick in ((0,1),(0x100000000,1),(1,-1),(1,0x100000000)):
+        config,fields,actions=data()
+        fields['采集帧身份'].update(session=session,tick=tick)
+        run=SingleAttempt(); assert run.arm(config,'MAGE')
+        assert run.choose(fields,actions,10.2) is None and '身份未知' in run.reason
+
+def test_single_attempt_requires_explicit_public_cooldown_ready_state():
+    config,fields,actions=data(); run=SingleAttempt(); assert run.arm(config,'MAGE')
+    actions[0]['public_state']['cooldown_ready']=False
+    assert run.choose(fields,actions,10.2) is None and '冷却中' in run.reason
+    actions[0]['public_state'].pop('cooldown_ready')
+    assert run.choose(fields,actions,10.2) is None and '冷却状态未知' in run.reason
+
 def test_unknown_condition_or_conflicting_input_blocks():
     config,fields,actions=data(); run=SingleAttempt(); assert run.arm(config,'MAGE')
     assert run.choose(fields,actions,10.6) is None
     fields['配置观察'][0]['value']=None; assert run.choose(fields,actions,10.2) is None
     fields['配置观察'][0]['value']=False; fields['当前精确技能资格']={}; assert run.choose(fields,actions,10.2) is None
     fields['当前精确技能资格']={10157:True}; actions.append({'kind':'item','id':1,'key':6}); assert run.choose(fields,actions,10.2) is None
+
+def test_live_dispatch_policy_conditions_use_public_action_qualification():
+    for kind,value in (('usable',True),('range',True),('cooldown',False),('learned',True)):
+        config,fields,actions=data()
+        actions[0]['learned']=True
+        actions[0]['public_state']={'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}
+        conditions=config['rows'][1]['strategies'][1]['conditions']
+        conditions[2]={'kind':kind,'value':value,'spellID':10157}
+        run=SingleAttempt(); assert run.arm(config,'MAGE')
+        assert run.choose(fields,actions,10.2) is not None, (kind,run.reason)
+
+def test_live_dispatch_policy_conditions_use_public_target_and_environment():
+    cases=(
+        ({'kind':'targetType','target':'none'}, {0:0,10:0}),
+        ({'kind':'distance','min':12,'max':12}, {0:2,2:12*64+12,10:0}),
+        ({'kind':'lossOfControl','control':'any','value':False}, {0:0,10:0}),
+    )
+    for condition,pages in cases:
+        config,fields,actions=data()
+        fields['环境观察原始页']=pages
+        config['rows'][1]['strategies'][1]['conditions'][2]=condition
+        run=SingleAttempt(); assert run.arm(config,'MAGE')
+        assert run.choose(fields,actions,10.2) is not None, (condition,run.reason)
+
+def test_priority_single_attempt_uses_selected_class_and_public_candidate():
+    config,fields,actions=data(); fields['职业']=2
+    fields['当前精确技能资格']={20271:True}
+    row={'spellID':20271,'enabled':True,'strategies':{1:{'mode':'use','conditions':{1:{'kind':'combat','value':False}}}}}
+    action={'kind':'spell','id':20271,'key':6,'learned':True,'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}
+    fields['动作目录']=[action]; fields['CDM观察']=[]
+    run=SingleAttempt(); assert run.arm_priority({1:row},'PALADIN:base')
+    decision=run.choose(fields,[action],10.2)
+    assert decision and decision.spell_id==20271 and decision.binding=='2'
+    assert decision.source=='priority' and decision.event_baseline==7
+    mismatch=SingleAttempt(); assert mismatch.arm_priority({1:row},'MAGE:base')
+    assert mismatch.choose(fields,[action],10.2) is None and '职业' in mismatch.reason
+    no_events=copy.deepcopy(fields); no_events.pop('施法事件观察')
+    blocked=SingleAttempt(); assert blocked.arm_priority({1:row},'PALADIN')
+    assert blocked.choose(no_events,[action],10.2) is None and '事件基线' in blocked.reason
+
+def test_priority_dispatch_consumes_manual_success_for_internal_cooldown():
+    from cast_history import CastHistory
+    from priority_preview import preview_priority
+    _,fields,_=data(); fields['职业']=2
+    fields['当前精确技能资格']={20271:True}
+    row={'spellID':20271,'enabled':True,
+         'strategies':{1:{'mode':'use','conditions':{1:{'kind':'combat','value':False}}}}}
+    action={'kind':'spell','id':20271,'key':6,'learned':True,
+            'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}
+    fields['动作目录']=[action]; fields['CDM观察']=[]
+    history=CastHistory()
+    history.observe(fields,10.0)
+    fields['施法事件观察']={'身份版本':2,'序号':8,
+        '事件':[{'序号':8,'类型':8,'技能ID':20271,'施法身份':88}]}
+    history.observe(fields,10.5)
+    # 公开成功事件可以来自玩家手动施放；人工 CD 作为策略条件保存。
+    row['strategies'][2]={'mode':'use','conditions':{1:{'kind':'internalCooldown','threshold':5}}}
+    run=SingleAttempt(); assert run.arm_priority({1:row},'PALADIN')
+    blocked_state=history.state_for_rows({1:row},10.5)
+    blocked_preview=preview_priority({1:row},fields,10.5,runtime_state=blocked_state)
+    assert blocked_preview['rows'][0]['result'] is False
+    assert '内置 CD 未就绪' in blocked_preview['rows'][0]['reason']
+    assert run.choose(fields,[action],10.5,runtime_state=blocked_state) is None
+    run=SingleAttempt(); assert run.arm_priority({1:row},'PALADIN')
+    ready_state=history.state_for_rows({1:row},15.5)
+    fields['采集帧身份']['observed_at']=15.5; fields['观察帧时间']=15.5
+    assert preview_priority({1:row},fields,15.5,runtime_state=ready_state)['candidate'] is not None
+    assert run.choose(fields,[action],15.5,runtime_state=ready_state) is not None
+
+def test_priority_single_attempt_reuses_protected_attempt_and_locks_unknown_receipt():
+    from maintenance_dispatch import attempt_once
+    from types import SimpleNamespace
+    config,fields,_=data(); fields['职业']=2; fields['采集帧身份']['bounds']=(0,0,100,100)
+    fields['当前精确技能资格']={20271:True}
+    action={'kind':'spell','id':20271,'key':6,'learned':True,'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}
+    fields['动作目录']=[action]; fields['CDM观察']=[]
+    row={'spellID':20271,'enabled':True,'strategies':{1:{'mode':'use','conditions':{1:{'kind':'combat','value':False}}}}}
+    run=SingleAttempt(); assert run.arm_priority({1:row},'PALADIN')
+    class Dispatcher:
+        def __init__(self): self.calls=0
+        def dispatch(self,plan): self.calls+=1; return SimpleNamespace(sent=True,reason='fake_sent')
+    class Protection:
+        def __init__(self): self.dispatcher=Dispatcher(); self.permit=SimpleNamespace(foreground=SimpleNamespace(hwnd=7))
+        def preflight(self,binding): return self.permit,'fake_preflight'
+        def observe_frame(self,*args,**kwargs): return True
+        def recheck(self,permit): return True,'fake_recheck'
+    protection=Protection()
+    result,reason=attempt_once(run,fields,[action],10.2,protection,lambda:('OBSERVING','',fields),lambda:10.2,lambda _:True,lambda:True)
+    assert result is True and protection.dispatcher.calls==1 and run.phase=='LOCKED'
+    assert '未关联' in reason
+
+def test_live_dispatch_policy_does_not_guess_conflicting_action_qualification():
+    config,fields,actions=data()
+    actions[0]['public_state']={'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}
+    actions.append({'kind':'spell','id':10157,'key':7,'learned':True,
+                    'public_state':{'usable':True,'power_ok':True,'in_range':None,'cooldown_ready':True}})
+    config['rows'][1]['strategies'][1]['conditions'][2]={'kind':'range','value':True,'spellID':10157}
+    run=SingleAttempt(); assert run.arm(config,'MAGE')
+    assert run.choose(fields,actions,10.2) is None and '未知' in run.reason
 
 def test_native_visual_is_not_an_input_condition():
     config,fields,actions=data()
@@ -40,6 +160,58 @@ def test_native_visual_is_not_an_input_condition():
     run=SingleAttempt(); assert run.arm(config,'MAGE')
     assert run.choose(fields,actions,10.2) is None
     assert '未知' in run.reason
+
+def test_game_dispatch_controls_are_required_and_fail_closed():
+    config,fields,actions=data(); run=SingleAttempt(); assert run.arm(config,'MAGE')
+    fields.pop('游戏派发控制')
+    assert run.choose(fields,actions,10.2) is None and '未知' in run.reason
+    for patch,reason in (({'quality':'UNKNOWN'},'未知'),({'permission':False},'许可'),
+                         ({'signal':False},'信号'),({'intent':False},'意图'),
+                         ({'gate':0},'门禁已关闭'),({'gate':2},'等待进入战斗'),
+                         ({'mode':'stop'},'停止模式'),({'mode':'semi'},'半自动')):
+        config,fields,actions=data(); fields['游戏派发控制'].update(patch)
+        run=SingleAttempt(); assert run.arm(config,'MAGE')
+        assert run.choose(fields,actions,10.2) is None and reason in run.reason
+
+def test_auto_mode_requires_combat_but_manual_mode_allows_out_of_combat_maintenance():
+    config,fields,actions=data(); fields['游戏派发控制']['mode']='auto'
+    run=SingleAttempt(); assert run.arm(config,'MAGE')
+    assert run.choose(fields,actions,10.2) is None and '公开战斗状态' in run.reason
+    fields['战斗']=1
+    assert run.choose(fields,actions,10.2) is not None
+
+def test_semi_auto_requires_physical_trigger_ticket_and_consumes_it_before_send():
+    from maintenance_dispatch import attempt_once
+    from types import SimpleNamespace
+    config,fields,actions=data(); fields['动作目录']=actions; fields['采集帧身份']['bounds']=(0,0,100,100)
+    fields['游戏派发控制'].update(mode='semi',semi_key='E')
+    run=SingleAttempt(); assert run.arm(config,'MAGE')
+    class Trigger:
+        key='E'
+        def __init__(self,allow_consume=True): self.consumed=[]; self.allow_consume=allow_consume
+        def ticket(self,hwnd): assert hwnd==7; return 11,None
+        def consume(self,ticket,hwnd): self.consumed.append((ticket,hwnd)); return self.allow_consume and ticket==11 and hwnd==7
+    class Dispatcher:
+        def __init__(self): self.calls=0
+        def dispatch(self,plan): self.calls+=1; return SimpleNamespace(sent=True,reason='input_sent')
+    class Protection:
+        def __init__(self,trigger):
+            self.dispatcher=Dispatcher(); self.monitor=SimpleNamespace(semi_auto_trigger=trigger)
+            self.permit=SimpleNamespace(foreground=SimpleNamespace(hwnd=7))
+        def preflight(self,binding): return self.permit,'ok'
+        def observe_frame(self,*args,**kwargs): return True
+        def recheck(self,permit): return True,'ok'
+    missing=Protection(None)
+    assert attempt_once(run,fields,actions,10.2,missing,lambda:('OBSERVING','',fields),lambda:10.2,lambda _:True,lambda:True)[0] is None
+    assert missing.dispatcher.calls==0
+    run=SingleAttempt(); assert run.arm(config,'MAGE'); trigger=Trigger(); protection=Protection(trigger)
+    sent,reason=attempt_once(run,fields,actions,10.2,protection,lambda:('OBSERVING','',fields),lambda:10.2,lambda _:True,lambda:True)
+    assert sent is True and protection.dispatcher.calls==1 and trigger.consumed==[(11,7)]
+    assert '未关联' in reason
+    run=SingleAttempt(); assert run.arm(config,'MAGE'); trigger=Trigger(False); protection=Protection(trigger)
+    sent,reason=attempt_once(run,fields,actions,10.2,protection,lambda:('OBSERVING','',fields),lambda:10.2,lambda _:True,lambda:True)
+    assert sent is False and protection.dispatcher.calls==0 and '授权过期' in reason
+    assert run.phase=='LOCKED'
 
 def test_unsupported_legacy_fields_do_not_get_ignored():
     config,fields,actions=data(); config['rows'][1]['unknownCondition']=True
@@ -63,7 +235,7 @@ def test_dispatch_rechecks_and_seals_before_one_send():
         def observe_frame(self,*args,**kwargs): return True
         def recheck(self,permit): return True,'ok'
     p=Protection()
-    result,reason=attempt_once(run,fields,actions,10.2,p,lambda:('VALID','',fields),lambda:10.2,lambda _:True,lambda:True)
+    result,reason=attempt_once(run,fields,actions,10.2,p,lambda:('OBSERVING','',fields),lambda:10.2,lambda _:True,lambda:True)
     assert result is True and p.dispatcher.calls==1 and '未关联' in reason
     assert attempt_once(run,fields,actions,10.2,p,lambda:('VALID','',fields),lambda:10.2,lambda _:True,lambda:True)[0] is None
     assert p.dispatcher.calls==1
@@ -80,6 +252,44 @@ def test_dispatch_late_condition_change_never_sends():
     changed=copy.deepcopy(fields); changed['配置观察'][0]['value']=True
     result,_=attempt_once(run,fields,actions,10.2,Protection(),lambda:('VALID','',changed),lambda:10.2,lambda _:True,lambda:True)
     assert result is None and run.phase=='ARMED'
+
+def test_control_revision_change_during_final_recheck_blocks_input():
+    from maintenance_dispatch import attempt_once
+    from types import SimpleNamespace
+    import copy
+    config,fields,actions=data(); fields['动作目录']=actions; fields['采集帧身份']['bounds']=(0,0,100,100)
+    run=SingleAttempt(); assert run.arm(config,'MAGE')
+    class Protection:
+        def __init__(self): self.dispatcher=SimpleNamespace(dispatch=lambda _: (_ for _ in ()).throw(AssertionError('禁止发送')))
+        def preflight(self,binding): return object(),'ok'
+        def observe_frame(self,*args,**kwargs): return True
+        def recheck(self,permit): return True,'ok'
+    changed=copy.deepcopy(fields); changed['游戏派发控制']['revision']=2
+    frames=iter([('OBSERVING','',fields),('OBSERVING','',changed)])
+    sent,reason=attempt_once(run,fields,actions,10.2,Protection(),lambda:next(frames),lambda:10.2,lambda _:True,lambda:True)
+    assert sent is False and '运行控制设置已更改' in reason
+    assert run.diagnostic['category']=='运行状态变化' and run.phase=='LOCKED'
+
+def test_priority_event_baseline_change_during_final_recheck_blocks_input():
+    from maintenance_dispatch import attempt_once
+    from types import SimpleNamespace
+    import copy
+    config,fields,_=data(); fields['职业']=2; fields['采集帧身份']['bounds']=(0,0,100,100)
+    fields['当前精确技能资格']={20271:True}
+    action={'kind':'spell','id':20271,'key':6,'learned':True,'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}
+    fields['动作目录']=[action]; fields['CDM观察']=[]
+    row={'spellID':20271,'enabled':True,'strategies':{1:{'mode':'use','conditions':{1:{'kind':'combat','value':False}}}}}
+    run=SingleAttempt(); assert run.arm_priority({1:row},'PALADIN')
+    class Protection:
+        def __init__(self): self.dispatcher=SimpleNamespace(dispatch=lambda _: (_ for _ in ()).throw(AssertionError('禁止发送')))
+        def preflight(self,binding): return object(),'ok'
+        def observe_frame(self,*args,**kwargs): return True
+        def recheck(self,permit): return True,'ok'
+    changed=copy.deepcopy(fields); changed['施法事件观察']['序号']=8
+    frames=iter([('OBSERVING','',fields),('OBSERVING','',changed)])
+    sent,reason=attempt_once(run,fields,[action],10.2,Protection(),lambda:next(frames),lambda:10.2,lambda _:True,lambda:True)
+    assert sent is False and '施法事件序号' in reason
+    assert run.diagnostic['category']=='运行状态变化' and run.phase=='LOCKED'
 
 def test_final_recheck_records_specific_state_changes_without_sending():
     from maintenance_dispatch import attempt_once
@@ -171,7 +381,7 @@ def test_recheck_preserves_unknown_reason_without_sending():
         def preflight(self,binding): return object(),'ok'
     result,_=attempt_once(run,fields,actions,10.2,Protection(),lambda:('VALID','',changed),lambda:10.2,lambda _:True,lambda:True)
     assert result is None and run.diagnostic['category']=='状态未知'
-    assert '可用性未知' in run.diagnostic['detail']
+    assert '公开技能资格未知' in run.diagnostic['detail']
 
 def test_formal_tek_blocks_before_any_input():
     from maintenance_dispatch import attempt_once
@@ -193,7 +403,8 @@ def test_priority_uses_numeric_order_and_next_enabled_skill():
     second={'spellID':10157,'enabled':True,'strategies':{}}
     config['rows']={2:second,1:first}
     fields['当前精确技能资格'][10161]=True
-    actions.append({'kind':'spell','id':10161,'key':7})
+    actions.append({'kind':'spell','id':10161,'key':7,'learned':True,
+                    'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}})
     run=SingleAttempt(); assert run.arm(config,'MAGE')
     decision=run.choose(fields,actions,10.2)
     assert decision.spell_id==10161
@@ -201,6 +412,33 @@ def test_priority_uses_numeric_order_and_next_enabled_skill():
     config['rows'][1]['enabled']=False
     run=SingleAttempt(); assert run.arm(config,'MAGE')
     assert run.choose(fields,actions,10.2).spell_id==10157
+
+def test_list_group_context_policy_is_rechecked_before_input_candidate():
+    config,fields,actions=data(); fields['动作目录']=actions
+    context={'spellID':10157,'enabled':True,'strategies':{1:{'mode':'use','conditions':{
+        1:{'kind':'cdmBuff','spellID':10157,'value':False}}}}}
+    run=SingleAttempt()
+    assert run.arm_sequence({1:{'spellID':10157}},'MAGE',1,context_rows=[context])
+    assert run.choose(fields,actions,10.2) is not None
+    fields['配置观察'][0]['value']=True
+    assert run.choose(fields,actions,10.2) is None
+    assert run.phase=='STOPPED' and '技能组维持策略' in run.reason
+
+def test_list_group_stops_prepared_attempt_when_target_or_event_epoch_changes():
+    _,fields,actions=data(); fields['动作目录']=actions
+    fields['目标代次']=7
+    run=SingleAttempt(); assert run.arm_sequence({1:{'spellID':10157}},'MAGE',1,
+        target_generation=7,event_sequence=7)
+    assert run.choose(fields,actions,10.2) is not None
+    changed=copy.deepcopy(fields); changed['目标代次']=8
+    assert run.choose(changed,actions,10.2) is None
+    assert run.phase=='STOPPED' and '目标代次变化' in run.reason
+
+    run=SingleAttempt(); assert run.arm_sequence({1:{'spellID':10157}},'MAGE',1,
+        target_generation=7,event_sequence=7)
+    fields['施法事件观察']['序号']=6
+    assert run.choose(fields,actions,10.2) is None
+    assert run.phase=='STOPPED' and '代次倒退' in run.reason
 
 def test_unknown_higher_priority_does_not_dispatch_lower_priority():
     config,fields,actions=data()

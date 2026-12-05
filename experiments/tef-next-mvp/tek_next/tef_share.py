@@ -78,7 +78,7 @@ def validate_plan(value):
                             if lo is None and hi is None and not (kind=='distance' and condition.get('op') in ('lt','le','eq','ne','ge','gt') and type(condition.get('threshold')) in (int,float) and 0<=condition['threshold']<=2000): raise ValueError('范围条件缺少上下限')
                             if kind in ('nearbyEnemies','rangedEnemies') and (type(condition.get('radius',10)) not in (int,float) or not 0<condition.get('radius',10)<=40): raise ValueError('人数范围无效')
                         elif kind=='targetType':
-                            if condition.get('target') not in ('enemy','friendly','self','none'): raise ValueError('目标类型无效')
+                            if condition.get('target') not in ('enemy','friendly','self','none','neutral'): raise ValueError('目标类型无效')
                         elif type(condition.get('value')) is not bool: raise ValueError('条件值无效')
                         if kind=='lossOfControl' and condition.get('control') not in ('any','stun','fear','confuse'): raise ValueError('失控类型无效')
                         if 'spellID' in condition and (type(condition['spellID']) is not int or not 1<=condition['spellID']<=16777215): raise ValueError('条件观察ID无效')
