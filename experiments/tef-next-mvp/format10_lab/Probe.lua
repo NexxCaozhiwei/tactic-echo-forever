@@ -86,6 +86,7 @@ local function start(mode)
    for i=1,9 do payload[18+i]=values[i] end
    payload[28]=161 -- 零基27：公开状态布局标记
    actions(payload)
+   if lab.Format10Assets then lab.Format10Assets.update() end
    if lab.Format10Aura then lab.Format10Aura.write(payload) end
    if lab.Format10CDM then lab.Format10CDM.write(payload,0.05) end
    if lab.Format10Environment then lab.Format10Environment.write(payload) end
@@ -116,12 +117,14 @@ SlashCmdList.TEFFORMAT10PROBE=function(message)
  elseif message=="settings" and lab.RuntimeControls then lab.RuntimeControls.openPanel()
  elseif (message=="obsui" or message=="observations") and lab.ObservationPanel then lab.ObservationPanel.open()
  elseif message:match("^cdm%s") and lab.Format10CDM then lab.Format10CDM.command(message:match("^cdm%s+(.+)$") or "")
+ elseif message=="aura retry" and lab.Format10Aura then
+  lab.Format10Aura.retry(); print("TEF Format 10：原生光环配置已重置；下个采集周期会在脱战时重试。")
  elseif message:match("^aura%s") and lab.Format10CDM then lab.Format10CDM.auraCommand(message:match("^aura%s+(.+)$") or "")
  elseif message:match("^control%s") and lab.RuntimeControls then lab.RuntimeControls.command(message:match("^control%s+(.+)$") or "")
- else print("TEF Format 10：/tef10probe start、live、stop、settings、obsui、cdm list、aura list 或 control status。") end
+ else print("TEF Format 10：/tef10probe start、live、stop、settings、obsui、cdm list、aura list、aura retry 或 control status。") end
 end
 frame:RegisterEvent("PLAYER_LOGIN")
-for _,event in ipairs({"PLAYER_TARGET_CHANGED","PLAYER_LEAVING_WORLD","PLAYER_ENTERING_WORLD","UNIT_SPELLCAST_SENT","UNIT_SPELLCAST_START","UNIT_SPELLCAST_STOP","UNIT_SPELLCAST_SUCCEEDED","UNIT_SPELLCAST_FAILED","UNIT_SPELLCAST_FAILED_QUIET","UNIT_SPELLCAST_INTERRUPTED","UNIT_SPELLCAST_CHANNEL_START","UNIT_SPELLCAST_CHANNEL_STOP","UNIT_SPELLCAST_INTERRUPTIBLE","UNIT_SPELLCAST_NOT_INTERRUPTIBLE","ACTIONBAR_SLOT_CHANGED","ACTIONBAR_PAGE_CHANGED","SPELLS_CHANGED","UPDATE_BINDINGS","UPDATE_OVERRIDE_ACTIONBAR","UPDATE_BONUS_ACTIONBAR","UPDATE_SHAPESHIFT_FORM","UPDATE_MACROS","PLAYER_EQUIPMENT_CHANGED","BAG_UPDATE_DELAYED","ITEM_DATA_LOAD_RESULT","GET_ITEM_INFO_RECEIVED"}) do pcall(frame.RegisterEvent,frame,event) end
+for _,event in ipairs({"PLAYER_TARGET_CHANGED","PLAYER_LEAVING_WORLD","PLAYER_ENTERING_WORLD","PLAYER_REGEN_ENABLED","UNIT_SPELLCAST_SENT","UNIT_SPELLCAST_START","UNIT_SPELLCAST_STOP","UNIT_SPELLCAST_SUCCEEDED","UNIT_SPELLCAST_FAILED","UNIT_SPELLCAST_FAILED_QUIET","UNIT_SPELLCAST_INTERRUPTED","UNIT_SPELLCAST_CHANNEL_START","UNIT_SPELLCAST_CHANNEL_STOP","UNIT_SPELLCAST_INTERRUPTIBLE","UNIT_SPELLCAST_NOT_INTERRUPTIBLE","ACTIONBAR_SLOT_CHANGED","ACTIONBAR_PAGE_CHANGED","SPELLS_CHANGED","UPDATE_BINDINGS","UPDATE_OVERRIDE_ACTIONBAR","UPDATE_BONUS_ACTIONBAR","UPDATE_SHAPESHIFT_FORM","UPDATE_MACROS","PLAYER_EQUIPMENT_CHANGED","BAG_UPDATE_DELAYED","ITEM_DATA_LOAD_RESULT","GET_ITEM_INFO_RECEIVED"}) do pcall(frame.RegisterEvent,frame,event) end
 frame:SetScript("OnEvent",function(_,event,...)
  if lab.Format10Casts then lab.Format10Casts.event(event,...) end
  if lab.Format10Events then lab.Format10Events.event(event,...) end
@@ -130,15 +133,26 @@ frame:SetScript("OnEvent",function(_,event,...)
   if TEF10ControlsCharacterDB==nil then TEF10ControlsCharacterDB={} end
   if lab.RuntimeControls then lab.RuntimeControls.initialize(TEF10ControlsCharacterDB) end
   start(1)
- elseif event=="PLAYER_REGEN_ENABLED" then if lab.RuntimeControls then lab.RuntimeControls.retryKeys() end
- elseif event=="UPDATE_BINDINGS" then if lab.RuntimeControls then lab.RuntimeControls.pendingKeys=true; lab.RuntimeControls.retryKeys(); lab.RuntimeControls.validateSemiKey() end
- elseif event=="PLAYER_ENTERING_WORLD" then if lab.RuntimeControls then lab.RuntimeControls.worldChanged() end
+ elseif event=="PLAYER_REGEN_ENABLED" then
+  if lab.RuntimeControls then lab.RuntimeControls.retryKeys() end
+  if lab.Format10Aura and lab.Format10Aura.retry then lab.Format10Aura.retry() end
+ elseif event=="UPDATE_BINDINGS" then
+  if lab.RuntimeControls then lab.RuntimeControls.pendingKeys=true; lab.RuntimeControls.retryKeys(); lab.RuntimeControls.validateSemiKey() end
+  if lab.ActionCatalog then lab.ActionCatalog.dirty=true end
+  if lab.CDMCatalog then lab.CDMCatalog.invalidate() end
+ elseif event=="PLAYER_ENTERING_WORLD" then
+  if lab.RuntimeControls then lab.RuntimeControls.worldChanged() end
+  if lab.ActionCatalog then lab.ActionCatalog.dirty=true end
+  if lab.CDMCatalog then lab.CDMCatalog.invalidate() end
  elseif event=="PLAYER_TARGET_CHANGED" or event=="PLAYER_LEAVING_WORLD" then
   if lab.Format10Environment then lab.Format10Environment.resetTarget() end
   if lab.Format10Resources then lab.Format10Resources.resetTarget() end
   if lab.Format10Actions then lab.Format10Actions.resetTarget() end
+  if lab.ActionCatalog then lab.ActionCatalog.dirty=true end
+  if lab.CDMCatalog then lab.CDMCatalog.invalidate() end
  elseif lab.ActionCatalog then
   if event=="ITEM_DATA_LOAD_RESULT" or event=="GET_ITEM_INFO_RECEIVED" then lab.ActionCatalog.itemDataLoaded(...) end
   lab.ActionCatalog.dirty=true
+  if lab.CDMCatalog then lab.CDMCatalog.invalidate() end
  end
 end)

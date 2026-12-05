@@ -35,6 +35,85 @@ def test_probe_is_hidden_by_default_and_refuses_simultaneous_source():
     assert lua.globals().shown is False
     assert '旧实验插件' in lua.globals().prints[1]
 
+def test_regen_enabled_is_registered_and_retries_deferred_native_aura_configuration():
+    lua=lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute('''
+      lab={RuntimeControls={retryKeys=function() keys=(keys or 0)+1 end},
+           Format10Aura={retry=function() auras=(auras or 0)+1 end}}
+      UIParent={}; SlashCmdList={}; registered={}; keys=0; auras=0; prints={}
+      function print(value) prints[#prints+1]=value end
+      function issecretvalue() return false end
+      function CreateFrame()
+        local f={scripts={}}
+        function f:SetFrameStrata() end; function f:EnableMouse() end; function f:Hide() end
+        function f:RegisterEvent(event) registered[event]=true end
+        function f:SetScript(name,callback) self.scripts[name]=callback end
+            probe=f; return f
+      end
+    ''')
+    root=Path(__file__).resolve().parents[1]/'format10_lab'
+    lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',(root/'Probe.lua').read_text(encoding='utf-8'))
+    assert lua.globals().registered['PLAYER_REGEN_ENABLED'] is True
+    lua.execute('probe.scripts.OnEvent(probe,"PLAYER_REGEN_ENABLED")')
+    assert lua.eval('keys')==1
+    assert lua.eval('auras')==1
+    lua.execute('SlashCmdList.TEFFORMAT10PROBE("aura retry")')
+    assert lua.eval('auras')==2
+    assert '下个采集周期' in lua.globals().prints[1]
+
+def test_native_aura_containers_are_retargeted_and_reused_across_many_config_revisions():
+    lua=lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute('''
+      lab={}; TEF10DB={}; inCombat=false; counts={}; activePlan={revision=1,entries={
+        {kind="aura",index=1,row={spellID=10157,filter="HELPFUL",unit="player",mode="presence"},enabled=true}}}
+      lab.ActiveObservationPlan={revision=1,current=function() return activePlan end}
+      function InCombatLockdown() return inCombat end; function issecretvalue() return false end
+      C_AddOns={LoadAddOn=function() return true end}
+      AuraContainerSortMethod={ExpirationOnly=1}; AuraContainerSortDirection={Reverse=1}
+      Enum={StatusBarFillStyle={StandardNoRangeFill=1}}
+      local function newFrame(kind,parent)
+        counts[kind]=(counts[kind] or 0)+1
+        local f={kind=kind,parent=parent,shown=true}
+        if parent and parent.children then table.insert(parent.children,f) end
+        function f:SetAllPoints() end; function f:SetUnit(unit) self.unit=unit end
+        function f:EnableMouse() end; function f:ClearAllPoints() end; function f:SetPoint() end
+        function f:SetSize() end; function f:SetColorTexture() end; function f:SetStatusBarTexture() end
+        function f:SetStatusBarColor() end; function f:SetFillStyle() end; function f:SetApplicationBar() end
+        function f:SetEnabled(value) self.enabled=value end; function f:SetAuraSlotEnabled(_,key,value) self.slotEnabled=value end
+        function f:SetAuraSlotFilterString(_,key,value) self.filter=value end
+        function f:SetAuraSlotCandidateFilters(_,key,value) self.candidates=value end
+        function f:UpdateAllAuras() self.updates=(self.updates or 0)+1 end
+        function f:Show() self.shown=true end; function f:Hide() self.shown=false end
+        function f:IsShown() return self.shown end; function f:GetIcon() return nil end
+        function f:CreateTexture() return newFrame("Texture",self) end
+        function f:AddAuraSlot(key,filter,options)
+          self.key=key; self.filter=filter; self.options=options
+          options.initializeFrame(newFrame("Button",self))
+        end
+        return f
+      end
+      function CreateFrame(kind,name,parent) return newFrame(kind,parent) end
+      hostParent=newFrame("Parent",nil)
+    ''')
+    source=Path(__file__).resolve().parents[1]/'format10_lab'/'Format10Aura.lua'
+    lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',source.read_text(encoding='utf-8'))
+    lua.execute('lab.Format10Aura.layout(hostParent,1,true); lab.Format10Aura.prepare()')
+    assert lua.globals().counts['AuraContainer']==1
+    first=lua.eval('lab.Format10Aura.snapshot()')
+    assert first['ready'] is True, first['reason']
+    lua.execute('''
+      for revision=2,202 do
+        activePlan={revision=revision,entries={
+          {kind="aura",index=1,row={spellID=10000+revision,filter=(revision%2==0 and "HELPFUL" or "HARMFUL"),unit="player",mode="presence"},enabled=true},
+          {kind="aura",index=2,row={spellID=30000+revision,filter="HELPFUL",threshold=3,unit="player",mode="threshold"},enabled=true}}}
+        lab.ActiveObservationPlan.revision=revision
+        lab.Format10Aura.prepare()
+      end
+    ''')
+    snapshot=lua.eval('lab.Format10Aura.snapshot()')
+    assert lua.globals().counts['AuraContainer']==2
+    assert snapshot['created']==2 and snapshot['capacity']==16 and snapshot['ready'] is True
+
 def test_format10_registers_the_restored_aura_and_cdm_configuration_panel():
     root=Path(__file__).resolve().parents[1]/'format10_lab'
     toc=(root/'TEF_Format10_Probe.toc').read_text(encoding='utf-8')

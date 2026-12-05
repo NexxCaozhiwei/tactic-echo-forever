@@ -92,3 +92,12 @@ TEF Format 10 实验插件新增光环／CDM观察配置面板，可从 `/tef10p
 TEK Next 工作台标题栏增加“启动优先级派发／启动列表循环”开关。它只启动当前选中、已保存且启用的方案；运行后同一按钮变为“停止派发”。尚未选中可派发方案时按钮禁用。该控件复用已有运行入口、门禁、输入保护和精确回执，没有单独增加发键路径。
 
 验收：实验全量回归821项通过、2项跳过、25条既有 Pillow 弃用警告；派发开关与 Format 10 插件定向回归14项通过、1项因平台依赖跳过；`git diff --check` 通过。stage41 可执行文件位于 `dist/tek-next-qt-workbench-stage41/TEK-Next-Qt-Workbench/TEK-Next-Qt-Workbench.exe`，SHA-256 为 `89D75ABAA766475880A5FAD873E0B55AEF4141DEC7D4F16F74FC80D91F13141C`，当前进程 PID 31480。窗口辅助树确认标题栏开关存在；由于尚无选中方案，当前呈禁用态。实机派发、游戏 `/reload` 后的面板保存／采集、职业切换及长期稳定性仍未验收。正式 TEK 未替换，TEAP 线格式未改。
+
+
+## 2026-12-05 Stage41 收口复核
+
+历史 Stage39 记录为实验851项通过，Stage41 记录为821项通过、2项跳过。收口时对基线提交 `640e29d75a3ec74ff544c01c9b60daf02e4c2359` 的实验测试目录执行收集得到866项；当前同一路径实测873项通过。Stage41原记录缺少完整命令和测试清单，无法还原其823项与866项之间的43项差异。详见[当前状态与交接](CURRENT_STATUS.md)。
+
+当前源码已构建至 `dist/tek-next-qt-workbench-stage41-closure/TEK-Next-Qt-Workbench/TEK-Next-Qt-Workbench.exe`，SHA-256：`7EF6DEF15BD763EDC796A718E85EA2D607BB2B02D1D99DC7ED9F23CD3A3BD922`。Qt专项47项通过，PyInstaller `--smoke-test` 成功；候选未人工打开验收，也未替换正式TEK。实验套件873项、根回归262项及23个子测试、Lua 5.1语法解析164个文件通过；另有25条 Pillow 弃用警告。
+
+游戏目录仍部署25文件旧版，源码为29文件；本轮未更新部署、未执行游戏内 `/reload`。新版面板、职业恢复、派发及30分钟观察均待实机验收。构建与离线测试不能证明游戏内功能通过。

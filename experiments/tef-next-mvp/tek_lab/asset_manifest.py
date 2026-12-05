@@ -114,17 +114,28 @@ def read_manifest(path: str | Path) -> dict:
     if path.stat().st_size > MAX_BYTES:
         raise ValueError("文件超出大小限制")
     parser = _Parser(path.read_text(encoding="utf-8-sig"))
-    if parser.take() != ("name", "TEF_StateLabDB"):
+    variable = parser.take()
+    if variable not in (("name", "TEF_StateLabDB"), ("name", "TEF10DB")):
         raise ValueError("不是实验插件配置")
     parser.take("=")
     root = parser.value()
     if parser.peek() or not isinstance(root, dict):
         raise ValueError("配置包含额外内容")
     manifest = root.get("assetManifest")
-    if not isinstance(manifest, dict) or type(manifest.get("schemaVersion")) is not int or manifest["schemaVersion"] != 1:
+    if not isinstance(manifest, dict) or type(manifest.get("schemaVersion")) is not int or manifest["schemaVersion"] not in (1, 2):
         raise ValueError("资源清单缺失或版本不支持")
-    if set(manifest) - {"schemaVersion", "entries", "partial"}:
+    schema_version = manifest["schemaVersion"]
+    if set(manifest) - {"schemaVersion", "entries", "partial", "client"}:
         raise ValueError("资源清单包含未知字段")
+    client = manifest.get("client")
+    if client is not None:
+        if schema_version < 2 or not isinstance(client, dict) or set(client) - {"product", "build", "version"}:
+            raise ValueError("客户端身份无效")
+        product, build, version = client.get("product"), client.get("build"), client.get("version")
+        if (not isinstance(product, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,32}", product)
+                or type(build) is not int or not 1 <= build <= 2_147_483_647
+                or (version is not None and (not isinstance(version, str) or len(version) > 64 or re.search(r"[\x00-\x1f]", version)))):
+            raise ValueError("客户端产品或 Build 无效")
     entries = manifest.get("entries")
     if not isinstance(entries, dict) or len(entries) > 608:
         raise ValueError("资源条目无效")
@@ -155,4 +166,5 @@ def read_manifest(path: str | Path) -> dict:
         clean.append(dict(entry))
     if type(manifest.get("partial")) is not bool:
         raise ValueError("资源目录状态无效")
-    return {"schemaVersion": 1, "partial": manifest["partial"], "entries": clean}
+    return {"schemaVersion": schema_version, "partial": manifest["partial"], "entries": clean,
+            "client": dict(client) if client is not None else None}

@@ -9,6 +9,9 @@ Format10Codec.lua
 PublicState.lua
 MacroSources.lua
 ActionCatalog.lua
+ObservationNames.lua
+CDMCatalog.lua
+AssetCatalog.lua
 Environment.lua
 Format10Environment.lua
 Config.lua
@@ -23,6 +26,7 @@ Format10Casts.lua
 Format10Actions.lua
 Format10Arcane.lua
 Format10Names.lua
+Format10Assets.lua
 Format10Events.lua
 Format10CDM.lua
 ObservationPanel.lua

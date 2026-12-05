@@ -6,21 +6,20 @@ import uuid
 from pathlib import Path
 from PySide6.QtCore import Qt, QTimer, QSortFilterProxyModel, QSettings
 from PySide6.QtGui import QAction, QKeySequence, QShortcut, QStandardItem, QStandardItemModel
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QFormLayout,
     QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton, QSpinBox, QSplitter,
-    QTreeView, QVBoxLayout, QWidget, QDoubleSpinBox, QInputDialog, QDialog, QDialogButtonBox, QPlainTextEdit, QDockWidget, QScrollArea, QToolButton)
+    QTreeView, QVBoxLayout, QWidget, QDoubleSpinBox, QInputDialog, QPlainTextEdit, QDockWidget, QScrollArea, QToolButton)
 from bridge import Observer, key_label, library as plan_library
 from plan_model import set_fields, set_behavior, set_internal_cd, replace_group, replace_strategies, sequence
-from plan_exchange import dumps as export_pack, loads as import_pack, bundle_from_db, apply_bundle, MAX_BYTES
-from tef_share import dumps as dump_code, loads as load_code, validate_plan, validate_policy, validate_bundle
 from .condition_dialog import ConditionDialog, KINDS
 from .hud import ObservationHud
 from .drag_tree import DragTree
 from .inline_condition import InlineCondition
 from .assets import AssetService
-from workspace_context import CLASSES, class_plans, public_class, game_roots, discover_configs
+from workspace_context import CLASSES, class_plans, public_class
 from .theme import STYLE
 from .workspace import Workspace
+from .project_transfer import ProjectTransferActions
 from input_protection import InputProtection
 from maintenance_dispatch import SingleAttempt, attempt_once, arcane_only_config
 from cast_history import CastHistory
@@ -34,10 +33,10 @@ from maintenance_diagnostics import trace_maintenance
 from list_loop import ListLoopRun
 from trigger_policy import TriggerPolicyState
 
-class Workbench(QMainWindow):
+class Workbench(ProjectTransferActions,QMainWindow):
     def __init__(self,root,observe=True):
         super().__init__(); self.root=Path(root); self.workspace=Workspace(self.root/'workspace.json')
-        self.current_class=None; self.browse='自动'; self.plans=[]; self.selected=None; self.actions=[]; self.action_signature=None; self.history=[]; self.future=[]; self.latest_fields=None
+        self.current_class=None; self.historical_class=None; self.browse='自动'; self.plans=[]; self.selected=None; self.actions=[]; self.action_signature=None; self.history=[]; self.future=[]; self.latest_fields=None
         self.protection=None; self.maintenance_run=SingleAttempt(); self.maintenance_config=None; self.maintenance_lease=None; self.maintenance_audit=None; self.maintenance_journal=PendingJournal(); self.maintenance_last_block=None
         self.priority_run=SingleAttempt(); self.priority_config=None; self.priority_audit=None; self.priority_last_block=None
         self.priority_receipt=ReceiptMatcher(); self.priority_request_id=None; self.priority_receipt_epoch=None; self.priority_receipt_state=None; self.priority_input_sent=False
@@ -51,6 +50,7 @@ class Workbench(QMainWindow):
         self.setWindowTitle('TEK Next Qt · 迁移候选'); self.resize(1280,800); self.setStyleSheet(STYLE)
         self.settings=QSettings(str(self.root/'layout.ini'),QSettings.Format.IniFormat)
         self.game_root=self.settings.value('game/root','')
+        if self.game_root: self.assets.set_game_root(self.game_root)
         self._build(); self.refresh_plans()
         self.icon_timer=QTimer(self); self.icon_timer.setSingleShot(True); self.icon_timer.timeout.connect(self.update_icons)
         self.assets.changed.connect(self.queue_icon_refresh); self.assets.failed.connect(lambda reason:self.statusBar().showMessage('资源处理失败：'+reason,10000))
@@ -241,159 +241,6 @@ class Workbench(QMainWindow):
         if not self.workspace.dirty: return True
         answer=QMessageBox.question(self,'未保存草稿','当前草稿未保存，是否放弃修改？',QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No)
         return answer==QMessageBox.StandardButton.Yes
-    def import_workspace(self):
-        if not self.guard(): return
-        path,_=QFileDialog.getOpenFileName(self,'只读导入 Tk 工作区','','工作区 (*.json)')
-        if path:
-            try: self.workspace.import_workspace(path); self.history.clear(); self.future.clear(); self.refresh_plans()
-            except (ValueError,OSError,TypeError) as e: QMessageBox.warning(self,'导入失败',str(e))
-    def import_tef(self):
-        if not self.guard(): return
-        path,_=QFileDialog.getOpenFileName(self,'只读导入原版配置','','配置 (*.lua)')
-        if path: self._import_tef_path(path)
-    def choose_game_root(self):
-        path=QFileDialog.getExistingDirectory(self,'选择《魔兽世界》游戏目录',self.game_root or str(Path.home()))
-        if path:
-            self.game_root=path; self.settings.setValue('game/root',path); self.statusBar().showMessage('游戏目录已保存：'+path,6000)
-    def import_original(self):
-        if not self.guard(): return
-        try: candidates=discover_configs(game_roots(self.game_root or None))
-        except (OSError,ValueError,TypeError) as exc:
-            QMessageBox.warning(self,'查找配置失败',str(exc)); return
-        if len(candidates)==1: path=str(candidates[0])
-        else:
-            if candidates: QMessageBox.information(self,'发现多个账户','找到 '+str(len(candidates))+' 个原版配置，请选择要导入的账户。')
-            initial=str(candidates[0].parent) if candidates else ''
-            path,_=QFileDialog.getOpenFileName(self,'选择原版 TEF_DB 文件',initial,'原版配置 (*.lua)')
-        if path: self._import_tef_path(path)
-        elif not candidates: self.statusBar().showMessage('未自动发现 TEF_DB；可手动选择配置或设置游戏目录。',6000)
-    def _import_tef_path(self,path):
-        try: self.workspace.import_tef(path); self.history.clear(); self.future.clear(); self.refresh_plans(); self.statusBar().showMessage('已只读导入原版 TEF_DB；请另存为 Qt 独立工作区。',7000)
-        except (ValueError,OSError,TypeError) as e: QMessageBox.warning(self,'导入失败',str(e))
-    def save(self):
-        try: self.workspace.save(); self.statusBar().showMessage('已保存 Qt 独立工作区',5000)
-        except (ValueError,OSError,TypeError) as e: QMessageBox.warning(self,'保存失败',str(e))
-    def load_assets(self):
-        path,_=QFileDialog.getOpenFileName(self,'选择实验资源清单','','Lua 配置 (*.lua)')
-        if path: self.assets.load_manifest(path); self.statusBar().showMessage('正在后台读取资源清单…')
-    def convert_asset(self):
-        file_id,ok=QInputDialog.getInt(self,'本地资源转换','输入公开 FileDataID：',1,1,2147483647)
-        if not ok: return
-        path,_=QFileDialog.getOpenFileName(self,'选择已提取的 BLP 文件','','BLP 图片 (*.blp)')
-        if path: self.assets.convert(path,file_id); self.statusBar().showMessage('正在后台转换本地图标…')
-    def export_pack(self):
-        if self.workspace.data is None: return
-        try:
-            content=export_pack('all',bundle_from_db(self.workspace.data)); path,_=QFileDialog.getSaveFileName(self,'导出方案包','','方案包 (*.json)')
-            if path: Path(path).write_text(content,encoding='utf8')
-        except (ValueError,OSError,TypeError) as e: QMessageBox.warning(self,'导出失败',str(e))
-    def export_one(self):
-        if not self.selected: return
-        try:
-            kind,cls,scene,rows=self.selected
-            content=export_pack('plan',rows,{'source':kind,'class':cls,'scene':scene})
-            path,_=QFileDialog.getSaveFileName(self,'导出当前方案','','方案包 (*.json)')
-            if path: Path(path).write_text(content,encoding='utf8')
-        except (ValueError,OSError,TypeError) as e: QMessageBox.warning(self,'导出失败',str(e))
-    def import_pack(self):
-        if self.workspace.data is None: QMessageBox.warning(self,'无法导入','请先导入已有工作区作为目标。'); return
-        path,_=QFileDialog.getOpenFileName(self,'导入方案包','','方案包 (*.json)')
-        if not path: return
-        try:
-            source=Path(path)
-            if source.stat().st_size>MAX_BYTES: raise ValueError('方案包过大')
-            kind,metadata,data=import_pack(source.read_text(encoding='utf-8-sig'))
-            if kind=='all':
-                merged=apply_bundle(self.workspace.data,data)
-                self.checkpoint(); self.workspace.data=merged; self.refresh_plans()
-            else:
-                if not self.selected: raise ValueError('请选择目标方案')
-                source_name,cls,scene,rows=self.selected
-                if metadata.get('source')!=source_name or metadata.get('class')!=cls: raise ValueError('方案类型或职业不匹配')
-                sequence(data,16); self.checkpoint(); rows.clear(); rows.update(copy.deepcopy(data)); self.refresh_rows()
-        except (ValueError,OSError,TypeError) as e: QMessageBox.warning(self,'导入失败',str(e))
-    def share_dialog(self,title,code='',editable=False):
-        dialog=QDialog(self); dialog.setWindowTitle(title); dialog.resize(700,420); layout=QVBoxLayout(dialog)
-        layout.addWidget(QLabel('分享码使用原版格式；未知字段不能无损转换时请使用 JSON 整包。'))
-        text=QPlainTextEdit(); text.setPlainText(code); text.setReadOnly(not editable); layout.addWidget(text)
-        buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel); buttons.accepted.connect(dialog.accept); buttons.rejected.connect(dialog.reject); layout.addWidget(buttons)
-        return text.toPlainText() if dialog.exec()==QDialog.DialogCode.Accepted else None
-    def export_share_plan(self):
-        if not self.selected: return
-        try:
-            kind,cls,scene,rows=self.selected
-            if kind not in ('列表循环','优先级推荐'): raise ValueError('当前类型不支持单方案分享码')
-            source='manual' if kind=='列表循环' else 'apl'
-            names=(self.workspace.data.get('planNames') or {}).get(cls.split(':')[0],{}).get(source,{})
-            name=names.get(scene) or {'single':'方案一','multi':'方案二','third':'方案三'}.get(scene,'方案')
-            value={'schema':1,'class':cls.split(':')[0],'source':source,'name':name,'rows':copy.deepcopy(rows)}
-            self.share_dialog('方案分享码',dump_code('TEFPLAN',validate_plan(value)))
-        except (ValueError,TypeError,KeyError,RecursionError) as exc: QMessageBox.warning(self,'分享码不可用',str(exc))
-    def export_share_policy(self):
-        path,row=self.selected_row()
-        if not self.selected or not row: return
-        try:
-            value={'schema':1,'class':self.selected[1].split(':')[0],'strategies':copy.deepcopy(row.get('strategies') or {})}
-            self.share_dialog('策略分享码',dump_code('TEFPOLICY',validate_policy(value)))
-        except (ValueError,TypeError,KeyError,RecursionError) as exc: QMessageBox.warning(self,'分享码不可用',str(exc))
-    def make_bundle(self,cls):
-        name=cls.split(':')[0]; db=self.workspace.data
-        manual=(db.get('classProfiles') or {}).get(name+':base') or {}
-        apl=((db.get('apl') or {}).get('custom') or {}).get(name) or {}
-        if not isinstance(manual,dict) or not isinstance(apl,dict): raise ValueError('方案结构未知')
-        names=(db.get('planNames') or {}).get(name,{})
-        if not isinstance(names,dict): raise ValueError('方案名称结构未知')
-        result={'schema':1,'class':name,'plans':{'manual':{},'apl':{}}}
-        for source,group in (('manual',manual),('apl',apl)):
-            source_names=names.get(source,{})
-            if not isinstance(source_names,dict): raise ValueError('方案名称结构未知')
-            for scene in ('single','multi','third'):
-                result['plans'][source][scene]={'schema':1,'class':name,'source':source,
-                    'name':source_names.get(scene) or {'single':'方案一','multi':'方案二','third':'方案三'}[scene],
-                    'rows':copy.deepcopy(group.get(scene,{}) or {})}
-        maintenance=(db.get('maintenance') or {}).get(name)
-        if maintenance is not None:
-            if not isinstance(maintenance,dict) or not isinstance(maintenance.get('rows'),dict): raise ValueError('增益与紧急格式未知')
-            result['schema']=2; result['maintenance']={'rows':copy.deepcopy(maintenance['rows'])}
-        return validate_bundle(result)
-    def export_share_bundle(self):
-        if not self.selected: return
-        try: self.share_dialog('职业分享码',dump_code('TEFBUNDLE',self.make_bundle(self.selected[1])))
-        except (ValueError,TypeError,KeyError,AttributeError,RecursionError) as exc: QMessageBox.warning(self,'分享码不可用',str(exc))
-    def import_share(self):
-        if not self.selected: return
-        code=self.share_dialog('导入分享码',editable=True)
-        if code is None: return
-        try:
-            tag,value=load_code(code); kind,cls,scene,rows=self.selected
-            if value.get('class')!=cls.split(':')[0]: raise ValueError('分享码职业与目标不一致')
-            if tag=='TEFPLAN':
-                validate_plan(value); source='manual' if kind=='列表循环' else 'apl' if kind=='优先级推荐' else None
-                if value['source']!=source: raise ValueError('分享码类型与目标不一致')
-                names_root=self.workspace.data.get('planNames',{})
-                if not isinstance(names_root,dict) or not isinstance(names_root.get(cls.split(':')[0],{}),dict) or not isinstance(names_root.get(cls.split(':')[0],{}).get(source,{}),dict): raise ValueError('方案名称配置格式未知')
-                self.checkpoint(); rows.clear(); rows.update(copy.deepcopy(value['rows']))
-                names=self.workspace.data.setdefault('planNames',{}).setdefault(cls.split(':')[0],{}).setdefault(source,{})
-                names[scene]=value['name']; self.refresh_rows()
-            elif tag=='TEFPOLICY':
-                validate_policy(value); self.save_strategies(copy.deepcopy(value['strategies']))
-            elif tag=='TEFBUNDLE':
-                validate_bundle(value); name=cls.split(':')[0]; db=copy.deepcopy(self.workspace.data)
-                manual=db.setdefault('classProfiles',{}).setdefault(name+':base',{})
-                apl=db.setdefault('apl',{}).setdefault('custom',{}).setdefault(name,{})
-                names=db.setdefault('planNames',{}).setdefault(name,{})
-                if not all(isinstance(v,dict) for v in (manual,apl,names)): raise ValueError('目标方案结构未知')
-                for source,target in (('manual',manual),('apl',apl)):
-                    named=names.setdefault(source,{})
-                    if not isinstance(named,dict): raise ValueError('目标方案名称结构未知')
-                    for slot,plan in value['plans'][source].items(): target[slot]=copy.deepcopy(plan['rows']); named[slot]=plan['name']
-                if value['schema']==2:
-                    maintenance=db.setdefault('maintenance',{}).setdefault(name,{})
-                    if not isinstance(maintenance,dict): raise ValueError('目标增益配置结构未知')
-                    maintenance['rows']=copy.deepcopy(value['maintenance']['rows'])
-                self.checkpoint(); self.workspace.data=db; self.refresh_plans()
-            else: raise ValueError('分享码类型未知')
-        except (ValueError,TypeError,KeyError,AttributeError,RecursionError) as exc: QMessageBox.warning(self,'导入失败',str(exc))
     def discard(self):
         if self.guard(): self.workspace.discard(); self.history.clear(); self.future.clear(); self.refresh_plans()
     def checkpoint(self):
@@ -406,12 +253,39 @@ class Workbench(QMainWindow):
     def redo(self): self.restore(self.future,self.history)
     def restore(self,source,dest):
         if source: dest.append(copy.deepcopy(self.workspace.data)); self.workspace.data=source.pop(); self.refresh_plans()
+    def _remembered_plan(self,token):
+        if not token or not self.settings: return None
+        kind=self.settings.value(f'view/{token}/kind'); scene=self.settings.value(f'view/{token}/scene')
+        if kind and scene: return str(kind),token+':base',str(scene)
+        selected=(self.workspace.data or {}).get('selectedPlans',{}) if isinstance(self.workspace.data,dict) else {}
+        if isinstance(selected,dict):
+            for source,plan_kind in (('apl','优先级推荐'),('manual','列表循环')):
+                chosen=selected.get(source)
+                if isinstance(chosen,str): return plan_kind,token+':base',chosen
+        return None
+    def _remember_selected_view(self):
+        if not self.selected or not self.settings: return
+        kind,cls,scene,_=self.selected
+        if not isinstance(cls,str) or not cls.endswith(':base'): return
+        token=cls[:-5]
+        if token not in CLASSES.values(): return
+        self.settings.setValue(f'view/{token}/kind',kind)
+        self.settings.setValue(f'view/{token}/scene',scene)
+        self.settings.sync()
+    def _identity_summary(self):
+        live='未知' if self.current_class is None else self.current_class
+        historical='无' if self.historical_class is None else self.historical_class
+        browsing=('自动跟随 '+live if self.browse=='自动' and self.current_class else
+                  '自动（实时身份未知）' if self.browse=='自动' else str(self.browse))
+        character='未提供'  # Format 10 当前不包含角色身份令牌。
+        draft='未保存' if self.workspace.dirty else '已保存'
+        return f' · 角色身份 {character} · 实时职业 {live} · 历史职业 {historical} · 浏览 {browsing} · 草稿 {draft}'
     def change_class(self): self.browse=self.class_box.currentData(); self.refresh_plans(preserve=False)
     def refresh_plans(self,preserve=True):
         token=self.current_class if self.browse=='自动' else None if self.browse=='全部' else self.browse
         previous=tuple(self.selected[:3]) if preserve and self.selected else None
         scroll=self.plan_tree.verticalScrollBar().value(); selection=self.plan_tree.selectionModel(); blocked=selection.blockSignals(True)
-        self.plans=class_plans(self.workspace.plans(),token); self.selected=None; self.plan_model.clear(); self.row_model.removeRows(0,self.row_model.rowCount()); self.enable_editor(False)
+        self.plans=class_plans(self.workspace.plans(),token) if (self.browse!='自动' or token) else []; self.selected=None; self.plan_model.clear(); self.row_model.removeRows(0,self.row_model.rowCount()); self.enable_editor(False)
         for i,(kind,cls,scene,rows) in enumerate(self.plans):
             name=scene
             try:
@@ -424,6 +298,12 @@ class Workbench(QMainWindow):
         if previous:
             for i,plan in enumerate(self.plans):
                 if tuple(plan[:3])==previous: restored=self.plan_model.index(i,0); break
+        if not restored and not previous and self.browse=='自动' and token:
+            remembered=self._remembered_plan(token)
+            if remembered:
+                for i,plan in enumerate(self.plans):
+                    if tuple(plan[:3])==remembered: restored=self.plan_model.index(i,0); break
+            if not restored and self.plans: restored=self.plan_model.index(0,0)
         if restored and restored.isValid(): selection.setCurrentIndex(restored,selection.SelectionFlag.ClearAndSelect|selection.SelectionFlag.Rows)
         else: selection.clearSelection(); selection.setCurrentIndex(self.plan_model.index(-1,0),selection.SelectionFlag.Clear)
         self.plan_tree.verticalScrollBar().setValue(scroll if preserve else 0); selection.blockSignals(blocked)
@@ -433,6 +313,7 @@ class Workbench(QMainWindow):
     def select_plan(self,current,previous):
         i=current.data(Qt.ItemDataRole.UserRole) if current.isValid() else None
         self.selected=self.plans[i] if isinstance(i,int) and i<len(self.plans) else None
+        self._remember_selected_view()
         self._sync_loop_mode()
         self.refresh_rows(preserve=False)
         self.sync_dispatch_toggle()
@@ -1081,10 +962,14 @@ class Workbench(QMainWindow):
         if self.protection and self.protection.started: self.protection.observe_frame(None,None,False)
         self.observer.stop()
         self.latest_fields=None
+        previous_live=self.current_class
+        if previous_live: self.historical_class=previous_live
+        self.current_class=None
         while not self.observer.events.empty():
             try: self.observer.events.get_nowait()
             except queue.Empty: break
-        self.observe_action.setText('启动 Format 10 观察'); self.state.setText('观察已停止'); self.hud.update_state('DISCONNECTED',None)
+        self.observe_action.setText('启动 Format 10 观察'); self.state.setText('观察已停止'+self._identity_summary()); self.hud.update_state('DISCONNECTED',None)
+        if self.browse=='自动' and previous_live: self.refresh_plans(preserve=False)
         self.update_strategy_preview()
     def tick_maintenance(self,fields,actions):
         if self.maintenance_run.phase!='ARMED': return
@@ -1564,7 +1449,15 @@ class Workbench(QMainWindow):
                           ('／半自动键'+str(control.get('semi_key') or '未设置') if control.get('mode')=='semi' else '')
                           if control.get('quality')=='VALID' else ' · 游戏控制 '+control.get('reason','未知'))
         else: control_hint=''
-        self.state.setText(status+' · '+reason+control_hint); token=public_class(status,fields)
+        token=public_class(status,fields)
+        previous_live=self.current_class
+        if token:
+            self.current_class=token; self.historical_class=token
+        else:
+            if previous_live: self.historical_class=previous_live
+            self.current_class=None
+        if self.browse=='自动' and token!=previous_live: self.refresh_plans(preserve=False)
+        self.state.setText(status+' · '+reason+control_hint+self._identity_summary())
         self.update_maintenance_diagnostic(token, fields if status=='OBSERVING' else None)
         if self.protection and self.protection.started:
             identity=fields.get('采集帧身份') if status in ('VALID','OBSERVING') and isinstance(fields,dict) else None
@@ -1576,9 +1469,6 @@ class Workbench(QMainWindow):
             data={k:v for k,v in (fields or {}).items() if k!='动作目录'} if isinstance(fields,dict) else {}
             text='状态：'+status+'\n'+reason+'\n动作数量：'+str(len(fields.get('动作目录',[])) if isinstance(fields,dict) else '未知')+'\n'+str(data)
             if self.diag_text.toPlainText()!=text: self.diag_text.setPlainText(text)
-        if token and token!=self.current_class:
-            self.current_class=token
-            if self.browse=='自动': self.refresh_plans()
         actions=fields.get('动作目录',[]) if status in ('VALID','OBSERVING') and isinstance(fields,dict) else []
         signature=tuple((a.get('kind'),a.get('id'),a.get('name'),a.get('key')) for a in actions if isinstance(a,dict))
         if signature!=self.action_signature: self.actions=actions; self.action_signature=signature; self.refresh_library()

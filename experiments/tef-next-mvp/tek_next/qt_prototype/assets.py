@@ -1,5 +1,8 @@
 """复用实验资源清单和本地 BLP 转换；文件读取在后台，图标只在主线程创建。"""
 from pathlib import Path
+import ctypes
+import re
+import sys
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 from PySide6.QtGui import QColor, QIcon, QImage, QImageReader, QPainter, QPixmap, QPixmapCache
 from asset_manifest import read_manifest
@@ -20,11 +23,114 @@ class AssetService(QObject):
     failed=Signal(str)
     manifest_loaded=Signal(str)
     def __init__(self,root,parent=None):
-        super().__init__(parent); self.cache=Path(root)/'resource-cache'; self.mapping={}; self.generation=0; self.pending=set(); self.missing=set()
+        super().__init__(parent); self.base_cache=Path(root)/'resource-cache'; self.cache=self.base_cache/'unverified'; self.mapping={}; self.generation=0; self.pending=set(); self.missing=set()
+        self.game_root=None; self.local_identity=None; self.manifest_identity=None
         self.pool=QThreadPool(self); self.pool.setMaxThreadCount(1); self.signals=_Signals(self)
         self.signals.finished.connect(self._finished); self.signals.failed.connect(self.failed)
     def load_manifest(self,path): self.pool.start(_Job('manifest',_load_manifest,(path,),self.signals))
     def convert(self,path,file_id): self.pool.start(_Job('convert',convert_blp,(path,self.cache,file_id),self.signals))
+    @staticmethod
+    def _read_client_identity(root):
+        root=Path(root) if root else None
+        if not root: return None
+        directories=(root,root.parent,root.parent.parent)
+        for directory in directories:
+            flavor=directory/'.flavor.info'
+            if not flavor.is_file(): continue
+            try:
+                lines=flavor.read_text(encoding='utf-8-sig').splitlines()
+                names=[field.split('!',1)[0] for field in lines[0].split('|')] if lines else []
+                values=lines[1].split('|') if len(lines)>1 else []
+                product=dict(zip(names,values)).get('Product Flavor','').strip().lower()
+                if not re.fullmatch(r'[a-z0-9._-]{1,32}',product): continue
+                build=AssetService._read_executable_build(directory/'Wow.exe')
+                if build is None:
+                    build=AssetService._read_build_info(directory,product)
+                return product,build
+            except (OSError,UnicodeError,ValueError,TypeError):
+                continue
+        for directory in directories:
+            info=directory/'.build.info'
+            if not info.is_file(): continue
+            try:
+                lines=info.read_text(encoding='utf-8-sig').splitlines()
+                if len(lines)<2: continue
+                names=[field.split('!',1)[0] for field in lines[0].split('|')]
+                product_column=names.index('Product'); version_column=names.index('Version')
+                for line in lines[1:]:
+                    values=line.split('|')
+                    if max(product_column,version_column)>=len(values): continue
+                    product=values[product_column].strip().lower(); version=values[version_column].strip()
+                    if not re.fullmatch(r'[a-z0-9._-]{1,32}',product) or not re.fullmatch(r'[A-Za-z0-9._+-]{1,64}',version): continue
+                    build=re.search(r'(\d+)$',version)
+                    return product,build.group(1) if build else version
+            except (OSError,UnicodeError,ValueError,TypeError):
+                continue
+        return None
+    @staticmethod
+    def _read_build_info(directory,expected_product):
+        info=Path(directory)/'.build.info'
+        if not info.is_file(): return None
+        try:
+            lines=info.read_text(encoding='utf-8-sig').splitlines()
+            names=[field.split('!',1)[0] for field in lines[0].split('|')] if lines else []
+            product_column=names.index('Product'); version_column=names.index('Version')
+            for line in lines[1:]:
+                values=line.split('|')
+                if max(product_column,version_column)>=len(values): continue
+                product=values[product_column].strip().lower(); version=values[version_column].strip()
+                if product!=expected_product: continue
+                match=re.search(r'(\d+)$',version)
+                return match.group(1) if match else version
+        except (OSError,UnicodeError,ValueError,TypeError):
+            return None
+        return None
+    @staticmethod
+    def _read_executable_build(path):
+        path=Path(path)
+        if sys.platform!='win32' or not path.is_file(): return None
+        try:
+            version=ctypes.WinDLL('version',use_last_error=True)
+            size_call=version.GetFileVersionInfoSizeW
+            size_call.argtypes=[ctypes.c_wchar_p,ctypes.POINTER(ctypes.c_uint32)]
+            size_call.restype=ctypes.c_uint32
+            handle=ctypes.c_uint32()
+            size=size_call(str(path),ctypes.byref(handle))
+            if not size or size>4*1024*1024: return None
+            data=ctypes.create_string_buffer(size)
+            read_call=version.GetFileVersionInfoW
+            read_call.argtypes=[ctypes.c_wchar_p,ctypes.c_uint32,ctypes.c_uint32,ctypes.c_void_p]
+            read_call.restype=ctypes.c_int
+            if not read_call(str(path),0,size,ctypes.cast(data,ctypes.c_void_p)): return None
+            query_call=version.VerQueryValueW
+            query_call.argtypes=[ctypes.c_void_p,ctypes.c_wchar_p,ctypes.POINTER(ctypes.c_void_p),ctypes.POINTER(ctypes.c_uint32)]
+            query_call.restype=ctypes.c_int
+            pointer=ctypes.c_void_p(); length=ctypes.c_uint32()
+            data_pointer=ctypes.cast(data,ctypes.c_void_p)
+            if not query_call(data_pointer,'\\VarFileInfo\\Translation',ctypes.byref(pointer),ctypes.byref(length)) or length.value<4: return None
+            translation=ctypes.cast(pointer,ctypes.POINTER(ctypes.c_uint16*2)).contents
+            key='\\StringFileInfo\\%04x%04x\\FileVersion' % (translation[0],translation[1])
+            if not query_call(data_pointer,key,ctypes.byref(pointer),ctypes.byref(length)) or not pointer.value: return None
+            raw=ctypes.wstring_at(pointer.value)
+            numbers=re.findall(r'\d+',raw)
+            if len(numbers)<2 or any(len(part)>10 for part in numbers): return None
+            return str(int(numbers[-1]))
+        except (AttributeError,OSError,TypeError,ValueError,ctypes.ArgumentError):
+            return None
+    def _apply_identity(self,identity):
+        self.cache=self.base_cache/(identity[0]+'/'+identity[1] if identity and identity[1] else identity[0]+'/unverified' if identity else 'unverified')
+        self.cache.mkdir(parents=True,exist_ok=True)
+        self.generation+=1; self.pending.clear(); self.missing.clear()
+        self.changed.emit()
+    def set_game_root(self,root):
+        self.game_root=Path(root) if root else None
+        self.local_identity=self._read_client_identity(self.game_root)
+        if self.manifest_identity and self.local_identity and self.manifest_identity!=self.local_identity:
+            self.mapping={}; self._apply_identity(self.local_identity)
+            self.failed.emit('资源清单版本与所选游戏目录不一致，已停止使用该清单。')
+            return False
+        self._apply_identity(self.manifest_identity or self.local_identity)
+        return True
     def _finished(self,kind,result):
         if kind=='icon':
             key,image=result; self.pending.discard(key)
@@ -34,6 +140,15 @@ class AssetService(QObject):
         if kind=='manifest':
             path=None
             if isinstance(result,tuple): path,result=result
+            identity=result.get('client') if isinstance(result,dict) else None
+            manifest_identity=(str(identity['product']).lower(),str(identity['build'])) if isinstance(identity,dict) else None
+            if manifest_identity and self.local_identity and manifest_identity!=self.local_identity:
+                self.mapping={}; self.manifest_identity=manifest_identity
+                self._apply_identity(self.local_identity)
+                self.failed.emit('资源清单版本与所选游戏目录不一致，已停止使用该清单。')
+                return
+            self.manifest_identity=manifest_identity
+            self._apply_identity(self.manifest_identity or self.local_identity)
             mapping={}
             for entry in result['entries']:
                 if entry.get('quality')=='PUBLIC' and entry.get('fileDataID'):

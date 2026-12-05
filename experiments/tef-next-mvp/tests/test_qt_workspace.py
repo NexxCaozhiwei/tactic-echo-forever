@@ -204,7 +204,7 @@ def test_list_loop_mode_is_saved_only_to_workspace_draft(app,tmp_path):
     import copy
     w=Workbench(tmp_path,observe=False)
     w.workspace.data={'classProfiles':{'MAGE:base':{'single':{1:{'spellID':101}}}},'loopMode':'none','loop':False}
-    w.workspace.saved=copy.deepcopy(w.workspace.data); w.refresh_plans()
+    w.workspace.saved=copy.deepcopy(w.workspace.data); w.browse='全部'; w.refresh_plans()
     w.plan_tree.setCurrentIndex(w.plan_model.index(0,0))
     assert w.sequence_loop.isEnabled() and w.sequence_loop.currentData()=='none'
     w.sequence_loop.setCurrentIndex(w.sequence_loop.findData('combat'))
@@ -293,11 +293,41 @@ def test_other_class_does_not_show_current_class_actions(app,tmp_path):
     w.refresh_library(); assert w.library_model.rowCount()==0
     w.close()
 
+def test_live_profession_restores_per_class_plan_and_disconnect_clears_live_identity(app,tmp_path):
+    import copy, queue, threading
+    from types import SimpleNamespace
+    data={
+        'classProfiles':{
+            'MAGE:base':{'single':{1:{'spellID':10157}}},
+            'PALADIN:base':{'single':{1:{'spellID':20271}}},
+        },
+        'apl':{'custom':{'MAGE':{'multi':{1:{'spellID':133}}}}},
+        'selectedPlans':{'apl':'multi'},
+        'enabledPlans':{'apl':{'multi':False}},
+    }
+    w=Workbench(tmp_path,observe=False); w.workspace.data=copy.deepcopy(data); w.workspace.saved=copy.deepcopy(data); w.workspace.reference=copy.deepcopy(data)
+    w.settings.setValue('view/MAGE/kind','优先级推荐'); w.settings.setValue('view/MAGE/scene','multi')
+    w.settings.setValue('view/PALADIN/kind','列表循环'); w.settings.setValue('view/PALADIN/scene','single')
+    w.observer=SimpleNamespace(events=queue.Queue(),stop_event=threading.Event(),thread=None)
+    w.observer.events.put(('OBSERVING','正常',{'职业':8,'动作目录':[]})); w.poll()
+    assert w.current_class=='MAGE' and w.selected[:3]==('优先级推荐','MAGE:base','multi')
+    assert w.priority_active is False and w.protection is None
+    w.observer.events.put(('OBSERVING','正常',{'职业':2,'动作目录':[]})); w.poll()
+    assert w.current_class=='PALADIN' and w.selected[:3]==('列表循环','PALADIN:base','single')
+    w.observer.events.put(('OBSERVING','正常',{'职业':8,'动作目录':[]})); w.poll()
+    assert w.current_class=='MAGE' and w.selected[:3]==('优先级推荐','MAGE:base','multi')
+    w.observer.events.put(('DISCONNECTED','未连接',None)); w.poll()
+    assert w.current_class is None and w.historical_class=='MAGE'
+    assert w.selected is None and w.plan_model.rowCount()==0
+    assert '角色身份 未提供' in w.state.text() and '实时职业 未知' in w.state.text()
+    assert w.priority_active is False and w.workspace.data==data
+    w.observer=None; w.close()
+
 def test_assets_use_local_cache_and_conflicting_ids_fall_back(app,tmp_path):
     from PySide6.QtCore import QEventLoop, QTimer
     from PySide6.QtGui import QPixmap, QColor
     from qt_prototype.assets import AssetService
-    service=AssetService(tmp_path); service.cache.mkdir()
+    service=AssetService(tmp_path); service.cache.mkdir(parents=True)
     image=QPixmap(32,32); image.fill(QColor('red')); assert image.save(str(service.cache/'123.png'))
     service._finished('manifest',{'entries':[{'quality':'PUBLIC','category':'spell','objectID':10157,'fileDataID':123}]})
     loop=QEventLoop(); service.changed.connect(loop.quit); service.icon('spell',10157); QTimer.singleShot(3000,loop.quit); loop.exec()
@@ -317,6 +347,38 @@ def test_asset_manifest_is_loaded_asynchronously(app,tmp_path):
     service.failed.connect(lambda reason:(result.append(reason),loop.quit()))
     service.load_manifest(source); QTimer.singleShot(3000,loop.quit); loop.exec()
     assert result==[str(source)] and service.mapping[('spell',133)]==135812 and service.close()
+
+def test_asset_cache_is_separated_by_casc_product_and_build(app,tmp_path):
+    from qt_prototype.assets import AssetService
+    first=tmp_path/'game-a'/'_forever_'; second=tmp_path/'game-b'/'_forever_'
+    first.mkdir(parents=True); second.mkdir(parents=True)
+    header='Branch!STRING:0|Version!STRING:0|Product!STRING:0'
+    (first.parent/'.build.info').write_text(header+'\ncn|12.1.7.71319|wow\n',encoding='utf8')
+    (second.parent/'.build.info').write_text(header+'\ncn|12.1.7.71320|wow\n',encoding='utf8')
+    service=AssetService(tmp_path/'workspace')
+    assert service.set_game_root(first) is True
+    cache_a=service.cache
+    assert cache_a.parts[-2:]==('wow','71319')
+    assert service.set_game_root(second) is True
+    cache_b=service.cache
+    assert cache_b.parts[-2:]==('wow','71320') and cache_a!=cache_b
+    errors=[]; service.failed.connect(errors.append)
+    service._finished('manifest',{'client':{'product':'wow','build':71319},'entries':[{'quality':'PUBLIC','category':'spell','objectID':133,'fileDataID':135812}]})
+    assert not service.mapping and errors and '不一致' in errors[-1]
+    assert service.cache==cache_b and service.close()
+
+def test_forever_flavor_identity_does_not_inherit_retail_build(app,tmp_path,monkeypatch):
+    from qt_prototype.assets import AssetService
+    forever=tmp_path/'_forever_'; forever.mkdir()
+    (forever/'.flavor.info').write_text('Product Flavor!STRING:0\nwowf\n',encoding='utf8')
+    (forever/'Wow.exe').write_bytes(b'placeholder')
+    (tmp_path/'.build.info').write_text('Branch!STRING:0|Version!STRING:0|Product!STRING:0\ncn|12.1.7.71319|wow\n',encoding='utf8')
+    monkeypatch.setattr(AssetService,'_read_executable_build',staticmethod(lambda _path:'71309'))
+    assert AssetService._read_client_identity(forever)==('wowf','71309')
+    service=AssetService(tmp_path/'workspace')
+    assert service.set_game_root(forever) is True
+    assert service.cache.parts[-2:]==('wowf','71309')
+    assert service.close()
 
 def test_hud_scale_and_mode_persist_separately(app,tmp_path):
     w=Workbench(tmp_path,observe=False); w.hud_mini.setChecked(True); w.hud.set_scale(1.5)
@@ -696,7 +758,7 @@ def test_priority_combat_transition_resets_only_combat_scoped_counts(app,tmp_pat
     w.close()
 
 def test_game_config_auto_discovery_and_shortcuts_are_scoped_to_skill_tree(app,tmp_path,monkeypatch):
-    import qt_prototype.workbench as module
+    import qt_prototype.project_transfer as module
     path=tmp_path/'WTF'/'Account'/'account'/'SavedVariables'/'Tactic Echo Forever.lua'
     path.parent.mkdir(parents=True); path.write_text('TEF_DB = {}',encoding='utf8')
     monkeypatch.setattr(module,'game_roots',lambda configured=None:[tmp_path])
@@ -721,6 +783,6 @@ def test_observation_stop_discards_old_frames_and_disarms_pending_experiment(app
     w=Workbench(tmp_path,observe=False); observer=Observer(); observer.events.put(('VALID','old',{})); w.observer=observer
     w.maintenance_run.phase='ARMED'; w.toggle_observation()
     assert observer.stop_event.is_set() and observer.events.empty() and w.maintenance_run.phase=='STOPPED'
-    assert w.state.text()=='观察已停止'
+    assert w.state.text().startswith('观察已停止') and '实时职业 未知' in w.state.text()
     w.toggle_observation(); assert observer.started==1 and not observer.stop_event.is_set()
     w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()

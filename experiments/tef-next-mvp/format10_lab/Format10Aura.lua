@@ -1,31 +1,47 @@
 local _,lab=...
--- 固定观察项复用已验证的原生容器；受限值只由客户端控件绘制。
-local slots={
+-- 原生光环容器只负责游戏内观察显示；本模块不把其视觉结果转成外部输入资格。
+local defaults={
  {10157,"HELPFUL"},{10220,"HELPFUL"},{22783,"HELPFUL"},
  {460939,"HELPFUL"},{10937,"HELPFUL"},{14818,"HELPFUL"},
  {400670,"HELPFUL"},{400589,"HELPFUL"},{12536,"HELPFUL"},
  {400573,"HARMFUL"},{400625,"HELPFUL",3},
 }
 local M={}; lab.Format10Aura=M
-local host,containers,buttons,bases,ready,attempted=nil,{},{},{},false,false
+local host,containers,buttons,bases,bars=nil,{},{},{},{}
+local slots,ready,attempted=defaults,false,false
 local unit=0
 local planRevision=nil
-local created=0
+local failureReason=nil
+local function copyRow(row)
+ if not row then return nil end
+ return {row[1],row[2],row[3],enabled=row.enabled,unit=row.unit,mode=row.mode}
+end
+local function supported(row)
+ return row and row.enabled~=false and (row.unit==nil or row.unit=="player")
+  and (row.mode==nil or row.mode=="presence" or row.mode=="threshold")
+end
 local function synchronize()
  if not lab.ActiveObservationPlan then return true end
  local ok,plan=pcall(lab.ActiveObservationPlan.current,TEF10DB)
  if not ok or not plan then
-  ready=false; if host then host:Hide() end; return false
+  ready=false; attempted=false
+  if host then host:Hide() end
+  return false
  end
  local revision=lab.ActiveObservationPlan.revision
  if planRevision~=revision then
   local rows={}
   for _,entry in ipairs(plan.entries) do if entry.kind=="aura" then
-   if entry.index>16 then ready=false; if host then host:Hide() end; return false end
+   if entry.index>16 then
+    ready=false; attempted=true; failureReason="光环槽索引超出 16 槽范围"
+    if host then host:Hide() end
+    return false
+   end
    local r=entry.row
    rows[entry.index]={r.spellID,r.filter,r.threshold,enabled=entry.enabled,unit=r.unit,mode=r.mode}
   end end
-  slots=rows; planRevision=revision; ready=false; attempted=false
+  slots=rows; planRevision=revision; ready=false; attempted=false; failureReason=nil
+  -- 只隐藏宿主。容器 API 可能受战斗保护，实际重配统一延迟到脱战。
   if host then host:Hide() end
  end
  return true
@@ -40,78 +56,130 @@ local function outsideCombat()
  local checked,secret=pcall(issecretvalue,value)
  return checked and secret==false and value==false
 end
+local function ensureBase(index)
+ local base=bases[index]
+ if not base then
+  base=host:CreateTexture(nil,"BACKGROUND"); bases[index]=base
+  base:SetColorTexture(188/255,204/255,76/255,1)
+ end
+ position(base,index); base:Show()
+end
+local function hideSlot(index)
+ local container=containers[index]
+ if container then
+  pcall(container.SetAuraSlotEnabled,container,"tef10_aura_"..index,false)
+  pcall(container.SetEnabled,container,false); pcall(container.Hide,container)
+ end
+ if buttons[index] then pcall(buttons[index].Hide,buttons[index]) end
+ if bases[index] then pcall(bases[index].Hide,bases[index]) end
+end
+local function initializeButton(index,button)
+ buttons[index]=button
+ button:EnableMouse(false); position(button,index)
+ local icon=button:GetIcon(); if icon then icon:Hide() end
+ local texture=button:CreateTexture(nil,"OVERLAY"); texture:SetAllPoints(button)
+ texture:SetColorTexture(72/255,182/255,85/255,1)
+ local bar=CreateFrame("StatusBar",nil,button); bar:SetAllPoints(button)
+ bar:SetStatusBarTexture("Interface/Buttons/WHITE8X8")
+ bar:SetStatusBarColor(72/255,182/255,85/255,1)
+ bar:SetFillStyle(Enum.StatusBarFillStyle.StandardNoRangeFill)
+ bars[index]=bar
+ if type(button.SetApplicationBar)~="function" then error("光环应用数显示不可用") end
+ button:SetApplicationBar(bar,{minApplications=1,maxApplications=1})
+end
+local function addContainer(index,row)
+ local container=CreateFrame("AuraContainer",nil,host,"CustomAuraContainerTemplate")
+ containers[index]=container
+ container:SetAllPoints(host); container:SetUnit("player")
+ container:AddAuraSlot("tef10_aura_"..index,row[2],{
+  candidateFilters={includeSpellIDs={[row[1]]=true}},
+  sortMethod=AuraContainerSortMethod.ExpirationOnly,
+  sortDirection=AuraContainerSortDirection.Reverse,
+  initializeFrame=function(button) initializeButton(index,button) end,
+ })
+ if not buttons[index] then error("原生光环槽未创建显示控件") end
+end
+local function configureSlot(index,row)
+ local container=containers[index]
+ if not container then
+  addContainer(index,row)
+  container=containers[index]
+ else
+  local key="tef10_aura_"..index
+  if type(container.SetAuraSlotCandidateFilters)~="function"
+   or type(container.SetAuraSlotFilterString)~="function"
+   or type(container.SetAuraSlotEnabled)~="function" then error("原生光环槽不支持安全重配") end
+  local filterOK=pcall(container.SetAuraSlotFilterString,container,key,row[2])
+  local candidateOK=pcall(container.SetAuraSlotCandidateFilters,container,key,{includeSpellIDs={[row[1]]=true}})
+  if not filterOK or not candidateOK then error("原生光环槽身份更新失败") end
+ end
+ local button=buttons[index]
+ if not button or not bars[index] then error("原生光环槽显示控件缺失") end
+ local threshold=row[3] or 1
+ button:SetApplicationBar(bars[index],{minApplications=threshold,maxApplications=threshold})
+ local ok=pcall(container.SetAuraSlotEnabled,container,"tef10_aura_"..index,true)
+ if not ok then error("原生光环槽启用失败") end
+ container:SetEnabled(true); container:Show()
+ if type(container.UpdateAllAuras)~="function" then error("光环刷新不可用") end
+ container:UpdateAllAuras()
+ ensureBase(index)
+end
 function M.layout(parent,cell,live)
  if not host then host=CreateFrame("Frame",nil,parent); host:SetAllPoints(parent); host:EnableMouse(false) end
  unit=cell
  for i,base in pairs(bases) do position(base,i) end
- for i,items in pairs(buttons) do for _,button in ipairs(items) do position(button,i) end end
- if live then host:Show() else host:Hide() end
+ for i,button in pairs(buttons) do position(button,i) end
+ if live and ready then host:Show() else host:Hide() end
 end
 function M.prepare()
  if not synchronize() then return end
  if ready or attempted or not host or not outsideCombat() then return end
  attempted=true
- for _,c in ipairs(containers) do pcall(c.SetEnabled,c,false); pcall(c.Hide,c) end
- for _,t in pairs(bases) do pcall(t.Hide,t) end
- containers,buttons,bases={},{},{}
- local ok=pcall(function()
+ local ok,why=pcall(function()
   local load=C_AddOns and C_AddOns.LoadAddOn or LoadAddOn
   if type(load)~="function" then error("无原生光环容器加载器") end
   local loaded,reason=load("Blizzard_AuraContainer")
   if not loaded and reason~="ALREADY_LOADED" then error("原生光环容器不可用") end
-  for i,row in ipairs(slots) do
-   local index=i
-   if row.enabled~=false and (row.unit==nil or row.unit=="player") and (row.mode==nil or row.mode=="presence" or row.mode=="threshold") then
-   if created>=128 then error("原生容器数量达到上限") end
-   created=created+1
-   local container=CreateFrame("AuraContainer",nil,host,"CustomAuraContainerTemplate")
-   containers[#containers+1]=container; container:SetAllPoints(host); container:SetUnit("player")
-   container:AddAuraSlot("tef10_aura_"..i,row[2],{
-    candidateFilters={includeSpellIDs={[row[1]]=true}},
-    sortMethod=AuraContainerSortMethod.ExpirationOnly,sortDirection=AuraContainerSortDirection.Reverse,
-    initializeFrame=function(button)
-     buttons[index]=buttons[index] or {}; buttons[index][#buttons[index]+1]=button
-     button:EnableMouse(false); position(button,index)
-     local icon=button:GetIcon(); if icon then icon:Hide() end
-     local t=button:CreateTexture(nil,"OVERLAY"); t:SetAllPoints(button)
-     if row[3] then
-      t:SetColorTexture(188/255,204/255,76/255,1)
-      local bar=CreateFrame("StatusBar",nil,button); bar:SetAllPoints(button)
-      bar:SetStatusBarTexture("Interface/Buttons/WHITE8X8"); bar:SetStatusBarColor(72/255,182/255,85/255,1)
-      bar:SetFillStyle(Enum.StatusBarFillStyle.StandardNoRangeFill)
-      button:SetApplicationBar(bar,{minApplications=row[3],maxApplications=row[3]})
-     else t:SetColorTexture(72/255,182/255,85/255,1) end
-    end})
-   container:SetEnabled(true)
-   if type(container.UpdateAllAuras)~="function" then error("光环刷新不可用") end
-   container:UpdateAllAuras()
-   end
+  for i=1,16 do
+   local row=slots[i]
+   if supported(row) then configureSlot(i,row) else hideSlot(i) end
   end
  end)
  if not ok then
-  for _,c in ipairs(containers) do pcall(c.SetEnabled,c,false); pcall(c.Hide,c) end
-  print("TEF Format 10：原生光环初始化失败，观察值保持未知，请脱战重载。")
+  ready=false; failureReason=tostring(why)
+  for i=1,16 do hideSlot(i) end
+  if host then host:Hide() end
+  print("TEF Format 10：原生光环配置失败，状态保持未知；脱战后可重试。")
  else
-  for i,row in ipairs(slots) do
-   if row.enabled~=false and (row.unit==nil or row.unit=="player") and (row.mode==nil or row.mode=="presence" or row.mode=="threshold") then
-    local t=host:CreateTexture(nil,"BACKGROUND"); bases[i]=t; position(t,i)
-    t:SetColorTexture(188/255,204/255,76/255,1)
-   end
-  end
-  ready=true; host:Show()
+  ready=true; failureReason=nil; if host then host:Show() end
  end
+end
+function M.retry()
+ attempted=false; ready=false
+ if host then host:Hide() end
+end
+function M.snapshot()
+ local created,active=0,0
+ for i=1,16 do
+  if containers[i] then created=created+1 end
+  if supported(slots[i]) then active=active+1 end
+ end
+ return {created=created,active=active,capacity=16,ready=ready,reason=failureReason,revision=planRevision}
 end
 function M.write(payload)
  M.prepare()
  for i=0,15 do for j=1,15 do payload[960+16*i+j]=0 end end
- for i,row in ipairs(slots) do
-  local base=960+16*(i-1)
-  payload[base+1]=1; payload[base+2]=row.enabled==false and 0 or 1; payload[base+3]=0
-  payload[base+4]=(row[2]=="HARMFUL" and 2 or 0)+(row[3] and 4 or 0)
-  local supported=(row.unit==nil or row.unit=="player") and (row.mode==nil or row.mode=="presence" or row.mode=="threshold")
-  payload[base+5]=row.enabled==false and 1 or not supported and 2 or ready and 9 or 4
-  payload[base+6]=math.floor(row[1]/65536)%256; payload[base+7]=math.floor(row[1]/256)%256; payload[base+8]=row[1]%256
-  payload[base+12]=row[3] or 0
+ for i=1,16 do
+  local row=slots[i]
+  if row then
+   local base=960+16*(i-1)
+   payload[base+1]=1; payload[base+2]=row.enabled==false and 0 or 1; payload[base+3]=0
+   payload[base+4]=(row[2]=="HARMFUL" and 2 or 0)+(row[3] and 4 or 0)
+   local isSupported=(row.unit==nil or row.unit=="player") and (row.mode==nil or row.mode=="presence" or row.mode=="threshold")
+   payload[base+5]=row.enabled==false and 1 or not isSupported and 2 or ready and 9 or 4
+   payload[base+6]=math.floor(row[1]/65536)%256; payload[base+7]=math.floor(row[1]/256)%256; payload[base+8]=row[1]%256
+   payload[base+12]=row[3] or 0
+  end
  end
  payload[28+1]=ready and 1 or 0 -- 零基 28：原生观察区可用性
 end

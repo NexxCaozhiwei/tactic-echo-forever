@@ -25,12 +25,21 @@ TEF_StateLabDB = {
     assert result["entries"][0]["fileDataID"]==135812
     assert result["partial"] is False
 
+def test_reads_format10_versioned_manifest_and_client_identity(tmp_path):
+    path=tmp_path/"TEF10.lua"
+    path.write_text('''TEF10DB={assetManifest={schemaVersion=2,partial=false,
+ client={product="wow",build=71319,version="12.1.7"},entries={{category="spell",objectID=133,
+ fileDataID=135812,source="ActionCatalog",quality="PUBLIC"}}}}''',encoding="utf-8")
+    result=read_manifest(path)
+    assert result["schemaVersion"]==2 and result["client"]=={"product":"wow","build":71319,"version":"12.1.7"}
+
 
 @pytest.mark.parametrize("content",[
     'TEF_StateLabDB = {}; os.execute("evil")',
     'TEF_StateLabDB = {assetManifest = function() end}',
     'TEF_StateLabDB = {assetManifest = {schemaVersion=1,partial=false,entries={{category="spell",objectID=133,source="ActionCatalog",quality="PUBLIC",body="bad"}}}}',
     'TEF_StateLabDB = {assetManifest = {schemaVersion=1,partial=false,entries={{category="spell",objectID=133,source="ActionCatalog",quality="PUBLIC"}}}}',
+    'TEF10DB = {assetManifest = {schemaVersion=2,partial=false,client={product="wow",build="71319"},entries={}}}',
 ])
 def test_rejects_code_unknown_fields_and_incomplete_public_values(tmp_path,content):
     path=tmp_path/"TEF_State_Lab.lua"
