@@ -20,6 +20,7 @@ end
 function C.invalidate() C.dirty=true end
 function C.discover(force)
  if not force and not C.dirty and C.result then return C.result end
+ if lab.Performance then lab.Performance.count("CDM目录扫描",1) end
  local result={rows={},partial=false,categories={}}
  if type(C_CooldownViewer)~="table" or type(C_CooldownViewer.GetCooldownViewerCategorySet)~="function"
   or type(C_CooldownViewer.GetCooldownViewerCooldownInfo)~="function" then
@@ -28,6 +29,7 @@ function C.discover(force)
   for category=0,3 do
    local state={category=category,quality="PUBLIC",count=0}; result.categories[category+1]=state
    local ok,raw=pcall(C_CooldownViewer.GetCooldownViewerCategorySet,category,true)
+   if lab.Performance then lab.Performance.count("CDM分类目录API",1) end
    local list=ok and public(raw,"table")
    local measured,count=pcall(function() return list and #list end)
    if not measured or not count or count>128 then state.quality="UNKNOWN"; result.partial=true
@@ -39,6 +41,7 @@ function C.discover(force)
      elseif not seen[cooldown] then
       seen[cooldown]=true
       local good,rawInfo=pcall(C_CooldownViewer.GetCooldownViewerCooldownInfo,cooldown)
+      if lab.Performance then lab.Performance.count("CDM条目身份API",1) end
       local info=good and public(rawInfo,"table")
       local spell
       if info then local valid,value=pcall(function() return info.spellID end); if valid then spell=id(value) end end

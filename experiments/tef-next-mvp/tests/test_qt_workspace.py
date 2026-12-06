@@ -293,7 +293,7 @@ def test_other_class_does_not_show_current_class_actions(app,tmp_path):
     w.refresh_library(); assert w.library_model.rowCount()==0
     w.close()
 
-def test_live_profession_restores_per_class_plan_and_disconnect_clears_live_identity(app,tmp_path):
+def test_live_profession_restores_per_class_plan_and_disconnect_keeps_historical_editing(app,tmp_path):
     import copy, queue, threading
     from types import SimpleNamespace
     data={
@@ -318,8 +318,8 @@ def test_live_profession_restores_per_class_plan_and_disconnect_clears_live_iden
     assert w.current_class=='MAGE' and w.selected[:3]==('优先级推荐','MAGE:base','multi')
     w.observer.events.put(('DISCONNECTED','未连接',None)); w.poll()
     assert w.current_class is None and w.historical_class=='MAGE'
-    assert w.selected is None and w.plan_model.rowCount()==0
-    assert '角色身份 未提供' in w.state.text() and '实时职业 未知' in w.state.text()
+    assert w.plan_model.rowCount()>0 and w.selected is not None and w.selected[1].startswith('MAGE:')
+    assert '实时身份未知' in w.state.text() and '角色身份 未提供' in w.state.text() and '实时职业 未知' in w.state.text()
     assert w.priority_active is False and w.workspace.data==data
     w.observer=None; w.close()
 
@@ -367,6 +367,17 @@ def test_asset_cache_is_separated_by_casc_product_and_build(app,tmp_path):
     assert not service.mapping and errors and '不一致' in errors[-1]
     assert service.cache==cache_b and service.close()
 
+def test_asset_game_root_selection_waits_for_ui_signal_subscribers(app,tmp_path,monkeypatch):
+    from qt_prototype.assets import AssetService
+    forever=tmp_path/'_forever_'; forever.mkdir()
+    (forever/'.flavor.info').write_text('Product Flavor!STRING:0\nwowf\n',encoding='utf8')
+    (forever/'Wow.exe').write_bytes(b'placeholder')
+    monkeypatch.setattr(AssetService,'_read_executable_build',staticmethod(lambda _path:'71309'))
+    service=AssetService(tmp_path/'workspace')
+    assert service.set_game_root(forever) is True
+    assert service.pool.activeThreadCount()==0
+    assert service.close()
+
 def test_forever_flavor_identity_does_not_inherit_retail_build(app,tmp_path,monkeypatch):
     from qt_prototype.assets import AssetService
     forever=tmp_path/'_forever_'; forever.mkdir()
@@ -379,6 +390,27 @@ def test_forever_flavor_identity_does_not_inherit_retail_build(app,tmp_path,monk
     assert service.set_game_root(forever) is True
     assert service.cache.parts[-2:]==('wowf','71309')
     assert service.close()
+
+def test_spellbook_library_filters_profession_and_shows_public_learned_status(app,tmp_path):
+    w=Workbench(tmp_path,observe=False); w.browse='MAGE'; w.current_class='MAGE'
+    w.spellbook_catalogs=[
+        {'modified':20,'snapshot':{'class':'MAGE','status':'PUBLIC','capturedAt':1796534400,
+            'character':{'name':'法师甲','realm':'永恒'},'rows':[
+                {'spellID':10157,'name':'奥术智慧','skillLine':'法师','learned':True,'passive':False,'lowRank':False,'quality':'PUBLIC'},
+                {'spellID':10161,'name':'冰锥术','skillLine':'法师','learned':False,'passive':False,'lowRank':False,'quality':'PUBLIC'}]}},
+        {'modified':30,'snapshot':{'class':'PALADIN','status':'PUBLIC','capturedAt':1796534400,
+            'character':{'name':'圣骑士乙','realm':'永恒'},'rows':[{'spellID':20271,'name':'审判','skillLine':'圣骑士','learned':True,'passive':False,'lowRank':False,'quality':'PUBLIC'}]}}
+    ]
+    w.library_source.setCurrentIndex(w.library_source.findData('spellbook'))
+    assert w.spellbook_rows[0]['spellID']==10157
+    assert w.library_model.rowCount()==2
+    assert '法术书' in w.library_model.item(0).text() and '已学' in w.library_model.item(0).text()
+    assert '未学' in w.library_model.item(1).text()
+    assert '角色身份未提供' in w.library_status.text()
+    w.browse='PALADIN'; w.refresh_library()
+    assert [row['spellID'] for row in w.spellbook_rows]==[20271]
+    assert w.library_model.rowCount()==1 and '审判' in w.library_model.item(0).text()
+    w.close()
 
 def test_hud_scale_and_mode_persist_separately(app,tmp_path):
     w=Workbench(tmp_path,observe=False); w.hud_mini.setChecked(True); w.hud.set_scale(1.5)

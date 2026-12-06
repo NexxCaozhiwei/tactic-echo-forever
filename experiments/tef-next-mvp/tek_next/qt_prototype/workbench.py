@@ -3,12 +3,13 @@ import copy
 import queue
 import time
 import uuid
+from datetime import datetime
 from pathlib import Path
 from PySide6.QtCore import Qt, QTimer, QSortFilterProxyModel, QSettings
 from PySide6.QtGui import QAction, QKeySequence, QShortcut, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QFormLayout,
-    QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton, QSpinBox, QSplitter,
-    QTreeView, QVBoxLayout, QWidget, QDoubleSpinBox, QInputDialog, QPlainTextEdit, QDockWidget, QScrollArea, QToolButton)
+    QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton, QSpinBox, QSplitter, QDialog, QDialogButtonBox,
+    QTreeView, QVBoxLayout, QWidget, QDoubleSpinBox, QInputDialog, QPlainTextEdit, QDockWidget, QScrollArea, QToolButton, QProgressDialog)
 from bridge import Observer, key_label, library as plan_library
 from plan_model import set_fields, set_behavior, set_internal_cd, replace_group, replace_strategies, sequence
 from .condition_dialog import ConditionDialog, KINDS
@@ -16,6 +17,7 @@ from .hud import ObservationHud
 from .drag_tree import DragTree
 from .inline_condition import InlineCondition
 from .assets import AssetService
+from .performance import RuntimePerformance
 from workspace_context import CLASSES, class_plans, public_class
 from .theme import STYLE
 from .workspace import Workspace
@@ -33,6 +35,9 @@ from maintenance_diagnostics import trace_maintenance
 from list_loop import ListLoopRun
 from trigger_policy import TriggerPolicyState
 
+def _metric_text(value):
+    return '未知' if type(value) not in (int,float) else f'{value:.3f}'
+
 class Workbench(ProjectTransferActions,QMainWindow):
     def __init__(self,root,observe=True):
         super().__init__(); self.root=Path(root); self.workspace=Workspace(self.root/'workspace.json')
@@ -46,28 +51,59 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.priority_combat_state=None; self.priority_combat_session=None
         self.dispatch_kind='priority'; self.sequence_run=ListLoopRun(); self.sequence_last_block=None
         self.cast_history=CastHistory()
-        self.observer=Observer(self.root/'logs',protocol=10) if observe else None; self.assets=AssetService(self.root,self)
-        self.setWindowTitle('TEK Next Qt · 迁移候选'); self.resize(1280,800); self.setStyleSheet(STYLE)
+        self.spellbook_catalogs=[]; self.spellbook_rows=[]; self.spellbook_snapshot=None; self.resource_progress=None
+        self.performance=RuntimePerformance(self.root/'logs')
+        self.observer=Observer(self.root/'logs',protocol=10,performance=self.performance) if observe else None; self.assets=AssetService(self.root,self)
+        self.setWindowTitle('TEK Next Qt · 迁移候选'); self.resize(1180,760); self.setStyleSheet(STYLE)
         self.settings=QSettings(str(self.root/'layout.ini'),QSettings.Format.IniFormat)
         self.game_root=self.settings.value('game/root','')
         if self.game_root: self.assets.set_game_root(self.game_root)
         self._build(); self.refresh_plans()
         self.icon_timer=QTimer(self); self.icon_timer.setSingleShot(True); self.icon_timer.timeout.connect(self.update_icons)
         self.assets.changed.connect(self.queue_icon_refresh); self.assets.failed.connect(lambda reason:self.statusBar().showMessage('资源处理失败：'+reason,10000))
-        self.assets.manifest_loaded.connect(lambda path:self.settings.setValue('assets/manifest',path))
+        self.assets.manifest_loaded.connect(self.on_manifest_loaded)
+        self.assets.spellbooks_ready.connect(self.on_spellbooks_ready)
+        self.assets.performance_ready.connect(self.on_performance_ready)
+        self.assets.sync_progress.connect(self.on_resource_sync_progress)
+        self.assets.sync_finished.connect(self.on_resource_sync_finished)
+        self.hud.performance=self.performance
+        app=QApplication.instance()
+        if app and app.primaryScreen():
+            screen=app.primaryScreen(); geometry=screen.geometry()
+            self.performance.set_environment(**{"桌面分辨率":f"{geometry.width()}×{geometry.height()}",
+                "Windows DPI":round(screen.logicalDotsPerInch()),"屏幕设备缩放":screen.devicePixelRatio()})
+        if self.game_root: self.assets.load_probe_data()
         if self.settings.value('assets/manifest'): self.assets.load_manifest(self.settings.value('assets/manifest'))
         if self.settings.value('window/geometry'): self.restoreGeometry(self.settings.value('window/geometry'))
         if self.settings.value('window/splitter'): self.split.restoreState(self.settings.value('window/splitter'))
+        self._constrain_to_screen()
         if self.settings.value('hud/position') is not None: self.hud.move(self.settings.value('hud/position'))
         mini=self.settings.value('hud/mini',False,type=bool); locked=self.settings.value('hud/locked',False,type=bool)
         self.hud_mini.setChecked(mini); self.hud_lock.setChecked(locked)
         scale=self.settings.value('hud/scale',1.0,type=float)
         if 0.5<=scale<=2: self.hud.set_scale(scale)
         self.timer=QTimer(self); self.timer.timeout.connect(self.poll); self.timer.start(200)
+        self.performance_timer=QTimer(self); self.performance_timer.timeout.connect(self.performance.sample_process); self.performance_timer.start(1000)
         if self.observer: self.observer.start()
         app=QApplication.instance()
         if app: app.focusChanged.connect(self._focus_disarms)
         self.sync_dispatch_toggle()
+
+    def _constrain_to_screen(self):
+        app=QApplication.instance()
+        screen=self.screen() or (app.primaryScreen() if app else None)
+        if not screen: return
+        available=screen.availableGeometry()
+        max_width=max(480,min(1280,available.width()-32))
+        max_height=max(400,min(900,available.height()-32))
+        self.setMinimumSize(min(960,max_width),min(620,max_height))
+        self.setMaximumSize(max_width,max_height)
+        self.resize(min(max(self.width(),self.minimumWidth()),max_width),
+                    min(max(self.height(),self.minimumHeight()),max_height))
+        frame=self.frameGeometry()
+        x=max(available.left(),min(frame.left(),available.right()-frame.width()+1))
+        y=max(available.top(),min(frame.top(),available.bottom()-frame.height()+1))
+        self.move(x,y)
 
     def sync_dispatch_toggle(self):
         if not hasattr(self,'dispatch_toggle'): return
@@ -138,7 +174,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
         file=self.menuBar().addMenu('文件'); self._action(file,'导入 Tk 工作区',self.import_workspace); self._action(file,'从游戏目录发现并导入 TEF_DB',self.import_original); self._action(file,'导入原版 TEF 配置…',self.import_tef); self._action(file,'设置游戏目录',self.choose_game_root)
         self._action(file,'导入方案包',self.import_pack); self._action(file,'导出全部方案',self.export_pack); self._action(file,'导出当前方案',self.export_one)
         self._action(file,'导入分享码',self.import_share); self._action(file,'导出当前方案分享码',self.export_share_plan); self._action(file,'导出当前策略分享码',self.export_share_policy); self._action(file,'导出当前职业分享码',self.export_share_bundle)
-        resources=self.menuBar().addMenu('本地资源'); self._action(resources,'载入实验资源清单',self.load_assets); self._action(resources,'转换本地 BLP',self.convert_asset)
+        resources=self.menuBar().addMenu('本地资源'); self._action(resources,'查看当前 TEK 性能',self.show_desktop_performance); self._action(resources,'载入实验资源清单',self.load_assets); self._action(resources,'同步本插件法术书快照',self.sync_spellbook_snapshot)
+        self._action(resources,'查看最近性能快照',self.show_performance_snapshot)
+        self._action(resources,'设置 CASCConsole 工具',self.choose_casc_tool); self._action(resources,'同步缺失图标资源',self.sync_missing_resources); self._action(resources,'取消资源同步',self.cancel_resource_sync); self._action(resources,'转换本地 BLP',self.convert_asset)
         self._action(file,'保存 Qt 工作区',self.save,'Ctrl+S'); self._action(file,'放弃未保存修改',self.discard)
         edit=self.menuBar().addMenu('编辑'); self._action(edit,'撤销',self.undo,'Ctrl+Z'); self._action(edit,'重做',self.redo,'Ctrl+Y')
         self.hud=ObservationHud(); view=self.menuBar().addMenu('观察 HUD')
@@ -183,7 +221,11 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.class_box.currentIndexChanged.connect(self.change_class); lv.addWidget(self.class_box)
         lv.addWidget(QLabel('方案')); self.plan_model=QStandardItemModel(self); self.plan_tree=QTreeView(); self.plan_tree.setModel(self.plan_model); self.plan_tree.setHeaderHidden(True); self.plan_tree.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.plan_tree.selectionModel().currentChanged.connect(self.select_plan); lv.addWidget(self.plan_tree,2)
-        lv.addWidget(QLabel('公开动作目录')); self.search=QLineEdit(); self.search.setPlaceholderText('搜索名称或 ID'); lv.addWidget(self.search)
+        lv.addWidget(QLabel('技能与资源库')); self.library_source=QComboBox()
+        for label,value in (('全部','全部'),('本角色法术书','spellbook'),('动作栏技能','actionbar_spell'),('宏','macro'),('物品','item'),('光环观察配置','aura'),('CDM 目录','cdm'),('方案引用','plan')): self.library_source.addItem(label,value)
+        self.library_source.currentIndexChanged.connect(lambda _index:self.refresh_library()); lv.addWidget(self.library_source)
+        self.library_status=QLabel('法术书快照：未同步（重载游戏后可同步）'); self.library_status.setWordWrap(True); lv.addWidget(self.library_status)
+        self.search=QLineEdit(); self.search.setPlaceholderText('搜索名称或精确 ID'); lv.addWidget(self.search)
         self.library_model=QStandardItemModel(self); self.proxy=QSortFilterProxyModel(self); self.proxy.setSourceModel(self.library_model); self.proxy.setFilterCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive); self.search.textChanged.connect(self.proxy.setFilterFixedString)
         self.library=QTreeView(); self.library.setHeaderHidden(True); self.library.setModel(self.proxy); self.library.doubleClicked.connect(self.add_library_skill); lv.addWidget(self.library,2); split.addWidget(left)
         middle=QWidget(); mv=QVBoxLayout(middle); self.plan_title=QLabel('请选择方案'); self.plan_title.setObjectName('section'); mv.addWidget(self.plan_title)
@@ -233,7 +275,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             for text,callback in buttons:
                 button=QPushButton(text); button.clicked.connect(callback); line.addWidget(button)
             rv.addLayout(line)
-        split.addWidget(right); split.setSizes([240,600,420])
+        split.addWidget(right); split.setSizes([230,540,390])
         self.statusBar().showMessage('Qt 独立工作区 · Format 10 观察 · 输入仅限手动启动的受保护实验')
         self.enable_editor(False)
 
@@ -276,13 +318,14 @@ class Workbench(ProjectTransferActions,QMainWindow):
         live='未知' if self.current_class is None else self.current_class
         historical='无' if self.historical_class is None else self.historical_class
         browsing=('自动跟随 '+live if self.browse=='自动' and self.current_class else
+                  '显示历史职业 '+historical+'（实时身份未知）' if self.browse=='自动' and self.historical_class else
                   '自动（实时身份未知）' if self.browse=='自动' else str(self.browse))
         character='未提供'  # Format 10 当前不包含角色身份令牌。
         draft='未保存' if self.workspace.dirty else '已保存'
         return f' · 角色身份 {character} · 实时职业 {live} · 历史职业 {historical} · 浏览 {browsing} · 草稿 {draft}'
     def change_class(self): self.browse=self.class_box.currentData(); self.refresh_plans(preserve=False)
     def refresh_plans(self,preserve=True):
-        token=self.current_class if self.browse=='自动' else None if self.browse=='全部' else self.browse
+        token=(self.current_class or self.historical_class) if self.browse=='自动' else None if self.browse=='全部' else self.browse
         previous=tuple(self.selected[:3]) if preserve and self.selected else None
         scroll=self.plan_tree.verticalScrollBar().value(); selection=self.plan_tree.selectionModel(); blocked=selection.blockSignals(True)
         self.plans=class_plans(self.workspace.plans(),token) if (self.browse!='自动' or token) else []; self.selected=None; self.plan_model.clear(); self.row_model.removeRows(0,self.row_model.rowCount()); self.enable_editor(False)
@@ -637,28 +680,162 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.save_strategies(normalized,tuple(path),restore)
         except (ValueError,TypeError,KeyError) as exc: QMessageBox.warning(self,'无法删除策略',str(exc))
     def refresh_library(self):
+        started=time.perf_counter()
+        try: return self._refresh_library()
+        finally: self.performance.record('TEK技能库刷新毫秒',(time.perf_counter()-started)*1000)
+    def _refresh_library(self):
+        if hasattr(self,'spellbook_catalogs') and hasattr(self,'library_status'):
+            self._choose_spellbook_snapshot()
         previous=self.library.currentIndex().data(Qt.ItemDataRole.UserRole) if self.library.currentIndex().isValid() else None
         pos=self.library.verticalScrollBar().value()
         self.library_model.clear()
+        selected_source=self.library_source.currentData() if hasattr(self,'library_source') else '全部'
         show_actions=self.browse in ('自动','全部') or (self.current_class is not None and self.browse==self.current_class)
-        entries=[{'kind':'spell','id':x['spellID'],'name':x['name'],'key':0} for x in plan_library(self.plans)]
+        entries=[]
+        if selected_source in ('全部','plan'):
+            entries.extend({'kind':'spell','id':x['spellID'],'name':x['name'],'key':0,'source':'plan','addable':True} for x in plan_library(self.plans))
         observed=self.actions if show_actions else ()
-        for entry in entries:
-            match=next((x for x in observed if x.get('kind') in ('spell','macro') and x.get('id')==entry['id']),None)
-            if match: entry.update(name=match.get('name') or entry['name'],key=match.get('key',0))
-        seen={(x['kind'],x['id']) for x in entries}
-        for action in observed:
-            if (action.get('kind'),action.get('id')) not in seen: entries.append(action); seen.add((action.get('kind'),action.get('id')))
+        if show_actions and selected_source in ('全部','actionbar_spell','macro','item'):
+            for action in observed:
+                kind=action.get('kind')
+                source='actionbar_spell' if kind=='spell' else kind
+                if selected_source not in ('全部',source): continue
+                entry=dict(action); entry.update(source=source,addable=kind!='item')
+                entries.append(entry)
+        if selected_source in ('全部','spellbook'):
+            for row in self.spellbook_rows:
+                if not isinstance(row,dict) or type(row.get('spellID')) is not int: continue
+                learned=row.get('learned')
+                state='已学' if learned is True else '未学' if learned is False else '已学状态未知'
+                if row.get('itemType')=='FUTURE_SPELL': state='法术书未来条目 · '+state
+                flags=[]
+                if row.get('passive') is True: flags.append('被动')
+                if row.get('lowRank') is True: flags.append('低级等级')
+                if flags: state+=' · '+'/'.join(flags)
+                entry={'kind':'spell','id':row['spellID'],'name':row.get('name'),'key':0,'source':'spellbook',
+                    'learned':learned,'passive':row.get('passive'),'quality':row.get('quality'),
+                    'skillLine':row.get('skillLine'),'itemType':row.get('itemType'),'state':state,
+                    'addable':row.get('itemType')!='FUTURE_SPELL' and learned is True and row.get('passive') is not True}
+                entries.append(entry)
+        if selected_source in ('全部','aura','cdm'):
+            wanted='aura' if selected_source=='aura' else 'cdm' if selected_source=='cdm' else None
+            name_by_id={row.get('spellID'):row.get('name') for row in self.spellbook_rows if isinstance(row,dict) and row.get('name')}
+            for resource in self.assets.manifest_entries:
+                category=resource.get('category')
+                if category not in ('aura','cdm') or (wanted and category!=wanted): continue
+                spell_id=resource.get('objectID') if category=='aura' else resource.get('spellID')
+                identity=(resource.get('cdmCategory'),resource.get('objectID'),resource.get('spellID')) if category=='cdm' else None
+                entry={'kind':'spell','asset_kind':category,'id':spell_id or resource.get('objectID'),
+                    'name':name_by_id.get(spell_id),'key':0,'source':category,'addable':False,
+                    'resource':identity,'resource_quality':resource.get('quality')}
+                entries.append(entry)
         for action in entries:
-            item=QStandardItem(f"{action.get('name') or '名称待同步'} · {action.get('id')} · {key_label(action.get('key')) or '无绑定'}"); item.setData(action,Qt.ItemDataRole.UserRole); item.setIcon(self.assets.icon(action.get('kind'),action.get('id'))); self.library_model.appendRow(item)
-            if isinstance(previous,dict) and (previous.get('kind'),previous.get('id'))==(action.get('kind'),action.get('id')):
+            source_label={'spellbook':'法术书','actionbar_spell':'动作栏','macro':'宏','item':'物品','plan':'方案','aura':'光环配置','cdm':'CDM'} .get(action.get('source'),action.get('source',''))
+            details=[source_label]
+            if action.get('state'): details.append(action['state'])
+            if action.get('source') in ('aura','cdm'): details.append('资源目录 · '+str(action.get('resource_quality','UNKNOWN')))
+            item=QStandardItem(f"{action.get('name') or '名称未知'} · {action.get('id','—')} · {' / '.join(details)} · {key_label(action.get('key')) or '无绑定'}")
+            item.setData(action,Qt.ItemDataRole.UserRole)
+            icon_kind=action.get('asset_kind',action.get('kind'))
+            if icon_kind=='cdm' and action.get('resource'):
+                category,cooldown_id,spell_id=action['resource']; item.setIcon(self.assets.icon('cdm',cooldown_id,category,spell_id))
+            else: item.setIcon(self.assets.icon(icon_kind,action.get('id')))
+            self.library_model.appendRow(item)
+            if isinstance(previous,dict) and (previous.get('kind'),previous.get('id'),previous.get('source'))==(action.get('kind'),action.get('id'),action.get('source')):
                 index=self.proxy.mapFromSource(item.index())
                 if index.isValid(): self.library.setCurrentIndex(index)
         self.library.verticalScrollBar().setValue(pos)
+    def on_spellbooks_ready(self,catalogs):
+        self.spellbook_catalogs=list(catalogs) if isinstance(catalogs,list) else []
+        self._choose_spellbook_snapshot(); self.refresh_library()
+    def on_manifest_loaded(self,path):
+        self.settings.setValue('assets/manifest',path); self.settings.sync()
+        self.refresh_library()
+        self.statusBar().showMessage('已载入本插件公开资源目录；界面仅刷新资源列表和图标。',7000)
+    def on_performance_ready(self,snapshots):
+        entries=list(snapshots) if isinstance(snapshots,list) else []
+        entries.sort(key=lambda item:item.get('modified',0),reverse=True)
+        self.performance_snapshots=entries
+        if entries:
+            snapshot=entries[0].get('snapshot') or {}
+            self.statusBar().showMessage('发现已保存性能快照：'+str(snapshot.get('mode','未知来源'))+' · Build '+str(snapshot.get('build','未知')),7000)
+    def show_desktop_performance(self):
+        snapshot=self.performance.snapshot(); counters=snapshot.get('counters',{})
+        rate=snapshot.get('completeFrameRecognitionRate')
+        lines=[f"运行时长：{snapshot.get('elapsedSeconds',0):.1f} 秒",
+            f"TEF 采集帧测量 CPU：{_metric_text(snapshot.get('measuredCpuMilliseconds'))} 毫秒；单核当量：{_metric_text(snapshot.get('measuredCpuPercentSingleCore'))}%；Lua 内存：{_metric_text(snapshot.get('memoryKB'))} KB",
+            f"Format 10 完整帧识别率：{'未采样' if rate is None else f'{rate*100:.2f}%'}（完整有效帧/截图次数）",
+            f"完整帧：{counters.get('完整有效帧',0)} · 过期帧：{counters.get('过期帧',0)} · 重复心跳：{counters.get('重复心跳',0)}",
+            f"采集后端：{snapshot.get('environment',{}).get('截图后端','未知')} · 桌面：{snapshot.get('environment',{}).get('桌面分辨率','未知')} · Windows DPI：{snapshot.get('environment',{}).get('Windows DPI','未知')}",
+            f"CPU 统计：{snapshot.get('processStatistics','不可用')}，单核当量百分比（不是整机总占用）",
+            '', '耗时与进程资源（毫秒/MiB/百分比）：']
+        for name,metric in sorted(snapshot.get('metrics',{}).items()):
+            lines.append('%s：样本 %s · P50 %s · P95 %s · 最大 %s' % (
+                name,metric.get('样本数',0),_metric_text(metric.get('P50')),_metric_text(metric.get('P95')),_metric_text(metric.get('最大'))))
+        dialog=QDialog(self); dialog.setWindowTitle('TEK 运行性能诊断'); dialog.resize(720,560)
+        layout=QVBoxLayout(dialog); view=QPlainTextEdit(dialog); view.setReadOnly(True); view.setPlainText('\n'.join(lines)); layout.addWidget(view)
+        buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Close,dialog); buttons.rejected.connect(dialog.reject); buttons.accepted.connect(dialog.accept); layout.addWidget(buttons)
+        dialog.exec()
+    def show_performance_snapshot(self):
+        entries=getattr(self,'performance_snapshots',[])
+        if not entries:
+            QMessageBox.information(self,'没有性能快照','请在游戏中运行 /tef10probe perf start，完成观察后运行 /tef10probe perf stop，再同步本插件数据。'); return
+        snapshot=entries[0].get('snapshot') or {}
+        lines=[f"来源：{snapshot.get('source','未知')} · {snapshot.get('mode','未知')}",
+            f"客户端：{snapshot.get('product','未知')} / {snapshot.get('version','未知')} / Build {snapshot.get('build','未知')}",
+            f"采样时长：{snapshot.get('elapsedSeconds','未知')} 秒",'', '模块耗时（毫秒）：']
+        for name,metric in sorted((snapshot.get('metrics') or {}).items()):
+            lines.append('%s：样本 %s · 平均 %.3f · P95 %.3f · 最大 %.3f' % (
+                name,metric.get('count',0),metric.get('average',0),metric.get('p95') or 0,metric.get('maximum',0)))
+        lines.extend(['','计数：'])
+        for name,count in sorted((snapshot.get('counters') or {}).items()): lines.append(f'{name}：{count}')
+        dialog=QDialog(self); dialog.setWindowTitle('只读性能快照'); dialog.resize(680,520)
+        layout=QVBoxLayout(dialog); view=QPlainTextEdit(dialog); view.setReadOnly(True); view.setPlainText('\n'.join(lines)); layout.addWidget(view)
+        buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Close,dialog); buttons.rejected.connect(dialog.reject); buttons.accepted.connect(dialog.accept); layout.addWidget(buttons)
+        dialog.exec()
+    def _choose_spellbook_snapshot(self):
+        wanted=(self.current_class or self.historical_class) if self.browse=='自动' else None if self.browse=='全部' else self.browse
+        candidates=[entry for entry in self.spellbook_catalogs if isinstance(entry,dict)
+            and isinstance(entry.get('snapshot'),dict)
+            and (self.browse=='全部' or (wanted is not None and entry['snapshot'].get('class')==wanted))]
+        candidates.sort(key=lambda entry:entry.get('modified',0),reverse=True)
+        if self.browse=='全部': self.spellbook_rows=[row for entry in candidates for row in entry['snapshot'].get('rows',[])]
+        elif candidates:
+            self.spellbook_snapshot=candidates[0]['snapshot']; self.spellbook_rows=list(self.spellbook_snapshot.get('rows',[]))
+        else:
+            self.spellbook_snapshot=None; self.spellbook_rows=[]
+        if self.browse=='全部': self.spellbook_snapshot=candidates[0]['snapshot'] if candidates else None
+        snapshot=self.spellbook_snapshot
+        if snapshot:
+            character=snapshot.get('character') or {}; who=character.get('name','角色未知')
+            if character.get('realm'): who+='-'+character['realm']
+            timestamp=snapshot.get('capturedAt')
+            saved=datetime.fromtimestamp(timestamp).strftime('%Y-%m-%d %H:%M') if type(timestamp) in (int,float) and timestamp>0 else '时间未知'
+            mode='当前公开职业相符；角色身份未提供' if self.current_class==snapshot.get('class') else '历史职业快照'
+            self.library_status.setText(f"法术书快照：{who} · {snapshot.get('class')} · {snapshot.get('status')} · {saved} · {mode}（非实时；游戏重载后更新）")
+        else:
+            self.library_status.setText('法术书快照：该职业尚未同步；游戏中重载后再同步。')
+    def on_resource_sync_progress(self,phase,done,total,message):
+        progress=self.resource_progress
+        if progress is None: return
+        percent=0 if total<=0 else int(max(0,min(100,done*100/total)))
+        progress.setValue(percent); progress.setLabelText(f"{phase}：{done}/{total}\n{message}")
+    def on_resource_sync_finished(self,result):
+        if self.resource_progress:
+            self.resource_progress.setValue(100); self.resource_progress.hide(); self.resource_progress.deleteLater(); self.resource_progress=None
+        if not isinstance(result,dict): self.statusBar().showMessage('资源同步结束，但结果结构无效。',8000); return
+        failed=len(result.get('failed',{})) if isinstance(result.get('failed'),dict) else 0
+        if result.get('cancelled'): message='资源同步已取消；已完成项保留在本地缓存。'
+        else: message=f"资源同步完成：缓存命中 {result.get('cached',0)}，新转换 {result.get('converted',0)}，重复图像 {result.get('deduplicated',0)}，失败 {failed}。"
+        self.statusBar().showMessage(message,12000)
     def update_icons(self):
         for i in range(self.library_model.rowCount()):
             item=self.library_model.item(i); action=item.data(Qt.ItemDataRole.UserRole)
-            if isinstance(action,dict): item.setIcon(self.assets.icon(action.get('kind'),action.get('id')))
+            if isinstance(action,dict):
+                icon_kind=action.get('asset_kind',action.get('kind'))
+                if icon_kind=='cdm' and action.get('resource'):
+                    category,cooldown_id,spell_id=action['resource']; item.setIcon(self.assets.icon('cdm',cooldown_id,category,spell_id))
+                else: item.setIcon(self.assets.icon(icon_kind,action.get('id')))
         def update_item(item):
             identity=item.data(Qt.ItemDataRole.UserRole+1)
             if isinstance(identity,(tuple,list)) and len(identity)==2: item.setIcon(self.assets.icon(identity[0],identity[1]))
@@ -678,7 +855,15 @@ class Workbench(ProjectTransferActions,QMainWindow):
     def add_library_skill(self,index):
         action=index.data(Qt.ItemDataRole.UserRole)
         if not isinstance(action,dict): return
+        if action.get('source') in ('aura','cdm'):
+            self.statusBar().showMessage('光环与 CDM 目录用于身份和图标查找；请从法术书或动作栏选择可施放技能。',7000); return
         if action.get('kind')=='item': QMessageBox.warning(self,'无法添加','物品身份已保留；现有技能方案尚无确认的物品条目格式。'); return
+        if action.get('source')=='spellbook' and action.get('learned') is not True:
+            self.statusBar().showMessage('该法术书条目的公开已学状态不是“是”，没有加入方案。',6000); return
+        if action.get('source')=='spellbook' and action.get('passive') is True:
+            self.statusBar().showMessage('被动法术保留在目录中，不加入主动施放方案。',6000); return
+        if action.get('source')=='spellbook' and action.get('itemType')=='FUTURE_SPELL':
+            self.statusBar().showMessage('未来法术条目仅供查阅，不加入方案。',6000); return
         self.add_skill(action.get('id'),action.get('name'))
     def add_id(self):
         if not self.selected: return
@@ -1432,6 +1617,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if self.maintenance_diagnostic.toPlainText()!=text:
             self.maintenance_diagnostic.setPlainText(text)
     def poll(self):
+        started=time.perf_counter()
+        try: return self._poll_once()
+        finally: self.performance.record('TEK状态轮询更新毫秒',(time.perf_counter()-started)*1000)
+    def _poll_once(self):
         if not self.observer or self.observer.stop_event.is_set(): self.sync_dispatch_toggle(); return
         try: status,reason,fields=self.observer.events.get_nowait()
         except queue.Empty: self.sync_dispatch_toggle(); return
@@ -1488,10 +1677,13 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if self.maintenance_lease: self.maintenance_lease.close()
         if not self.assets.close(): self.statusBar().showMessage('资源任务仍在运行，请稍后关闭。',5000); event.ignore(); return
         self.timer.stop()
+        self.performance_timer.stop(); self.performance.sample_process()
         self.icon_timer.stop()
         if self.observer:
             self.observer.stop()
             if self.observer.thread: self.observer.thread.join(timeout=1)
+        try: self.performance.save()
+        except (OSError,ValueError,TypeError): pass
         self.settings.setValue('hud/position',self.hud.pos()); self.settings.setValue('hud/mini',self.hud.mini); self.settings.setValue('hud/locked',self.hud.locked); self.settings.setValue('hud/scale',self.hud.scale); self.hud.close()
         self.settings.setValue('window/geometry',self.saveGeometry()); self.settings.setValue('window/splitter',self.split.saveState()); self.settings.sync()
         super().closeEvent(event)

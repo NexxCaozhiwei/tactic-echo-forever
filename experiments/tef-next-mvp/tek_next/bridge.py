@@ -120,9 +120,10 @@ def library(plans):
 
 
 class Observer:
-    def __init__(self,log_directory=None,protocol=9):
+    def __init__(self,log_directory=None,protocol=9,performance=None):
         self.protocol=protocol
         self.events=queue.Queue(maxsize=1); self.stop_event=threading.Event(); self.thread=None; self.visual_observations=(); self.latest=None; self.log_directory=log_directory; self.log=None
+        self.performance=performance
     def post(self,value):
         self.latest=value
         try: self.events.get_nowait()
@@ -147,9 +148,15 @@ class Observer:
         reader=Format10Observer(); previous=None; previous_fields=None
         try: capture=GDIMatrixCapture(); backend='gdi'
         except Exception: capture=None; backend='pillow'
+        if self.performance: self.performance.set_environment(**{"截图后端":backend})
         if self.log: self.log.write('observe_start',note='Format 10 观察；模拟帧不授权输入',target_interval_ms=20,protocol=10)
+        previous_loop_started=None
         try:
             while not self.stop_event.is_set():
+                loop_started=time.perf_counter()
+                if self.performance and previous_loop_started is not None:
+                    self.performance.record('TEK桌面观察间隔毫秒',(loop_started-previous_loop_started)*1000)
+                previous_loop_started=loop_started
                 try:
                     rect=game_window()
                     if not rect: reader.reset(); result=('DISCONNECTED','未发现可见游戏窗口',None)
@@ -157,12 +164,27 @@ class Observer:
                         x=rect[0]+MATRIX_X; y=rect[1]+MATRIX_Y; s=MATRIX_CELL
                         if x+160*s>rect[2] or y+16*s>rect[3]: raise ValueError('游戏客户区小于 Format 10 矩阵')
                         bounds=(x,y,x+160*s,y+16*s)
+                        capture_started=time.perf_counter()
                         if capture is not None:
                             try: image=capture.capture(bounds)
-                            except Exception: capture=None; backend='pillow'; image=ImageGrab.grab(bbox=bounds,all_screens=True)
+                            except Exception:
+                                capture=None; backend='pillow'; image=ImageGrab.grab(bbox=bounds,all_screens=True)
+                                if self.performance: self.performance.set_environment(**{"截图后端":backend})
                         else: image=ImageGrab.grab(bbox=bounds,all_screens=True)
+                        captured=time.perf_counter()
+                        if self.performance:
+                            self.performance.count('桌面截图次数')
+                            self.performance.record('TEK屏幕采集毫秒',(captured-capture_started)*1000)
+                        parse_started=time.perf_counter()
                         result=reader.read(image,s,time.monotonic(),bounds)
+                        parsed=time.perf_counter()
+                        if self.performance: self.performance.record('Format10解析毫秒',(parsed-parse_started)*1000)
                     self.visual_observations=(); self.post(result)
+                    fields=result[2] if isinstance(result,tuple) and len(result)>2 and isinstance(result[2],dict) else {}
+                    frame=fields.get('采集帧身份',{}) if isinstance(fields,dict) else {}
+                    if self.performance:
+                        self.performance.observe_frame(result[0],frame.get('session'),frame.get('tick'),time.monotonic())
+                        self.performance.record('TEK观察单轮处理毫秒',(time.perf_counter()-loop_started)*1000)
                     if self.log and result[0]=='OBSERVING' and result[2]!=previous_fields:
                         previous_fields=dict(result[2]); self.log.write('format10_public_state',fields=previous_fields)
                     elif result[0]!='OBSERVING': previous_fields=None
@@ -172,6 +194,9 @@ class Observer:
                         previous=signature
                 except Exception as exc:
                     reader.reset(); self.visual_observations=(); self.post(('INVALID','Format 10 读取失败：'+str(exc),None))
+                    if self.performance:
+                        self.performance.observe_frame('INVALID',None,None,time.monotonic())
+                        self.performance.count('观察异常')
                     if self.log and previous!='INVALID': self.log.write('format10_quality',status='INVALID',reason=type(exc).__name__); previous='INVALID'
                 self.stop_event.wait(SAMPLE_INTERVAL_SECONDS)
         finally:

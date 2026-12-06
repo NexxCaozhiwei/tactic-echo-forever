@@ -4,11 +4,12 @@
 ## Version: 0.1
 ## OptionalDeps: Blizzard_AuraContainer
 ## SavedVariables: TEF10DB
-## SavedVariablesPerCharacter: TEF10CharacterDB, TEF10ControlsCharacterDB
+## SavedVariablesPerCharacter: TEF10CharacterDB, TEF10ControlsCharacterDB, TEF10SpellbookCharacterDB
 Format10Codec.lua
 PublicState.lua
 MacroSources.lua
 ActionCatalog.lua
+SpellbookCatalog.lua
 ObservationNames.lua
 CDMCatalog.lua
 AssetCatalog.lua
@@ -29,6 +30,7 @@ Format10Names.lua
 Format10Assets.lua
 Format10Events.lua
 Format10CDM.lua
+Performance.lua
 ObservationPanel.lua
 RuntimeControls.lua
 Probe.lua

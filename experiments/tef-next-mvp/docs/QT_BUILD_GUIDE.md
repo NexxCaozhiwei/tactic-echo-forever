@@ -101,3 +101,7 @@ TEK Next 工作台标题栏增加“启动优先级派发／启动列表循环�
 当前源码已构建至 `dist/tek-next-qt-workbench-stage41-closure/TEK-Next-Qt-Workbench/TEK-Next-Qt-Workbench.exe`，SHA-256：`7EF6DEF15BD763EDC796A718E85EA2D607BB2B02D1D99DC7ED9F23CD3A3BD922`。Qt专项47项通过，PyInstaller `--smoke-test` 成功；候选未人工打开验收，也未替换正式TEK。实验套件873项、根回归262项及23个子测试、Lua 5.1语法解析164个文件通过；另有25条 Pillow 弃用警告。
 
 游戏目录仍部署25文件旧版，源码为29文件；本轮未更新部署、未执行游戏内 `/reload`。新版面板、职业恢复、派发及30分钟观察均待实机验收。构建与离线测试不能证明游戏内功能通过。
+
+## 2026-12-06 窗口宽度约束候选
+
+最新 Qt 候选默认窗口为1180×760逻辑像素，最大宽度限制为1280逻辑像素，并按当前屏幕可用宽高收缩；恢复已保存几何后也会重新约束窗口位置和尺寸。输出位于 `dist/tef-next-ui-width-20261206/qt-candidate/TEK-Next-Qt-Workbench/TEK-Next-Qt-Workbench.exe`，SHA-256：`F95C551DB84A4DEC5714C1FDB770924CE4763F4C999FC623AAC04315C768BD4D`。Qt构建专项49项通过，PyInstaller构建和 `--smoke-test` 通过；候选已启动，但真实显示器尺寸、高 DPI 和三栏布局仍待人工检查。旧 Stage41 记录保留为历史证据，当前状态以 [当前状态清单](CURRENT_STATUS.md) 为准。

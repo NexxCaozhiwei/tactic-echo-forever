@@ -1,5 +1,13 @@
 # TEF Next MVP：单一AP状态实验
 
+> 当前 TEF Next／TEK Next 产品化候选状态、产物路径、实测边界与人工验收入口统一见[当前状态](docs/CURRENT_STATUS.md)。以下历史实验说明用于解释既有信号与兼容边界，不替代当前状态表。
+
+## 2026-12-06 职业技能库、资源中心及性能治理
+
+新版 Qt 候选已增加当前角色公开法术书目录、职业筛选、名称／精确 ID 搜索、已学／被动／低级等级／未来条目状态，以及基于本机 CASCConsole 1.0.240 的异步图标资源同步。目录仅使用游戏本插件 `TEF_Format10_Probe` 的 SavedVariables；动作栏、宏、物品、光环和 CDM 保持各自来源与精确身份，不把动作栏当成全技能库。法术书、职业匹配和图标语义仍需用户用实际法师、圣骑士角色核对。
+
+新版候选还记录 TEF 只读采集帧和游戏端耗时，以及 TEK 截图、Format 10 解析、Qt 更新、HUD 绘制、进程 CPU 与工作集。实机 30 分钟基线尚未采集；离线测试和候选构建不代表游戏性能验收。详细阶段交付及需用户执行的步骤见[产品化施工记录](docs/PRODUCTIZATION_S1_S5_2026-12-06.md)。
+
 当前实验HUD用于目标关系和类型、目标距离、可见敌人数、不同半径内可见敌人数上下界以及昏迷／迷惑／恐惧观察；用户已确认目标与人数相关字段，本轮失控状态仍待实测。所有技术路线统一汇总至[实验技术路线汇总](docs/TECHNICAL_ROUTES.md)。
 
 独立观察插件输出 Format 10 状态信号；TEK Next 使用同一格式读取只读状态，并提供受输入保护的实验派发路径。Format 9 已归档，实验插件与桌面端必须配套更新。正式 TEF／TEK 保持隔离。
@@ -8,7 +16,7 @@
 
 ## 游戏内设置入口
 
-新版 Format 10 探针的派发控制页使用 `/tef10probe settings` 打开，可设置派发许可、AP 信号、运行模式、运行意图、门禁和快捷键。光环／CDM 观察配置页使用 `/tef10probe obsui` 打开，也可从派发控制页点击“打开光环／CDM观察配置”进入。两类各有 16 个槽，按当前角色读取和保存；支持分页、新增、编辑、启停、删除、撤销删除、暂存和保存。待定义或当前尚未接入观察提供者的状态继续保持未知。
+新版 Format 10 设置工作台使用 `/tef10probe settings` 打开，包含状态总览、基础观察、光环管理、CDM 管理、运行控制、资源索引和诊断中心七页。基础状态页只显示公开 API 快照；生命、资源和法力的 `NATIVE_VISUAL` 区间继续标明来源，不改写为公开精确值。光环和 CDM 清单各有 16 个槽，按当前角色读取和保存；支持分页、新增、编辑、启停、删除、撤销删除、暂存和保存。使用 `/tef10probe obsui` 或 `/tef10probe cdmui` 可直接进入对应配置页；`/tef10probe runtime` 打开现有运行控制面板。待定义或当前尚未接入观察提供者的状态继续保持未知。详细日志证据见[Format 10 设置界面与日志复核](docs/FORMAT10_UI_LOG_REVIEW_2026-12-06.md)。
 
 旧 `/tefstatelab` 工作台属于 Format 9 的历史实验入口，不是新版 Format 10 设置页；不要与 Format 10 探针同时启用。新版页面的源码已加入，但布局、输入及游戏内重载后的真实信号仍需在客户端验收。
 
@@ -41,9 +49,9 @@ Format 10 按协议字节编码公开状态；原生视觉格与公开字节分�
 /tef10probe obsui
 ```
 
-`/tef10probe live` 开始公开状态只读观察；`settings` 打开派发控制；`obsui` 打开光环／CDM配置。原生光环容器配置在脱战时建立，失败后可执行 `/tef10probe aura retry` 请求重试。Format 9 命令 `/tefstatelab show`、`/tefstatelab live` 与旧 `dist/tek/TEF-Next-MVP.exe` 均为历史入口，不适用于 Format 10。
+`/tef10probe live` 开始公开状态只读观察；`settings` 打开七页设置工作台；`runtime` 打开运行／派发控制；`obsui` 和 `cdmui` 分别进入光环及 CDM 管理。原生光环容器配置在脱战时建立，失败后可执行 `/tef10probe aura retry` 请求重试。Format 9 命令 `/tefstatelab show`、`/tefstatelab live` 与旧 `dist/tek/TEF-Next-MVP.exe` 均为历史入口，不适用于 Format 10。
 
-PySide6 工作台候选的固定位置与可执行文件以[当前状态清单](docs/CURRENT_STATUS.md)列出的 `dist/tek-next-qt-workbench-stage41-closure` 为准；它独立保存桌面工作区，不会自动启动派发。
+PySide6 工作台最新候选的固定位置与可执行文件见[当前状态清单](docs/CURRENT_STATUS.md)中的 `dist/tef-next-ui-width-20261206/qt-candidate/TEK-Next-Qt-Workbench`；它独立保存桌面工作区，不会自动启动派发。
 
 桌面统一显示光环状态；公开查询未知不覆盖有效AP状态。生命、当前资源及法力通过原生颜色曲线输出五个近似区间，公开百分比和原始查询诊断仍独立显示。颜色区间不是精确数值，不表示Lua获得公开的受限数值；颜色不匹配或接口失败显示未知。用户已确认本次生命和法力验证成功，完整边界与其他职业资源待验证。日志记录档位、绘制状态与公开诊断，不记录受限原值。
 

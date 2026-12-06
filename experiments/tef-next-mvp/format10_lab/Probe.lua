@@ -54,7 +54,12 @@ local function legacyLoaded()
 end
 local function stop(message)
  frame:Hide(); frame:SetScript("OnUpdate",nil)
+ if lab.Performance and lab.Performance.active then lab.Performance.stop() end
  if message then print("TEF Format 10："..message) end
+end
+local function measured(name,fn,...)
+ if lab.Performance then return lab.Performance.measure(name,fn,...) end
+ return fn(...)
 end
 local function start(mode)
  if legacyLoaded()~=false then stop("旧实验插件仍加载或状态未知；请先关闭旧实验插件并重载。") return end
@@ -74,54 +79,66 @@ local function start(mode)
  if lab.Format10Actions then lab.Format10Actions.layout(frame,cell,mode==1) end
  if lab.Format10Arcane then lab.Format10Arcane.layout(frame,cell,mode==1) end
  if lab.Format10Environment then lab.Format10Environment.reset() end
+ if lab.Performance then lab.Performance.setMode(mode==1 and "PUBLIC_READONLY" or "SIMULATED") end
  local payload={}; for i=1,2560 do payload[i]=mode==0 and (i-1)%256 or 0 end
  frame:SetScript("OnUpdate",function(_,dt)
   if legacyLoaded()~=false then stop("检测到旧实验插件，已停止。") return end
   elapsed=elapsed+dt; if elapsed<0.05 then return end; elapsed=0
+  local performance=lab.Performance; local frameStarted=performance and performance.frameStart()
   sequence=sequence+1
   if sequence>4294967295 then stop("序号耗尽，请重新开始。") return end
   if mode==1 then
    if lab.RuntimeControls then lab.RuntimeControls.update() end
-   local values=lab.Format10PublicState.collect()
+   local values=measured("公开基础状态采集",lab.Format10PublicState.collect)
    for i=1,9 do payload[18+i]=values[i] end
    payload[28]=161 -- 零基27：公开状态布局标记
-   actions(payload)
-   if lab.Format10Assets then lab.Format10Assets.update() end
-   if lab.Format10Aura then lab.Format10Aura.write(payload) end
-   if lab.Format10CDM then lab.Format10CDM.write(payload,0.05) end
-   if lab.Format10Environment then lab.Format10Environment.write(payload) end
-   if lab.Format10Resources then lab.Format10Resources.update(0.05) end
-   if lab.Format10Casts then lab.Format10Casts.update() end
-   if lab.Format10Actions then lab.Format10Actions.update(0.05); lab.Format10Actions.write(payload) end
-   if lab.Format10Arcane then lab.Format10Arcane.update(0.05) end
-   if lab.Format10Names then lab.Format10Names.write(payload) end
-   if lab.Format10Events then lab.Format10Events.write(payload) end
-   if lab.RuntimeControls then lab.RuntimeControls.write(payload) end
+   measured("动作栏目录序列化",actions,payload)
+   if lab.Format10Assets then measured("资源目录刷新",lab.Format10Assets.update) end
+   if lab.Format10Aura then measured("光环观察帧",lab.Format10Aura.write,payload) end
+   if lab.Format10CDM then measured("CDM观察帧",lab.Format10CDM.write,payload,0.05) end
+   if lab.Format10Environment then measured("环境观察帧",lab.Format10Environment.write,payload) end
+   if lab.Format10Resources then measured("资源状态观察帧",lab.Format10Resources.update,0.05) end
+   if lab.Format10Casts then measured("施法事件观察帧",lab.Format10Casts.update) end
+   if lab.Format10Actions then measured("动作状态观察帧",lab.Format10Actions.update,0.05); measured("动作状态序列化",lab.Format10Actions.write,payload) end
+   if lab.Format10Arcane then measured("奥术状态观察帧",lab.Format10Arcane.update,0.05) end
+   if lab.Format10Names then measured("名称观察序列化",lab.Format10Names.write,payload) end
+   if lab.Format10Events then measured("事件观察序列化",lab.Format10Events.write,payload) end
+   if lab.RuntimeControls then measured("运行控制序列化",lab.RuntimeControls.write,payload) end
   end
-  local bytes=lab.Format10Codec.encode(payload,session,sequence,1,mode,3)
+  local bytes=measured("Format 10 编码",lab.Format10Codec.encode,payload,session,sequence,1,mode,3)
   if not bytes then stop("模拟帧编码失败。") return end
+  local changed=0
   for i=1,2560 do
    local value=bytes[i]
    if previous[i]~=value then
     local r,g,b
     if lab.Format10Codec.visual[i-1] then r,g,b=121,147,119 else r,g,b=lab.Format10Codec.color(value) end
     cells[i]:SetColorTexture(r/255,g/255,b/255,1); previous[i]=value
+    changed=changed+1
    end
   end
+  if performance then performance.frameEnd(frameStarted,changed) end
  end)
  frame:Show(); print(mode==0 and "TEF Format 10：模拟帧已显示，不包含真实状态或输入。" or "TEF Format 10：公开状态只读观察已启动，不允许派发。")
 end
 SLASH_TEFFORMAT10PROBE1="/tef10probe"
 SlashCmdList.TEFFORMAT10PROBE=function(message)
  if message=="start" then start(0) elseif message=="live" then start(1) elseif message=="stop" then stop("已关闭。")
- elseif message=="settings" and lab.RuntimeControls then lab.RuntimeControls.openPanel()
- elseif (message=="obsui" or message=="observations") and lab.ObservationPanel then lab.ObservationPanel.open()
+ elseif message=="settings" and lab.ObservationPanel then lab.ObservationPanel.open("overview")
+ elseif message=="runtime" and lab.RuntimeControls then lab.RuntimeControls.openPanel()
+ elseif (message=="obsui" or message=="observations") and lab.ObservationPanel then lab.ObservationPanel.open("aura")
+ elseif message=="cdmui" and lab.ObservationPanel then lab.ObservationPanel.open("cdm")
  elseif message:match("^cdm%s") and lab.Format10CDM then lab.Format10CDM.command(message:match("^cdm%s+(.+)$") or "")
  elseif message=="aura retry" and lab.Format10Aura then
   lab.Format10Aura.retry(); print("TEF Format 10：原生光环配置已重置；下个采集周期会在脱战时重试。")
+ elseif message=="spellbook status" and lab.SpellbookCatalog then
+  local status=lab.SpellbookCatalog.snapshot()
+  print("TEF Format 10：法术书 "..tostring(status.status).." · 职业 "..tostring(status.class or "未知").." · 条目 "..tostring(status.count).." · "..tostring(status.reason))
+ elseif message:match("^perf%s") and lab.Performance then
+  lab.Performance.command(message:match("^perf%s+(.+)$") or "")
  elseif message:match("^aura%s") and lab.Format10CDM then lab.Format10CDM.auraCommand(message:match("^aura%s+(.+)$") or "")
  elseif message:match("^control%s") and lab.RuntimeControls then lab.RuntimeControls.command(message:match("^control%s+(.+)$") or "")
- else print("TEF Format 10：/tef10probe start、live、stop、settings、obsui、cdm list、aura list、aura retry 或 control status。") end
+ else print("TEF Format 10：/tef10probe start、live、stop、settings、obsui、cdmui、runtime、cdm list、aura list、aura retry、spellbook status、perf start|stop|status 或 control status。") end
 end
 frame:RegisterEvent("PLAYER_LOGIN")
 for _,event in ipairs({"PLAYER_TARGET_CHANGED","PLAYER_LEAVING_WORLD","PLAYER_ENTERING_WORLD","PLAYER_REGEN_ENABLED","UNIT_SPELLCAST_SENT","UNIT_SPELLCAST_START","UNIT_SPELLCAST_STOP","UNIT_SPELLCAST_SUCCEEDED","UNIT_SPELLCAST_FAILED","UNIT_SPELLCAST_FAILED_QUIET","UNIT_SPELLCAST_INTERRUPTED","UNIT_SPELLCAST_CHANNEL_START","UNIT_SPELLCAST_CHANNEL_STOP","UNIT_SPELLCAST_INTERRUPTIBLE","UNIT_SPELLCAST_NOT_INTERRUPTIBLE","ACTIONBAR_SLOT_CHANGED","ACTIONBAR_PAGE_CHANGED","SPELLS_CHANGED","UPDATE_BINDINGS","UPDATE_OVERRIDE_ACTIONBAR","UPDATE_BONUS_ACTIONBAR","UPDATE_SHAPESHIFT_FORM","UPDATE_MACROS","PLAYER_EQUIPMENT_CHANGED","BAG_UPDATE_DELAYED","ITEM_DATA_LOAD_RESULT","GET_ITEM_INFO_RECEIVED"}) do pcall(frame.RegisterEvent,frame,event) end
@@ -131,7 +148,9 @@ frame:SetScript("OnEvent",function(_,event,...)
  if event=="PLAYER_LOGIN" then
   if TEF10DB==nil then TEF10DB={} end
   if TEF10ControlsCharacterDB==nil then TEF10ControlsCharacterDB={} end
+  if TEF10SpellbookCharacterDB==nil then TEF10SpellbookCharacterDB={} end
   if lab.RuntimeControls then lab.RuntimeControls.initialize(TEF10ControlsCharacterDB) end
+  if lab.SpellbookCatalog then lab.SpellbookCatalog.invalidate(); lab.SpellbookCatalog.refresh() end
   start(1)
  elseif event=="PLAYER_REGEN_ENABLED" then
   if lab.RuntimeControls then lab.RuntimeControls.retryKeys() end
@@ -142,6 +161,11 @@ frame:SetScript("OnEvent",function(_,event,...)
   if lab.CDMCatalog then lab.CDMCatalog.invalidate() end
  elseif event=="PLAYER_ENTERING_WORLD" then
   if lab.RuntimeControls then lab.RuntimeControls.worldChanged() end
+  if lab.ActionCatalog then lab.ActionCatalog.dirty=true end
+  if lab.SpellbookCatalog then lab.SpellbookCatalog.invalidate(); lab.SpellbookCatalog.refresh() end
+  if lab.CDMCatalog then lab.CDMCatalog.invalidate() end
+ elseif event=="SPELLS_CHANGED" then
+  if lab.SpellbookCatalog then lab.SpellbookCatalog.invalidate(); lab.SpellbookCatalog.refresh() end
   if lab.ActionCatalog then lab.ActionCatalog.dirty=true end
   if lab.CDMCatalog then lab.CDMCatalog.invalidate() end
  elseif event=="PLAYER_TARGET_CHANGED" or event=="PLAYER_LEAVING_WORLD" then

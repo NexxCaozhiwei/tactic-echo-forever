@@ -344,9 +344,9 @@ function M.openPanel()
   M.panelSemiKey=semiEdit; M.panelSemiClear=semiClear
   label(panel,"按下即授权一次，抬起后保留 250 毫秒宽限；触发键不覆盖游戏绑定。",282,-415,250)
   label(panel,"状态颜色只表示运行意图与门禁，不表示已经发键。",18,-465,520)
-  button("打开光环／CDM观察配置",18,-500,220,function()
+  button("打开状态与观察管理",18,-500,220,function()
    if not lab.ObservationPanel then M.refreshPanel("观察配置界面不可用"); return end
-   panel:Hide(); lab.ObservationPanel.open(function() panel:Show(); M.refreshPanel() end)
+   panel:Hide(); lab.ObservationPanel.open("overview",function() panel:Show(); M.refreshPanel() end)
   end)
   panel:SetScript("OnShow",function() M.refreshPanel() end)
  end

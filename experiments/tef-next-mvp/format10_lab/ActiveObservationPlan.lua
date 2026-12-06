@@ -39,6 +39,7 @@ end
 local viewers={[0]="EssentialCooldownViewer",[1]="UtilityCooldownViewer",[2]="BuffIconCooldownViewer",[3]="BuffBarCooldownViewer"}
 local activeAura
 local function activeCDM(row,publicOnly,slot)
+ if lab.Performance then lab.Performance.count("CDM公开状态查询",1) end
  if type(C_CooldownViewer)~="table" or type(C_CooldownViewer.GetCooldownViewerCategorySet)~="function" then return 0,4 end
  local catalogOK,rawCatalog=pcall(C_CooldownViewer.GetCooldownViewerCategorySet,row.category,true)
  local catalog=catalogOK and public(rawCatalog,"table")
@@ -114,6 +115,7 @@ function P.independent(db)
  return groups,P.revision
 end
 activeAura=function(row)
+ if lab.Performance then lab.Performance.count("公开光环查询",1) end
  if row.mode=="unresolved" or row.unit~="player" or row.mode~="presence" then return 0,2 end
  if type(C_UnitAuras)~="table" or type(C_UnitAuras.GetPlayerAuraBySpellID)~="function" then return 0,4 end
  local ok,raw=pcall(C_UnitAuras.GetPlayerAuraBySpellID,row.spellID)

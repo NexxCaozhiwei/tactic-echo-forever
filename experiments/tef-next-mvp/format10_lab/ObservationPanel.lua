@@ -7,6 +7,23 @@ local draftState,pending,setting,deleted,onClose=nil,false,false,nil,nil
 local viewMode="slots"
 local catalogCategory=0
 local categoryNames={[0]="核心冷却",[1]="功能冷却",[2]="增益图标",[3]="增益条"}
+local pageOrder={"overview","basic","aura","cdm","controls","assets","diagnostics"}
+local pageNames={overview="状态总览",basic="基础观察",aura="光环管理",cdm="CDM 管理",
+ controls="运行控制",assets="资源索引",diagnostics="诊断中心"}
+local pageShortNames={overview="总览",basic="基础",aura="光环",cdm="CDM",
+ controls="运行",assets="资源",diagnostics="诊断"}
+local activePage="aura"
+local pageButtons,editorControls={},{}
+local trackingEditor=false
+local function trackEditor(control)
+ if trackingEditor then editorControls[#editorControls+1]=control end
+ return control
+end
+local function setEditorVisible(visible)
+ for _,control in ipairs(editorControls) do
+  if control and type(control.SetShown)=="function" then control:SetShown(visible) end
+ end
+end
 local function clone(value)
  if type(value)~="table" then return value end
  local out={}; for k,v in pairs(value) do out[k]=clone(v) end; return out
@@ -37,18 +54,22 @@ local function getDraft()
  return draftState
 end
 local function status(text)
- if window and window.status then window.status:SetText(text or "") end
+ if window and window.status and (activePage=="aura" or activePage=="cdm") then
+  window.status:SetText(text or "")
+ elseif window and window.pageNotice then
+  window.pageNotice:SetText(text or "")
+ end
 end
 local function makeLabel(parent,text,x,y,width)
  local label=parent:CreateFontString(nil,"OVERLAY","GameFontHighlight")
  label:SetPoint("TOPLEFT",parent,"TOPLEFT",x,y)
  if width then label:SetWidth(width); label:SetJustifyH("LEFT") end
- label:SetText(text); return label
+ label:SetText(text); return trackEditor(label)
 end
 local function makeButton(parent,text,x,y,width,height,callback)
  local item=CreateFrame("Button",nil,parent,"UIPanelButtonTemplate")
  item:SetSize(width,height or 28); item:SetPoint("TOPLEFT",parent,"TOPLEFT",x,y)
- item:SetText(text); item:SetScript("OnClick",callback); return item
+ item:SetText(text); item:SetScript("OnClick",callback); return trackEditor(item)
 end
 local function makeInput(parent,x,y,width,key,group)
  local edit=CreateFrame("EditBox",nil,parent,"InputBoxTemplate")
@@ -57,7 +78,7 @@ local function makeInput(parent,x,y,width,key,group)
  edit:SetScript("OnTextChanged",function(_,user) if user and not setting then pending=true; status("字段有未暂存修改；请暂存条目后再切换。") end end)
  edit:SetScript("OnEscapePressed",function(self) self:ClearFocus() end)
  edit:SetScript("OnEnterPressed",function(self) self:ClearFocus() end)
- fields[group][key]=edit; return edit
+ fields[group][key]=edit; return trackEditor(edit)
 end
 local function entryName(row)
  if row.catalog and row.name then
@@ -112,6 +133,141 @@ local function publicStatus(row)
  local active=got and publicValue(rawActive,"boolean")
  if active==nil then return "未知·CDM 状态非公开" end
  return active and "公开活动" or "公开不活动"
+end
+local classNames={[1]="战士",[2]="圣骑士",[3]="猎人",[4]="潜行者",[5]="牧师",[6]="死亡骑士",
+ [7]="萨满祭司",[8]="法师",[9]="术士",[10]="武僧",[11]="德鲁伊",[12]="恶魔猎手",[13]="唤魔师"}
+local function publicState()
+ if not lab.Format10PublicState or type(lab.Format10PublicState.collect)~="function" then return nil end
+ local ok,value=pcall(lab.Format10PublicState.collect)
+ return ok and type(value)=="table" and value or nil
+end
+local function stateNumber(values,index)
+ return values and publicValue(values[index],"number") or nil
+end
+local function stateBoolean(values,index)
+ local value=stateNumber(values,index)
+ if value==0 then return "否" end
+ if value==1 then return "是" end
+ return "未知"
+end
+local function stateClass(values)
+ local value=stateNumber(values,1)
+ return value and value~=255 and (classNames[value] or "未知职业") or "未知"
+end
+local function stateLevel(values)
+ local value=stateNumber(values,2)
+ return value and value~=255 and value>=1 and tostring(value) or "未知"
+end
+local function stateCast(values)
+ local value=stateNumber(values,9)
+ if value==0 then return "空闲" end
+ if value==1 then return "普通读条" end
+ if value==2 then return "引导" end
+ return "未知"
+end
+local function plain(value,expected,fallback)
+ local checked=publicValue(value,expected)
+ return checked~=nil and tostring(checked) or (fallback or "未知")
+end
+local function profileCounts()
+ local draft=getDraft()
+ if not draft or not draft.profile then return "配置不可读取" end
+ return "光环 "..#draft.profile.aura.."/16 · CDM "..#draft.profile.cdm.."/16"
+end
+local function refreshWorkspacePage(force)
+ if not window or not window.pageBody then return end
+ local values=publicState()
+ local current=currentClass()
+ window.class:SetText("当前职业："..(current or "未知").." · 配置范围：当前角色")
+ window.pageTitle:SetText(pageNames[activePage] or "设置")
+ local lines={}
+ if activePage=="overview" then
+  lines={
+   "Format 10 设置工作台 · 公开状态只读实验",
+   "",
+   "实时职业："..(current or "未知").."　　等级："..stateLevel(values).."　　存活："..stateBoolean(values,3),
+   "战斗："..stateBoolean(values,4).."　　移动："..stateBoolean(values,5).."　　目标存在："..stateBoolean(values,6),
+   "目标敌对："..stateBoolean(values,7).."　　目标存活："..stateBoolean(values,8).."　　施法："..stateCast(values),
+   "",
+   "观察配置："..profileCounts(),
+   "数据来源：Format10PublicState.collect()；接口失败、受限值及未知均保持“未知”。",
+   "本工作台管理观察与显示；现有运行许可和派发门禁仍由原控制面板管理。",
+  }
+ elseif activePage=="basic" then
+  lines={
+   "基础状态采用公开 API 只读采集；此页显示当前快照，不把未知值转换成“否”。",
+   "",
+   "职业："..stateClass(values).."　　等级："..stateLevel(values),
+   "玩家存活："..stateBoolean(values,3).."　　战斗："..stateBoolean(values,4).."　　移动："..stateBoolean(values,5),
+   "目标存在："..stateBoolean(values,6).."　　目标敌对："..stateBoolean(values,7).."　　目标存活："..stateBoolean(values,8),
+   "施法状态："..stateCast(values),
+   "",
+   "来源：Format10PublicState.collect()（公开状态）。",
+   "生命、当前资源、法力和目标生命的颜色区间属于 NATIVE_VISUAL 观察；此页不把它们转换成公开精确值。",
+   "未知编码为 255；未配置、接口不可用或受限值均保持未知。",
+  }
+ elseif activePage=="controls" then
+  local description=lab.RuntimeControls and lab.RuntimeControls.describe and lab.RuntimeControls.describe() or "运行控制状态未知"
+  lines={
+   "运行控制保留在现有控制面板；本页只提供入口，不新增运行或输入逻辑。",
+   "",
+   description,
+   "",
+   "打开控制面板后，仍须遵守原有许可、前台、门禁和数据新鲜度检查。",
+  }
+ elseif activePage=="assets" then
+  local assets=lab.Format10Assets and lab.Format10Assets.snapshot() or nil
+  local spellbook=lab.SpellbookCatalog and lab.SpellbookCatalog.snapshot() or nil
+  local client=assets and assets.client
+  local clientText=type(client)=="table" and (plain(client.product,"string").." Build "..plain(client.build,"number")) or "客户端版本未知"
+  local partial=assets and publicValue(assets.partial,"boolean")
+  lines={
+   "资源索引："..(assets and plain(assets.count,"number","0") or "0").." 项 · "..clientText,
+   "索引状态："..(assets and plain(assets.reason,"string") or "尚未建立"),
+   "完整性："..(partial==false and "完整" or "部分未知／未建立"),
+   "",
+   "法术书目录："..(spellbook and plain(spellbook.status,"string") or "未知").." · "
+    ..(spellbook and plain(spellbook.count,"number","0") or "0").." 项 · "
+    ..(spellbook and plain(spellbook.reason,"string") or "尚未扫描"),
+   "法术身份按精确 ID 保存；动作栏、法术书、光环和 CDM 来源分别保留。",
+  }
+ elseif activePage=="diagnostics" then
+  local aura=lab.Format10Aura and lab.Format10Aura.snapshot() or nil
+  local plan=lab.ActiveObservationPlan and lab.ActiveObservationPlan.current(TEF10DB) or nil
+  local catalog=lab.CDMCatalog
+  local result=catalog and catalog.result
+  local spellbook=lab.SpellbookCatalog and lab.SpellbookCatalog.snapshot() or nil
+  local auraReady=aura and publicValue(aura.ready,"boolean")
+  local auraActive=aura and publicValue(aura.active,"number")
+  local auraCapacity=aura and publicValue(aura.capacity,"number")
+  local planCount=plan and type(plan.entries)=="table" and #plan.entries or nil
+  local cdmCount=result and type(result.rows)=="table" and #result.rows or nil
+  local cdmPartial=result and publicValue(result.partial,"boolean")
+  lines={
+   "公开基础快照："..(values and "可采集" or "未知／采集失败"),
+   "当前职业："..(current or "未知").."　　观察配置："..profileCounts(),
+   "观察计划："..(planCount and (planCount.." 项 · 代次 "..tostring(lab.ActiveObservationPlan.revision)) or "未知"),
+   "光环容器："..(aura and ((auraReady==true and "就绪" or "未就绪").." · 活动 "
+    ..(auraActive and tostring(auraActive) or "未知").."/"..(auraCapacity and tostring(auraCapacity) or "未知")
+    ..(aura.reason and (" · "..aura.reason) or "")) or "尚未初始化"),
+   "CDM 目录："..(cdmCount and (cdmCount.." 项 · "..(cdmPartial==false and "完整" or "部分未知")
+    .." · 代次 "..tostring(catalog.revision)) or "尚未扫描"),
+   "法术书："..(spellbook and (plain(spellbook.status,"string").." · "..plain(spellbook.count,"number","0").." 项") or "未知"),
+   "",
+   "诊断只展示缓存与公开状态；未验证的 API、数据质量或实机行为不标记为通过。",
+  }
+ else
+  lines={"未知设置页面。"}
+ end
+ window.pageBody:SetText(table.concat(lines,"\n"))
+ if window.pageNotice and window.pageNotice:GetText()=="" then
+  window.pageNotice:SetText(force and "已刷新当前页。" or "光环和 CDM 编辑仅保存到当前角色；切换页不会自动保存草稿。")
+ end
+ if window.pageRefresh then
+  window.pageRefresh:SetText(activePage=="assets" and "刷新资源索引" or "刷新当前页")
+  window.pageRefresh:SetShown(activePage~="controls")
+ end
+ if window.pageRuntime then window.pageRuntime:SetShown(activePage=="overview" or activePage=="controls") end
 end
 local function queryMatches(query,...)
  if query=="" then return true end
@@ -240,7 +396,27 @@ local function stage()
 end
 local function selectKind(value)
  if not navigationAllowed() then return end
- kind=value; page=1; selected=nil; fieldsFor(nil); refresh()
+ kind=value; activePage=value; page=1; selected=nil; fieldsFor(nil); refresh()
+end
+local function updatePageButtons()
+ for _,key in ipairs(pageOrder) do
+  local button=pageButtons[key]
+  if button then
+   button:SetText((key==activePage and "● " or "")..pageShortNames[key])
+   if type(button.SetNormalFontObject)=="function" then
+    button:SetNormalFontObject(key==activePage and GameFontHighlight or GameFontNormal)
+   end
+  end
+ end
+end
+local function selectSettingsPage(value)
+ if not pageNames[value] or not navigationAllowed() then return end
+ if value=="aura" or value=="cdm" then
+  if kind~=value then kind=value; page=1; selected=nil; viewMode="slots"; fieldsFor(nil) end
+ end
+ activePage=value
+ if window and window.pageNotice then window.pageNotice:SetText("") end
+ refresh()
 end
 local function selectCatalog(row)
  if not navigationAllowed() or not row or not row.catalog then return end
@@ -260,6 +436,12 @@ local function selectCatalog(row)
 end
 refresh=function()
  if not window then return end
+ local editing=activePage=="aura" or activePage=="cdm"
+ setEditorVisible(editing)
+ if window.pagePanel then window.pagePanel:SetShown(not editing) end
+ updatePageButtons()
+ if not editing then refreshWorkspacePage(); return end
+ kind=activePage
  if window.auraForm then window.auraForm:SetShown(kind=="aura") end
  if window.cdmForm then window.cdmForm:SetShown(kind=="cdm") end
  window.searchLabel:SetText(viewMode=="catalog" and "技能／光环目录搜索" or "当前清单搜索")
@@ -349,41 +531,44 @@ local function build()
  local f=CreateFrame("Frame","TEF10ObservationPanel",UIParent,"BasicFrameTemplateWithInset"); window=f
  f:SetSize(760,720); f:SetPoint("CENTER"); f:SetFrameStrata("DIALOG"); f:SetMovable(true); f:EnableMouse(true); f:RegisterForDrag("LeftButton"); f:SetClampedToScreen(true)
  f:SetScript("OnDragStart",f.StartMoving); f:SetScript("OnDragStop",f.StopMovingOrSizing)
- f.TitleText:SetText("TEF Next · 光环与 CDM 观察配置")
+  f.TitleText:SetText("TEF Next · 状态与观察管理")
  if f.CloseButton then f.CloseButton:SetScript("OnClick",close) end
- makeLabel(f,"编辑仅作用于当前角色；光环／CDM 各最多 16 槽。未接入或待定义的状态保持未知。",24,-48,712)
+  makeLabel(f,"当前角色设置工作台 · 光环／CDM 各最多 16 槽 · Format 10 公开状态只读实验",24,-48,560)
  makeButton(f,"关闭",640,-16,96,28,close)
- f.class=makeLabel(f,"",24,-82,352)
- makeButton(f,"光环",400,-74,120,28,function() selectKind("aura") end)
- makeButton(f,"CDM",528,-74,120,28,function() selectKind("cdm") end)
- f.kind=makeLabel(f,"",24,-118,300); f.summary=makeLabel(f,"",24,-146,380)
- f.searchLabel=makeLabel(f,"搜索当前清单或目录",420,-118,220)
- f.search=CreateFrame("EditBox",nil,f,"InputBoxTemplate"); f.search:SetSize(210,24); f.search:SetPoint("TOPLEFT",f,"TOPLEFT",420,-138); f.search:SetAutoFocus(false); f.search:SetMaxLetters(64)
+  f.class=makeLabel(f,"",24,-108,712)
+  for index,key in ipairs(pageOrder) do
+   local pageKey=key
+   pageButtons[pageKey]=makeButton(f,pageShortNames[pageKey],24+(index-1)*100,-74,92,28,function() selectSettingsPage(pageKey) end)
+  end
+  trackingEditor=true
+  f.kind=makeLabel(f,"",24,-138,300); f.summary=makeLabel(f,"",24,-164,380)
+  f.searchLabel=makeLabel(f,"搜索当前清单或目录",420,-138,220)
+  f.search=trackEditor(CreateFrame("EditBox",nil,f,"InputBoxTemplate")); f.search:SetSize(210,24); f.search:SetPoint("TOPLEFT",f,"TOPLEFT",420,-158); f.search:SetAutoFocus(false); f.search:SetMaxLetters(64)
  f.search:SetScript("OnTextChanged",function() page=1; refresh() end)
- f.catalogRefresh=makeButton(f,"刷新目录",642,-140,94,28,function()
+  f.catalogRefresh=makeButton(f,"刷新目录",642,-160,94,28,function()
   if viewMode=="catalog" then
    if kind=="aura" and lab.ActionCatalog then lab.ActionCatalog.dirty=true; pcall(lab.ActionCatalog.refresh) end
    if kind=="cdm" and lab.CDMCatalog then lab.CDMCatalog.discover(true) end
    page=1; refresh(); status("目录已刷新；状态来源仍按公开 API 逐项标注。")
   end
  end)
- for i=1,PAGE_SIZE do
-  local item=makeButton(f,"",24,-168-(i-1)*44,712,40,function(self)
+  for i=1,PAGE_SIZE do
+   local item=makeButton(f,"",24,-188-(i-1)*44,712,40,function(self)
    if self.catalog then selectCatalog(self.catalog); return end
    if not navigationAllowed() or not self.index then return end
    selected=self.index; fieldsFor(getDraft().profile[kind][selected]); refresh()
   end); rows[i]=item
  end
- makeButton(f,"上一页",24,-352,96,28,function() if navigationAllowed() then page=page-1; selected=nil; fieldsFor(nil); refresh() end end)
- makeButton(f,"下一页",128,-352,96,28,function() if navigationAllowed() then page=page+1; selected=nil; fieldsFor(nil); refresh() end end)
- f.page=makeLabel(f,"",232,-359,144)
- f.moveUp=makeButton(f,"上移",384,-352,64,28,function() moveSelected(-1) end)
- f.moveDown=makeButton(f,"下移",452,-352,64,28,function() moveSelected(1) end)
- makeButton(f,"新增",524,-352,96,28,function() if navigationAllowed() then viewMode="slots"; selected=nil; fieldsFor(nil); refresh() end end)
- f.catalogToggle=makeButton(f,"技能目录",624,-352,112,28,toggleCatalog)
- f.editor=makeLabel(f,"新增观察项",24,-392,250)
- local auraForm=CreateFrame("Frame",nil,f); auraForm:SetPoint("TOPLEFT",f,"TOPLEFT",0,-408); auraForm:SetSize(760,132); f.auraForm=auraForm
- local cdmForm=CreateFrame("Frame",nil,f); cdmForm:SetPoint("TOPLEFT",f,"TOPLEFT",0,-408); cdmForm:SetSize(760,132); f.cdmForm=cdmForm
+  makeButton(f,"上一页",24,-372,96,28,function() if navigationAllowed() then page=page-1; selected=nil; fieldsFor(nil); refresh() end end)
+  makeButton(f,"下一页",128,-372,96,28,function() if navigationAllowed() then page=page+1; selected=nil; fieldsFor(nil); refresh() end end)
+  f.page=makeLabel(f,"",232,-379,144)
+  f.moveUp=makeButton(f,"上移",384,-372,64,28,function() moveSelected(-1) end)
+  f.moveDown=makeButton(f,"下移",452,-372,64,28,function() moveSelected(1) end)
+  makeButton(f,"新增",524,-372,96,28,function() if navigationAllowed() then viewMode="slots"; selected=nil; fieldsFor(nil); refresh() end end)
+  f.catalogToggle=makeButton(f,"技能目录",624,-372,112,28,toggleCatalog)
+  f.editor=makeLabel(f,"新增观察项",24,-412,250)
+  local auraForm=trackEditor(CreateFrame("Frame",nil,f)); auraForm:SetPoint("TOPLEFT",f,"TOPLEFT",0,-428); auraForm:SetSize(760,132); f.auraForm=auraForm
+  local cdmForm=trackEditor(CreateFrame("Frame",nil,f)); cdmForm:SetPoint("TOPLEFT",f,"TOPLEFT",0,-428); cdmForm:SetSize(760,132); f.cdmForm=cdmForm
  local function field(parent,group,x,y,title,key,width)
   makeLabel(parent,title,x,y,218); makeInput(parent,x,y-20,width or 210,key,group)
  end
@@ -396,12 +581,12 @@ local function build()
   local value=index-1
   cdmForm.categories[index]=makeButton(cdmForm,categoryNames[value],24+(index-1)*112,-70,104,28,function() selectCategory(value) end)
  end
- cdmForm.enabled=CreateFrame("CheckButton",nil,cdmForm,"InterfaceOptionsCheckButtonTemplate"); cdmForm.enabled:SetPoint("TOPLEFT",cdmForm,"TOPLEFT",472,-68); cdmForm.enabled.Text:SetText("启用此槽")
+  cdmForm.enabled=trackEditor(CreateFrame("CheckButton",nil,cdmForm,"InterfaceOptionsCheckButtonTemplate")); cdmForm.enabled:SetPoint("TOPLEFT",cdmForm,"TOPLEFT",472,-68); cdmForm.enabled.Text:SetText("启用此槽")
  cdmForm.enabled:SetScript("OnClick",function() if not setting then pending=true; status("字段有未暂存修改；请暂存条目后再切换。") end end)
- auraForm.enabled=CreateFrame("CheckButton",nil,auraForm,"InterfaceOptionsCheckButtonTemplate"); auraForm.enabled:SetPoint("TOPLEFT",auraForm,"TOPLEFT",304,-68); auraForm.enabled.Text:SetText("启用此槽")
+  auraForm.enabled=trackEditor(CreateFrame("CheckButton",nil,auraForm,"InterfaceOptionsCheckButtonTemplate")); auraForm.enabled:SetPoint("TOPLEFT",auraForm,"TOPLEFT",304,-68); auraForm.enabled.Text:SetText("启用此槽")
  auraForm.enabled:SetScript("OnClick",function() if not setting then pending=true; status("字段有未暂存修改；请暂存条目后再切换。") end end)
- f.status=makeLabel(f,"",24,-524,712)
- local actions=CreateFrame("Frame",nil,f); actions:SetPoint("TOPLEFT",f,"TOPLEFT",24,-548); actions:SetSize(712,60)
+  f.status=makeLabel(f,"",24,-544,712)
+  local actions=trackEditor(CreateFrame("Frame",nil,f)); actions:SetPoint("TOPLEFT",f,"TOPLEFT",24,-568); actions:SetSize(712,60)
  makeButton(actions,"暂存条目",0,-14,128,32,stage)
  makeButton(actions,"删除所选",136,-14,128,32,deleteSelected)
  f.undo=makeButton(actions,"撤销删除",272,-14,128,32,function()
@@ -413,13 +598,34 @@ local function build()
  end)
  makeButton(actions,"放弃草稿",408,-14,128,32,discard)
  makeButton(actions,"保存当前角色",544,-14,168,32,save)
- makeLabel(f,"公开状态只采用可公开 API；目标光环、层数和受限 CDM 值会明确显示未知。目录选择保留精确 ID。",24,-620,712)
- f.assetStatus=makeLabel(f,"",24,-648,712)
+  makeLabel(f,"公开状态只采用可公开 API；目标光环、层数和受限 CDM 值会明确显示未知。目录选择保留精确 ID。",24,-638,712)
+  f.assetStatus=makeLabel(f,"",24,-666,712)
  auraForm.inputs=fields.aura; cdmForm.inputs=fields.cdm
+  trackingEditor=false
+  local pagePanel=CreateFrame("Frame",nil,f); pagePanel:SetSize(760,720); pagePanel:SetPoint("TOPLEFT",f,"TOPLEFT",0,0); f.pagePanel=pagePanel
+  f.pageTitle=makeLabel(pagePanel,"",24,-138,712)
+  f.pageBody=makeLabel(pagePanel,"",24,-170,712)
+  if type(f.pageBody.SetJustifyV)=="function" then f.pageBody:SetJustifyV("TOP") end
+  if type(f.pageBody.SetWordWrap)=="function" then f.pageBody:SetWordWrap(true) end
+  if type(f.pageBody.SetHeight)=="function" then f.pageBody:SetHeight(340) end
+  f.pageNotice=makeLabel(pagePanel,"",24,-520,712)
+  f.pageRefresh=makeButton(pagePanel,"刷新当前页",24,-566,144,32,function()
+   if activePage=="assets" and lab.Format10Assets then pcall(lab.Format10Assets.update) end
+   if window.pageNotice then window.pageNotice:SetText("") end
+   refreshWorkspacePage(true)
+  end)
+  f.pageRuntime=makeButton(pagePanel,"打开运行控制",176,-566,160,32,function()
+   if lab.RuntimeControls and lab.RuntimeControls.openPanel then lab.RuntimeControls.openPanel()
+   else status("运行控制面板不可用。") end
+  end)
+  pagePanel:Hide()
  f:Hide(); return f
 end
 function P.isShown() return window and window:IsShown() or false end
-function P.open(callback)
+function P.open(section,callback)
+ if type(section)=="function" then callback=section; section="aura" end
+ if section==nil then section="aura" end
+ if not pageNames[section] then section="aura" end
  if not window then build() end
  local activeClass=currentClass()
  if activeClass~=class then
@@ -429,6 +635,12 @@ function P.open(callback)
   end
   class=activeClass; draftState=nil; pending=false; selected=nil; deleted=nil
  end
+ if section~=activePage and pending then
+  onClose=callback; window:Show(); status("当前输入尚未暂存；请先暂存条目或放弃输入后再切换页面。")
+  return false
+ end
+ activePage=section
+ if section=="aura" or section=="cdm" then kind=section end
  if not P.isShown() and not draftState then getDraft() end
  onClose=callback; refresh(); fieldsFor(nil); window:Show(); return draftState~=nil
 end

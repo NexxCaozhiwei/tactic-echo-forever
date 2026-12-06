@@ -1,7 +1,7 @@
 """Qt 工作台方案文件、导入导出与分享码交互。"""
 import copy
 from pathlib import Path
-from PySide6.QtWidgets import QFileDialog, QInputDialog, QMessageBox, QDialog, QVBoxLayout, QLabel, QPlainTextEdit, QDialogButtonBox
+from PySide6.QtWidgets import QFileDialog, QInputDialog, QMessageBox, QDialog, QVBoxLayout, QLabel, QPlainTextEdit, QDialogButtonBox, QProgressDialog
 from workspace_context import discover_configs, game_roots
 from plan_exchange import dumps as export_pack, loads as import_pack, bundle_from_db, apply_bundle, MAX_BYTES
 from plan_model import sequence
@@ -21,7 +21,9 @@ class ProjectTransferActions:
     def choose_game_root(self):
         path=QFileDialog.getExistingDirectory(self,'选择《魔兽世界》游戏目录',self.game_root or str(Path.home()))
         if path:
-            self.game_root=path; self.settings.setValue('game/root',path); self.assets.set_game_root(path); self.statusBar().showMessage('游戏目录已保存：'+path,6000)
+            self.game_root=path; self.settings.setValue('game/root',path); valid=self.assets.set_game_root(path)
+            self.assets.load_probe_data()
+            self.statusBar().showMessage('游戏目录已保存并验证 Forever 客户端。' if valid else '游戏目录已保存；产品或 Build 尚不能确认。',6000)
     def import_original(self):
         if not self.guard(): return
         try: candidates=discover_configs(game_roots(self.game_root or None))
@@ -48,6 +50,35 @@ class ProjectTransferActions:
         if not ok: return
         path,_=QFileDialog.getOpenFileName(self,'选择已提取的 BLP 文件','','BLP 图片 (*.blp)')
         if path: self.assets.convert(path,file_id); self.statusBar().showMessage('正在后台转换本地图标…')
+    def sync_spellbook_snapshot(self):
+        if not self.game_root:
+            QMessageBox.information(self,'尚未设置游戏目录','请先在“文件”菜单选择 Forever 游戏目录。'); return
+        self.assets.load_probe_data(); self.statusBar().showMessage('正在查找本插件法术书快照与公开资源目录…',6000)
+    def choose_casc_tool(self):
+        current=self.settings.value('assets/cascTool','')
+        path,_=QFileDialog.getOpenFileName(self,'选择本地 CASCConsole 1.0.240',current,'CASCConsole (CASCConsole.exe)')
+        if path:
+            self.settings.setValue('assets/cascTool',path); self.settings.sync(); self.statusBar().showMessage('已保存本地 CASCConsole 路径。',5000)
+    def sync_missing_resources(self):
+        tool=self.settings.value('assets/cascTool','')
+        bundled=Path(__import__('sys').executable).resolve().parent/'tools'/'CASCConsole'/'CASCConsole.exe'
+        if not tool and bundled.is_file(): tool=str(bundled)
+        if not tool or not Path(tool).is_file():
+            QMessageBox.information(self,'需要 CASCConsole','请选择已验证的 CASCConsole 1.0.240。'); self.choose_casc_tool()
+            tool=self.settings.value('assets/cascTool','')
+        if not tool or not Path(tool).is_file(): return
+        try:
+            self.assets.sync_resources(tool)
+            from PySide6.QtCore import Qt
+            self.resource_progress=QProgressDialog('正在准备资源清单…','取消',0,100,self)
+            self.resource_progress.setWindowTitle('本地资源同步')
+            self.resource_progress.setWindowModality(Qt.WindowModality.NonModal)
+            self.resource_progress.setAutoClose(False); self.resource_progress.setAutoReset(False)
+            self.resource_progress.canceled.connect(self.cancel_resource_sync); self.resource_progress.show()
+        except (ValueError,OSError,RuntimeError) as exc:
+            QMessageBox.warning(self,'无法同步资源',str(exc))
+    def cancel_resource_sync(self):
+        self.assets.cancel_sync(); self.statusBar().showMessage('正在取消资源同步…',5000)
     def export_pack(self):
         if self.workspace.data is None: return
         try:

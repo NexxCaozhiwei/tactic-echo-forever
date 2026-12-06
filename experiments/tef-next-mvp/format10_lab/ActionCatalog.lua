@@ -85,6 +85,7 @@ local function collectBindings(get,resolved)
     return byID,bySlot,buttons
 end
 function C.refresh()
+    if lab.Performance then lab.Performance.count("动作栏目录扫描",1); lab.Performance.count("动作槽扫描",180) end
     local get=type(C_ActionBar)=="table" and C_ActionBar.GetActionInfo or GetActionInfo
     if type(get)~="function" then C.rows={}; C.complete=false; C.unknown=180; C.macros=0; C.available=false; C.dirty=false; return false end
     local rows,seen,unknown,macros,resolved={}, {}, 0, 0, {}

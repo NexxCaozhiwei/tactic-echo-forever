@@ -5,8 +5,9 @@ import re
 import sys
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 from PySide6.QtGui import QColor, QIcon, QImage, QImageReader, QPainter, QPixmap, QPixmapCache
-from asset_manifest import read_manifest
+from asset_manifest import discover_probe_data, discover_probe_manifests, discover_spellbook_snapshots, read_manifest
 from blp_poc import convert_blp
+from .casc_resources import CascResourceService, cache_png_path, read_resource_index
 
 class _Signals(QObject):
     finished=Signal(str,object)
@@ -22,18 +23,23 @@ class AssetService(QObject):
     changed=Signal()
     failed=Signal(str)
     manifest_loaded=Signal(str)
+    spellbooks_ready=Signal(object)
+    performance_ready=Signal(object)
+    sync_progress=Signal(str,int,int,str)
+    sync_finished=Signal(object)
     def __init__(self,root,parent=None):
         super().__init__(parent); self.base_cache=Path(root)/'resource-cache'; self.cache=self.base_cache/'unverified'; self.mapping={}; self.generation=0; self.pending=set(); self.missing=set()
-        self.game_root=None; self.local_identity=None; self.manifest_identity=None
+        self.game_root=None; self.local_identity=None; self.manifest_identity=None; self.manifest=None; self.manifest_entries=[]; self.file_hashes={}; self.spellbook_catalogs=[]; self.performance_snapshots=[]
         self.pool=QThreadPool(self); self.pool.setMaxThreadCount(1); self.signals=_Signals(self)
         self.signals.finished.connect(self._finished); self.signals.failed.connect(self.failed)
+        self.casc=CascResourceService(self.pool,self); self.casc.progress.connect(self.sync_progress); self.casc.finished.connect(self._sync_finished); self.casc.failed.connect(self.failed)
     def load_manifest(self,path): self.pool.start(_Job('manifest',_load_manifest,(path,),self.signals))
     def convert(self,path,file_id): self.pool.start(_Job('convert',convert_blp,(path,self.cache,file_id),self.signals))
     @staticmethod
     def _read_client_identity(root):
         root=Path(root) if root else None
         if not root: return None
-        directories=(root,root.parent,root.parent.parent)
+        directories=(root,root/'_forever_',root.parent,root.parent.parent)
         for directory in directories:
             flavor=directory/'.flavor.info'
             if not flavor.is_file(): continue
@@ -120,18 +126,50 @@ class AssetService(QObject):
     def _apply_identity(self,identity):
         self.cache=self.base_cache/(identity[0]+'/'+identity[1] if identity and identity[1] else identity[0]+'/unverified' if identity else 'unverified')
         self.cache.mkdir(parents=True,exist_ok=True)
+        self.file_hashes=read_resource_index(self.cache,identity)
         self.generation+=1; self.pending.clear(); self.missing.clear()
         self.changed.emit()
     def set_game_root(self,root):
         self.game_root=Path(root) if root else None
         self.local_identity=self._read_client_identity(self.game_root)
         if self.manifest_identity and self.local_identity and self.manifest_identity!=self.local_identity:
-            self.mapping={}; self._apply_identity(self.local_identity)
+            self.mapping={}; self.manifest=None; self.manifest_entries=[]; self.manifest_identity=None
+            self._apply_identity(self.local_identity)
             self.failed.emit('资源清单版本与所选游戏目录不一致，已停止使用该清单。')
-            return False
-        self._apply_identity(self.manifest_identity or self.local_identity)
-        return True
+        else: self._apply_identity(self.manifest_identity or self.local_identity)
+        return bool(self.local_identity)
+    def load_probe_data(self):
+        if not self.game_root: return False
+        self.pool.start(_Job('probe_data',discover_probe_data,(self.game_root,),self.signals)); return True
+    def load_spellbook_snapshots(self):
+        if not self.game_root: self.spellbooks_ready.emit([]); return False
+        self.pool.start(_Job('spellbooks',discover_spellbook_snapshots,(self.game_root,),self.signals)); return True
+    def load_probe_manifest_from_game(self):
+        if not self.game_root: return False
+        self.pool.start(_Job('probe_manifests',discover_probe_manifests,(self.game_root,),self.signals)); return True
+    def sync_resources(self,tool):
+        if not self.game_root or not self.local_identity or self.local_identity[0]!='wowf' or not self.local_identity[1]:
+            raise ValueError('请先设置并验证 Forever 游戏目录及 Build。')
+        if not self.manifest_entries: raise ValueError('请先从本插件资源清单载入公开 FileDataID。')
+        selected=Path(self.game_root)
+        storage=selected if (selected/'_forever_'/'.flavor.info').is_file() else selected.parent if selected.name.lower()=='_forever_' else selected
+        self.casc.start(tool,storage,self.local_identity,self.cache,self.manifest_entries,self.file_hashes)
+    def cancel_sync(self): self.casc.cancel()
     def _finished(self,kind,result):
+        if kind=='probe_data':
+            candidates=result if isinstance(result,list) else []
+            self.spellbook_catalogs=[{"snapshot":item["snapshot"],"modified":item.get("modified",0)}
+                for item in candidates if isinstance(item,dict) and isinstance(item.get("snapshot"),dict)]
+            self.spellbooks_ready.emit(self.spellbook_catalogs)
+            self._apply_probe_candidates(candidates)
+            return
+        if kind=='spellbooks':
+            self.spellbook_catalogs=result if isinstance(result,list) else []
+            self.spellbooks_ready.emit(self.spellbook_catalogs); return
+        if kind=='probe_manifests':
+            candidates=result if isinstance(result,list) else []
+            self._apply_probe_candidates(candidates)
+            return
         if kind=='icon':
             key,image=result; self.pending.discard(key)
             if image.isNull(): self.missing.add(key)
@@ -140,38 +178,66 @@ class AssetService(QObject):
         if kind=='manifest':
             path=None
             if isinstance(result,tuple): path,result=result
-            identity=result.get('client') if isinstance(result,dict) else None
-            manifest_identity=(str(identity['product']).lower(),str(identity['build'])) if isinstance(identity,dict) else None
-            if manifest_identity and self.local_identity and manifest_identity!=self.local_identity:
-                self.mapping={}; self.manifest_identity=manifest_identity
-                self._apply_identity(self.local_identity)
-                self.failed.emit('资源清单版本与所选游戏目录不一致，已停止使用该清单。')
-                return
-            self.manifest_identity=manifest_identity
-            self._apply_identity(self.manifest_identity or self.local_identity)
-            mapping={}
-            for entry in result['entries']:
-                if entry.get('quality')=='PUBLIC' and entry.get('fileDataID'):
-                    key=(entry['category'],entry['objectID'])
-                    if key in mapping and mapping[key]!=entry['fileDataID']: mapping[key]=None
-                    else: mapping[key]=entry['fileDataID']
-            self.mapping=mapping
-            if path: self.manifest_loaded.emit(path)
+            self._apply_manifest_result(path,result); return
+    def _apply_probe_candidates(self,candidates):
+        self.performance_snapshots=[{"modified":entry.get("modified",0),"path":entry.get("path"),"snapshot":entry.get("performance")}
+            for entry in candidates if isinstance(entry,dict) and isinstance(entry.get("performance"),dict)]
+        self.performance_ready.emit(self.performance_snapshots)
+        compatible=[]
+        for candidate in candidates:
+            manifest=candidate.get('manifest') if isinstance(candidate,dict) else None
+            client=manifest.get('client') if isinstance(manifest,dict) else None
+            identity=(str(client['product']).lower(),str(client['build'])) if isinstance(client,dict) else None
+            if identity and self.local_identity and identity==self.local_identity: compatible.append(candidate)
+        if compatible:
+            compatible.sort(key=lambda item:item.get('modified',0),reverse=True)
+            chosen=compatible[0]; self._apply_manifest_result(chosen['path'],chosen['manifest'])
+        elif candidates and self.local_identity and any(item.get('manifest') for item in candidates):
+            self.failed.emit('已找到本插件资源清单，但产品或 Build 与当前 Forever 客户端不一致。')
+    def _apply_manifest_result(self,path,result):
+        identity=result.get('client') if isinstance(result,dict) else None
+        manifest_identity=(str(identity['product']).lower(),str(identity['build'])) if isinstance(identity,dict) else None
+        if manifest_identity and self.local_identity and manifest_identity!=self.local_identity:
+            self.mapping={}; self.manifest=None; self.manifest_entries=[]; self.manifest_identity=manifest_identity
+            self._apply_identity(self.local_identity)
+            self.failed.emit('资源清单版本与所选游戏目录不一致，已停止使用该清单。')
+            return
+        self.manifest_identity=manifest_identity
+        self._apply_identity(self.manifest_identity or self.local_identity)
+        mapping={}; self.manifest=result; self.manifest_entries=list(result.get('entries',[])) if isinstance(result,dict) else []
+        for entry in self.manifest_entries:
+            if entry.get('quality')=='PUBLIC' and entry.get('fileDataID'):
+                if entry.get('category')=='cdm':
+                    key=('cdm',entry.get('cdmCategory'),entry['objectID'],entry.get('spellID'))
+                else: key=(entry['category'],entry['objectID'])
+                if key in mapping and mapping[key]!=entry['fileDataID']: mapping[key]=None
+                else: mapping[key]=entry['fileDataID']
+        self.mapping=mapping
+        if path: self.manifest_loaded.emit(path)
         self.generation+=1; self.missing.clear(); self.changed.emit()
-    def icon(self,category,object_id):
+    def _sync_finished(self,result):
+        if isinstance(result,dict) and isinstance(result.get('fileHashes'),dict):
+            self.file_hashes={int(key):value for key,value in result['fileHashes'].items() if type(key) is int and isinstance(value,str)}
+        self.generation+=1; self.missing.clear(); self.changed.emit(); self.sync_finished.emit(result)
+    def icon(self,category,object_id,cdm_category=None,spell_id=None):
         kind='spell' if category=='macro' else category
-        file_id=self.mapping.get((kind,object_id)); key=f'tefqt:{self.cache}:{self.generation}:{file_id or 0}'
+        map_key=('cdm',cdm_category,object_id,spell_id) if kind=='cdm' else (kind,object_id)
+        file_id=self.mapping.get(map_key); file_hash=self.file_hashes.get(file_id) if file_id else None
+        image_path=cache_png_path(self.cache,file_id,self.file_hashes) if file_id else self.cache/'missing.png'
+        key=f'tefqt:{self.cache}:{self.generation}:{file_id or 0}:{file_hash or ""}'
         pix=QPixmapCache.find(key)
         if pix is None:
             if file_id and key not in self.pending and key not in self.missing:
-                self.pending.add(key); self.pool.start(_Job('icon',_read_icon,(self.cache/f'{file_id}.png',key),self.signals))
+                self.pending.add(key); self.pool.start(_Job('icon',_read_icon,(image_path,key),self.signals))
             placeholder=f'tefqt:placeholder:{self.cache}'; pix=QPixmapCache.find(placeholder)
             if pix is None:
                 pix=QPixmap(32,32); pix.fill(QColor('#e5ebf2'))
                 painter=QPainter(pix); painter.setPen(QColor('#738398')); painter.drawText(pix.rect(),0x84,'?'); painter.end()
                 QPixmapCache.insert(placeholder,pix)
         return QIcon(pix)
-    def close(self): return self.pool.waitForDone(3000)
+    def close(self):
+        if self.casc.job: self.casc.cancel()
+        return self.pool.waitForDone(3000)
 
 def _load_manifest(path): return str(path),read_manifest(path)
 

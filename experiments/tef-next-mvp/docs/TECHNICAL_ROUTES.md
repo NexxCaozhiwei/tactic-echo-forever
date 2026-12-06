@@ -1,5 +1,9 @@
 # TEF Next 实验技术路线汇总
 
+2026-12-06 职业技能库与本地资源链路：插件通过 `C_SpellBook` 事件触发扫描并按角色保存，只接受公开精确 SpellID；桌面只解析本插件 `TEF_Format10_Probe.lua` 的账号／角色 SavedVariables。法术书、动作栏、宏、物品、光环配置和 CDM 目录保持分源。资源目录只传公开 FileDataID，Qt 在后台调用 CASCConsole 提取 BLP、转换 PNG，并按产品／Build 隔离索引及以 PNG 内容摘要去重。当前代码与离线证据见[产品化施工记录](PRODUCTIZATION_S1_S5_2026-12-06.md)；角色技能完整性、图标语义和长期性能仍待用户实机验收。技能书 API 对照参考[暴雪 SpellBook API 文档源码](https://github.com/Gethe/wow-ui-source/blob/live/Interface/AddOns/Blizzard_APIDocumentationGenerated/SpellBookDocumentation.lua)及[API 迁移说明](https://github.com/Gethe/wow-ui-source/blob/live/Interface/AddOns/Blizzard_Deprecated/11_0_0_SpellBookAPITransitionGuide.lua)；这不能替代 Forever 当前客户端实测。
+
+2026-12-06 Format 10 设置界面与日志复核：[七页工作台源码与离线测试](../format10_lab/ObservationPanel.lua)已接入状态总览、公开基础观察、光环、CDM、运行控制入口、资源索引和诊断。当前日志确有间歇性 `OBSERVING/VALID` 和 7 个 `NATIVE_VISUAL/OBSERVATION_ONLY` 光环值，也仍有 `INVALID`；CDM 观察为空。桌面性能文件为约24分钟混合会话，未记录 Gamma，不能替代30分钟实机验收。Qt 窗口限制为默认 1180×760、最大宽度 1280 逻辑像素；实际屏幕布局仍待用户验收。详细记录见[Format 10 设置界面与日志复核](FORMAT10_UI_LOG_REVIEW_2026-12-06.md)。
+
 2026-12-03 施工后专项审计入口：[总体审计](TEFN_POST_CONSTRUCTION_AUDIT.md)、[能力矩阵](CAPABILITY_MATRIX.md)、[AP协议审计](AP_PROTOCOL_REVIEW.md)、[性能审计](PERFORMANCE_AUDIT.md)、[剩余工作](TEFN_REMAINING_WORK.md)和[分期施工计划](TEFN_P7_P12_IMPLEMENTATION_PLAN.md)。审计指出目标快照和截短帧等问题；历史有限实测不等于新版本完整验收。
 
 审计后首批修复目标切换时的游戏端旧目标快照，以及 CDM 记录的受限值检测顺序；离线测试与待实机状态见[施工计划记录](TEFN_P7_P12_IMPLEMENTATION_PLAN.md)。格式9未变化。

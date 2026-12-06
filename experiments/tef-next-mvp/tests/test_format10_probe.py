@@ -54,12 +54,33 @@ def test_regen_enabled_is_registered_and_retries_deferred_native_aura_configurat
     root=Path(__file__).resolve().parents[1]/'format10_lab'
     lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',(root/'Probe.lua').read_text(encoding='utf-8'))
     assert lua.globals().registered['PLAYER_REGEN_ENABLED'] is True
+    assert lua.globals().registered['SPELLS_CHANGED'] is True
     lua.execute('probe.scripts.OnEvent(probe,"PLAYER_REGEN_ENABLED")')
     assert lua.eval('keys')==1
     assert lua.eval('auras')==1
     lua.execute('SlashCmdList.TEFFORMAT10PROBE("aura retry")')
     assert lua.eval('auras')==2
     assert '下个采集周期' in lua.globals().prints[1]
+
+def test_spellbook_change_event_invalidates_and_refreshes_public_catalog():
+    lua=lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute('''
+      lab={SpellbookCatalog={invalidate=function() invalidated=(invalidated or 0)+1 end,
+        refresh=function() refreshed=(refreshed or 0)+1 end}}
+      UIParent={}; SlashCmdList={}; registered={}; prints={}
+      function print(value) prints[#prints+1]=value end
+      function issecretvalue() return false end
+      function CreateFrame()
+        local f={scripts={}}
+        function f:SetFrameStrata() end; function f:EnableMouse() end; function f:Hide() end
+        function f:RegisterEvent(event) registered[event]=true end
+        function f:SetScript(name,callback) self.scripts[name]=callback end
+        probe=f; return f
+      end
+    ''')
+    lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',(Path(__file__).resolve().parents[1]/'format10_lab'/'Probe.lua').read_text(encoding='utf-8'))
+    lua.execute('probe.scripts.OnEvent(probe,"SPELLS_CHANGED")')
+    assert lua.eval('invalidated')==1 and lua.eval('refreshed')==1
 
 def test_native_aura_containers_are_retargeted_and_reused_across_many_config_revisions():
     lua=lupa.LuaRuntime(unpack_returned_tuples=True)
@@ -124,7 +145,9 @@ def test_format10_registers_the_restored_aura_and_cdm_configuration_panel():
     controls=(root/'RuntimeControls.lua').read_text(encoding='utf-8')
     assert '光环／CDM 各最多 16 槽' in panel and 'lab.CharacterProfile.write' in panel
     assert 'message=="obsui" or message=="observations"' in probe
-    assert '打开光环／CDM观察配置' in controls
+    assert '打开状态与观察管理' in controls
+    assert 'ObservationPanel.open("overview")' in probe
+    assert 'ObservationPanel.open("cdm")' in probe
     lua=lupa.LuaRuntime(unpack_returned_tuples=True)
     lua.execute('lab={}')
     lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',panel)
@@ -135,7 +158,8 @@ def test_observation_panel_stages_and_saves_aura_for_the_current_character():
     lua.execute('''
       local saved={version=1,budgets={aura=16,cdm=16,total=32},aura={},cdm={}}
       local function copy(v) if type(v)~='table' then return v end local out={} for k,x in pairs(v) do out[k]=copy(x) end return out end
-      lab={ObservationValidator={class=function(v) return v end,profile=function(v) return v end},CharacterProfile={}}
+      lab={ObservationValidator={class=function(v) return v end,profile=function(v) return v end},CharacterProfile={},
+           Format10PublicState={collect=function() return {8,60,1,0,1,0,255,255,0} end}}
       function lab.CharacterProfile.read(db,class) return copy(saved) end
       function lab.CharacterProfile.write(class,profile) saved=copy(profile); return true end
       function lab.saved() return saved end
@@ -181,8 +205,20 @@ def test_observation_panel_stages_and_saves_aura_for_the_current_character():
     source=(root/'ObservationPanel.lua').read_text(encoding='utf-8')
     lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',source)
     lua.execute('''
-      assert(lab.ObservationPanel.open())
+      assert(lab.ObservationPanel.open("overview"))
       local panel=TEF10ObservationPanel
+      assert(panel.pageTitle.text=="状态总览")
+      assert(click(panel,"基础"))
+      assert(panel.pageTitle.text=="基础观察")
+      assert(panel.pageBody.text:find("职业：法师",1,true))
+      assert(panel.pageBody.text:find("目标敌对：未知",1,true))
+      assert(click(panel,"光环"))
+      assert(panel.auraForm.shown==true and panel.pagePanel.shown==false)
+      assert(click(panel,"CDM"))
+      assert(panel.cdmForm.shown==true and panel.auraForm.shown==false)
+      assert(click(panel,"总览"))
+      assert(lab.ObservationPanel.open("aura"))
+      assert(panel.auraForm.shown==true)
       panel.auraForm.inputs.id:SetText('10157',true)
       panel.auraForm.inputs.priority:SetText('50',true)
       assert(click(panel,'暂存条目'))

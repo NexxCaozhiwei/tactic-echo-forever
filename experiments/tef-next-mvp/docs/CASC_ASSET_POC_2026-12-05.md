@@ -8,7 +8,7 @@
 - CASC 根目录：`E:\World of Warcraft`；产品目录：`Data\wowf`。
 - 工具：CASCExplorer 项目的 `CASCConsole` 1.0.240；程序内部版本 `1.0.0+351c140b79fce9c510ea4cf88735eec585d2e2ac`。
 - [工具发布页](https://github.com/WoW-Tools/CASCExplorer/releases/tag/CASCExplorer-v1.0.240)。
-- 本机工具包 SHA-256：`005f18ddb4a90d92cc619262e67b217905144bd997ba5b0269babad29a62c439`。
+- 本机发布压缩包 SHA-256：`005f18ddb4a90d92cc619262e67b217905144bd997ba5b0269babad29a62c439`；解压后的 `CASCConsole.exe` SHA-256：`ebe3e3f8c880424c10cba82b9d1527d16128ef2df2cc84c9a8583db25143021e`。
 
 ## 过程与结果
 
