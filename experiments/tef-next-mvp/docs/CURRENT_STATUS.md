@@ -19,7 +19,7 @@
 - 性能：游戏侧显式性能采样；桌面侧采集、解析、帧质量、心跳、Qt 更新、HUD 绘制、CPU 和工作集统计，退出时写独立 JSON。
 - 游戏内设置：Format 10 `ObservationPanel.lua` 提供总览、基础观察、光环、CDM、运行控制入口、资源索引和诊断七页；公开字段与 `UNKNOWN` 分开展示，现有光环／CDM 草稿和显式保存流程保留。命令映射和日志证据见[设置与日志复核](FORMAT10_UI_LOG_REVIEW_2026-12-06.md)。
 - Qt 窗口：默认 1180×760，最大宽度 1280 逻辑像素，并按当前屏幕可用区域收缩；相关代码在 `tek_next/qt_prototype/workbench.py`。
-- 资产文件、工具、测试数据位于本机 `dist/tef-next-productization-20261206` 候选区；游戏端插件候选单独放置，不覆盖正式插件目录。原有程序和实验插件保留。
+- 资产文件、工具和测试数据保留在本机 `dist/tef-next-productization-20261206` 候选区；最新游戏端插件部署及备份位置见下文。原有程序、正式插件和实验插件基线保留。
 
 ## 实际测试结果
 
@@ -30,19 +30,19 @@
 | Qt 构建专项 | 49通过 | Qt 工作台离线测试 |
 | Lua 5.1 语法检查 | `format10_lab` 全部 Lua 文件通过 `lupa.lua51` 解析 | 仅解析语法 |
 | Qt 候选构建及启动检查 | PyInstaller 6.21.0 `onedir` 构建成功；`--smoke-test` 成功；最新候选默认 1180×760、最大宽度 1280 逻辑像素 | 不证明 AP 或资源在游戏内工作 |
-| 插件候选文件部署 | 31个文件与源码 SHA-256 一致；旧29文件目录已备份 | 文件核对，不代表游戏重载后通过 |
+| Format 10 插件部署 | 31个文件与候选逐文件 SHA-256 一致；旧版目录已备份至游戏 `Interface` 下且位于 `AddOns` 之外 | 客户端进程运行中完成文件部署；尚未 `/reload` |
 | CASCConsole 本机提取 | `wowf / 1.60.1.71309` 单 FileDataID 链路曾在本机成功 | 证明提取和转换链可行，不证明技能图标语义 |
 | 法师／圣骑士完整目录及图标核对 | 待用户实机 | 必须逐项按游戏职业技能身份人工对照 |
 | 30分钟 TEF／TEK 性能 | 待用户实机 | 本轮无实机性能结果 |
 
 ## 当前部署与旧版保护
 
-- 游戏路径按本机 `.flavor.info` 和执行文件核验；候选部署位置及源哈希在本机 `dist/tef-next-productization-20261206/deployment-manifest.json`。
+- 实际运行客户端已由进程路径及 `.flavor.info` 核实为 `C:\Program Files (x86)\World of Warcraft\_forever_`，产品 `wowf`、Build `1.60.1.71309`。
 - 最新 Qt 实验 TEK 候选：`dist/tef-next-ui-width-20261206/qt-candidate/TEK-Next-Qt-Workbench/TEK-Next-Qt-Workbench.exe`，SHA-256 为 `F95C551DB84A4DEC5714C1FDB770924CE4763F4C999FC623AAC04315C768BD4D`；默认窗口 1180×760，最大宽度 1280 逻辑像素。已通过 `--smoke-test`，当前实验候选进程已启动；屏幕布局仍待用户实测。此前产品化候选及历史产物均保留。
-- 最新 Format 10 插件源码候选单独位于 `dist/tef-next-ui-width-20261206/addon-candidate/TEF_Format10_Probe`，未复制到游戏目录，也未进行 `/reload`；所以七页设置工作台尚未在游戏里验收。此前产品化阶段部署过的文件是较早候选，不代表本轮新设置界面已经部署。
-- 当前游戏加载的插件应仅包含独立 Format 10 候选路径；不删除 `TEF_State_Lab`、正式插件或旧版 AddOns。测试前须确认没有两个实验 AP 信号源同时输出。
-- Qt 候选与正式 TEK 分开构建及存放；未自动关闭或替换任何正式程序。
+- 最新 Format 10 插件已部署到 `C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\TEF_Format10_Probe`，31个文件与候选逐文件哈希一致。原目录备份在 `C:\Program Files (x86)\World of Warcraft\_forever_\Interface\TEF_Format10_Probe.backup-20261206-104007`，位于 `AddOns` 之外。部署时游戏仍在运行，尚未 `/reload`，因此游戏内新菜单尚未生效或验收。
+- 本机角色插件清单显示至少一个角色配置启用了旧 `TEF_State_Lab`，另一个配置已停用；当前登录角色无法从进程信息确定。重载前须在当前角色确认旧信号源已停用、仅启用一个实验 AP 来源。未改动任何角色插件启用配置。
+- 不删除 `TEF_State_Lab`、正式插件或旧版 AddOns；Qt 候选与正式 TEK 分开构建及存放，未操作正式程序。
 
 ## 用户阶段验收
 
-需要用户在 Forever 客户端实际完成法师／圣骑士法术书与名称核对、未学及被动状态、图标语义、AP断线方案编辑恢复、资源同步／取消和30分钟性能采集。完整步骤见[验收计划](TEST_PLAN.md)。仅在这些结果返回后，才能更新实机结论。
+重载前先核对当前角色只启用一个实验 AP 信号源，再执行 `/reload` 和 `/tef10probe settings`；实际页面、配置保存和状态变化仍待用户实测。后续还需完成法师／圣骑士法术书与名称核对、未学及被动状态、图标语义、AP断线方案编辑恢复、资源同步／取消和30分钟性能采集。完整步骤见[验收计划](TEST_PLAN.md)。仅在这些结果返回后，才能更新实机结论。

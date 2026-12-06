@@ -9,9 +9,16 @@
 - `/tef10probe settings` 打开工作台；`/tef10probe obsui` 和 `/tef10probe cdmui` 直接打开相应配置页；`/tef10probe runtime` 打开既有运行控制面板。
 - 基础观察页只读 `Format10PublicState.collect()` 的公开状态。数值 255 保持“未知”；生命、资源、法力与目标生命继续按 `NATIVE_VISUAL` 来源展示，不改成公开精确值。
 - Qt 工作台默认窗口改为 1180×760；窗口最大宽度限制为 1280 逻辑像素，并受当前屏幕可用宽高限制。三栏初始分配改为 230／540／390。
-- 最新 Qt 候选已构建并通过启动冒烟，SHA-256 为 `F95C551DB84A4DEC5714C1FDB770924CE4763F4C999FC623AAC04315C768BD4D`；候选进程已启动。候选和独立插件副本位于本机 `dist/tef-next-ui-width-20261206`，未提交游戏原始资源或运行产物。
+- 最新 Qt 候选已构建并通过启动冒烟，SHA-256 为 `F95C551DB84A4DEC5714C1FDB770924CE4763F4C999FC623AAC04315C768BD4D`；候选进程已启动。候选和插件副本位于本机 `dist/tef-next-ui-width-20261206`，未提交游戏原始资源或运行产物。
 
 以上是源码实现，不代表游戏内页面已完成人工布局验收。
+
+## 部署记录
+
+- 运行中的客户端已核验为 `C:\Program Files (x86)\World of Warcraft\_forever_`，产品 `wowf`、Build `1.60.1.71309`。
+- 新版31个插件文件已部署至 `Interface\AddOns\TEF_Format10_Probe`；部署目录与候选文件逐一核对，SHA-256 全部一致。
+- 旧插件目录完整保留在 `C:\Program Files (x86)\World of Warcraft\_forever_\Interface\TEF_Format10_Probe.backup-20261206-104007`，该备份位于 `AddOns` 之外，不会被插件目录扫描加载。
+- 部署过程中 WoW 仍在运行，没有执行 `/reload`。本机角色清单有一份仍启用 `TEF_State_Lab`，另一份已停用；当前登录角色未确认。重载前应检查当前角色插件列表，保证只运行一个实验 AP 信号源。
 
 ## 离线验证
 
