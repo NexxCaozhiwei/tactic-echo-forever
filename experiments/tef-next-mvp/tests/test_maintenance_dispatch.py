@@ -94,7 +94,7 @@ def test_aura_presence_and_cdm_buff_are_separate_observation_conditions():
     fields.pop('配置观察质量'); fields.pop('配置观察诊断'); fields.pop('配置观察')
     run=SingleAttempt(); assert run.arm(config,'MAGE')
     decision=run.choose(fields,actions,10.2)
-    assert decision and decision.spell_id==10157 and decision.event_baseline==7
+    assert decision is None and '仅供观察' in run.reason
 
     row['strategies'][1]['conditions']={1:{'kind':'cdmBuff','value':False,'spellID':10157}}
     run=SingleAttempt(); assert run.arm(config,'MAGE')
@@ -110,7 +110,7 @@ def test_aura_unknown_identity_quality_or_stale_observation_blocks():
     ):
         state={'aura_presence':aura_presence_state([record],10.2),'observed_at':10.2}
         result,reason=condition({'kind':'auraPresence','value':False,'spellID':10157},condition_row,state)
-        assert result is None and '未知' in reason or result is None and '过期' in reason
+        assert result is None and '仅供观察' in reason
 
 def test_priority_single_attempt_uses_selected_class_and_public_candidate():
     config,fields,actions=data(); fields['职业']=2
@@ -175,7 +175,7 @@ def test_priority_single_attempt_reuses_protected_attempt_and_locks_unknown_rece
         def observe_frame(self,*args,**kwargs): return True
         def recheck(self,permit): return True,'fake_recheck'
     protection=Protection()
-    result,reason=attempt_once(run,fields,[action],10.2,protection,lambda:('OBSERVING','',fields),lambda:10.2,lambda _:True,lambda:True)
+    result,reason=attempt_once(run,fields,[action],10.2,protection,lambda:('OBSERVING','',fields),lambda:10.2,lambda _:True)
     assert result is True and protection.dispatcher.calls==1 and run.phase=='LOCKED'
     assert '未关联' in reason
 
@@ -237,14 +237,14 @@ def test_semi_auto_requires_physical_trigger_ticket_and_consumes_it_before_send(
         def observe_frame(self,*args,**kwargs): return True
         def recheck(self,permit): return True,'ok'
     missing=Protection(None)
-    assert attempt_once(run,fields,actions,10.2,missing,lambda:('OBSERVING','',fields),lambda:10.2,lambda _:True,lambda:True)[0] is None
+    assert attempt_once(run,fields,actions,10.2,missing,lambda:('OBSERVING','',fields),lambda:10.2,lambda _:True)[0] is None
     assert missing.dispatcher.calls==0
     run=SingleAttempt(); assert run.arm(config,'MAGE'); trigger=Trigger(); protection=Protection(trigger)
-    sent,reason=attempt_once(run,fields,actions,10.2,protection,lambda:('OBSERVING','',fields),lambda:10.2,lambda _:True,lambda:True)
+    sent,reason=attempt_once(run,fields,actions,10.2,protection,lambda:('OBSERVING','',fields),lambda:10.2,lambda _:True)
     assert sent is True and protection.dispatcher.calls==1 and trigger.consumed==[(11,7)]
     assert '未关联' in reason
     run=SingleAttempt(); assert run.arm(config,'MAGE'); trigger=Trigger(False); protection=Protection(trigger)
-    sent,reason=attempt_once(run,fields,actions,10.2,protection,lambda:('OBSERVING','',fields),lambda:10.2,lambda _:True,lambda:True)
+    sent,reason=attempt_once(run,fields,actions,10.2,protection,lambda:('OBSERVING','',fields),lambda:10.2,lambda _:True)
     assert sent is False and protection.dispatcher.calls==0 and '授权过期' in reason
     assert run.phase=='LOCKED'
 
@@ -270,9 +270,9 @@ def test_dispatch_rechecks_and_seals_before_one_send():
         def observe_frame(self,*args,**kwargs): return True
         def recheck(self,permit): return True,'ok'
     p=Protection()
-    result,reason=attempt_once(run,fields,actions,10.2,p,lambda:('OBSERVING','',fields),lambda:10.2,lambda _:True,lambda:True)
+    result,reason=attempt_once(run,fields,actions,10.2,p,lambda:('OBSERVING','',fields),lambda:10.2,lambda _:True)
     assert result is True and p.dispatcher.calls==1 and '未关联' in reason
-    assert attempt_once(run,fields,actions,10.2,p,lambda:('VALID','',fields),lambda:10.2,lambda _:True,lambda:True)[0] is None
+    assert attempt_once(run,fields,actions,10.2,p,lambda:('VALID','',fields),lambda:10.2,lambda _:True)[0] is None
     assert p.dispatcher.calls==1
 
 def test_dispatch_late_condition_change_never_sends():
@@ -285,7 +285,7 @@ def test_dispatch_late_condition_change_never_sends():
         dispatcher=SimpleNamespace(dispatch=lambda _: (_ for _ in ()).throw(AssertionError('禁止发送')))
         def preflight(self,binding): return object(),'ok'
     changed=copy.deepcopy(fields); changed['配置观察'][0]['value']=True
-    result,_=attempt_once(run,fields,actions,10.2,Protection(),lambda:('VALID','',changed),lambda:10.2,lambda _:True,lambda:True)
+    result,_=attempt_once(run,fields,actions,10.2,Protection(),lambda:('VALID','',changed),lambda:10.2,lambda _:True)
     assert result is None and run.phase=='ARMED'
 
 def test_control_revision_change_during_final_recheck_blocks_input():
@@ -301,7 +301,7 @@ def test_control_revision_change_during_final_recheck_blocks_input():
         def recheck(self,permit): return True,'ok'
     changed=copy.deepcopy(fields); changed['游戏派发控制']['revision']=2
     frames=iter([('OBSERVING','',fields),('OBSERVING','',changed)])
-    sent,reason=attempt_once(run,fields,actions,10.2,Protection(),lambda:next(frames),lambda:10.2,lambda _:True,lambda:True)
+    sent,reason=attempt_once(run,fields,actions,10.2,Protection(),lambda:next(frames),lambda:10.2,lambda _:True)
     assert sent is False and '运行控制设置已更改' in reason
     assert run.diagnostic['category']=='运行状态变化' and run.phase=='LOCKED'
 
@@ -322,7 +322,7 @@ def test_priority_event_baseline_change_during_final_recheck_blocks_input():
         def recheck(self,permit): return True,'ok'
     changed=copy.deepcopy(fields); changed['施法事件观察']['序号']=8
     frames=iter([('OBSERVING','',fields),('OBSERVING','',changed)])
-    sent,reason=attempt_once(run,fields,[action],10.2,Protection(),lambda:next(frames),lambda:10.2,lambda _:True,lambda:True)
+    sent,reason=attempt_once(run,fields,[action],10.2,Protection(),lambda:next(frames),lambda:10.2,lambda _:True)
     assert sent is False and '施法事件序号' in reason
     assert run.diagnostic['category']=='运行状态变化' and run.phase=='LOCKED'
 
@@ -339,7 +339,7 @@ def test_final_recheck_records_specific_state_changes_without_sending():
         def recheck(self,permit): return True,'ok'
     changed=copy.deepcopy(fields); changed['当前精确技能资格']={}
     frames=iter([('VALID','',fields),('VALID','',changed)])
-    sent,reason=attempt_once(run,fields,actions,10.2,Protection(),lambda:next(frames),lambda:10.2,lambda _:True,lambda:True)
+    sent,reason=attempt_once(run,fields,actions,10.2,Protection(),lambda:next(frames),lambda:10.2,lambda _:True)
     assert sent is False and '未发送' in reason and run.phase=='LOCKED'
     diag=run.diagnostic
     assert diag['stage']=='末次复核' and '可用性' in diag['detail']
@@ -360,10 +360,10 @@ def test_dispatch_protection_failure_or_uncertain_partial_send_locks():
         def observe_frame(self,*args,**kwargs): return True
         def recheck(self,permit): return self.allowed,'前台已变化'
     p=Protection()
-    assert attempt_once(run,fields,actions,10.2,p,lambda:('VALID','',fields),lambda:10.2,lambda _:True,lambda:True)[0] is None
+    assert attempt_once(run,fields,actions,10.2,p,lambda:('VALID','',fields),lambda:10.2,lambda _:True)[0] is None
     assert p.dispatcher.calls==0 and run.phase=='ARMED'
     p.allowed=True
-    assert attempt_once(run,fields,actions,10.2,p,lambda:('VALID','',fields),lambda:10.2,lambda _:True,lambda:True)[0] is False
+    assert attempt_once(run,fields,actions,10.2,p,lambda:('VALID','',fields),lambda:10.2,lambda _:True)[0] is False
     assert p.dispatcher.calls==1 and run.phase=='LOCKED'
 
 def test_incomplete_configuration_and_revision_change_block_dispatch():
@@ -383,7 +383,7 @@ def test_log_failure_after_seal_blocks_input():
         def preflight(self,binding): return object(),'ok'
         def observe_frame(self,*args,**kwargs): return True
         def recheck(self,permit): return True,'ok'
-    result,reason=attempt_once(run,fields,actions,10.2,Protection(),lambda:('VALID','',fields),lambda:10.2,lambda _:False,lambda:True)
+    result,reason=attempt_once(run,fields,actions,10.2,Protection(),lambda:('VALID','',fields),lambda:10.2,lambda _:False)
     assert result is False and run.phase=='LOCKED' and '未发送' in reason
 
 def test_input_blocked_when_conditions_change_during_audit():
@@ -399,7 +399,7 @@ def test_input_blocked_when_conditions_change_during_audit():
         def preflight(self,binding): return object(),'ok'
         def observe_frame(self,*args,**kwargs): return True
         def recheck(self,permit): return True,'ok'
-    result,reason=attempt_once(run,fields,actions,10.2,Protection(),lambda:next(values),lambda:10.2,lambda _:True,lambda:True)
+    result,reason=attempt_once(run,fields,actions,10.2,Protection(),lambda:next(values),lambda:10.2,lambda _:True)
     assert result is False and run.phase=='LOCKED' and '未发送' in reason
     assert {k:run.diagnostic[k] for k in ('stage','category','detail')}=={'stage':'末次复核','category':'条件不满足','detail':'没有符合策略的增益'}
     assert run.diagnostic['before']['cdm'][0]['value'] is False and run.diagnostic['after']['cdm'][0]['value'] is True
@@ -414,17 +414,9 @@ def test_recheck_preserves_unknown_reason_without_sending():
     class Protection:
         dispatcher=SimpleNamespace(dispatch=lambda _: (_ for _ in ()).throw(AssertionError('禁止发送')))
         def preflight(self,binding): return object(),'ok'
-    result,_=attempt_once(run,fields,actions,10.2,Protection(),lambda:('VALID','',changed),lambda:10.2,lambda _:True,lambda:True)
+    result,_=attempt_once(run,fields,actions,10.2,Protection(),lambda:('VALID','',changed),lambda:10.2,lambda _:True)
     assert result is None and run.diagnostic['category']=='状态未知'
     assert '公开技能资格未知' in run.diagnostic['detail']
-
-def test_formal_tek_blocks_before_any_input():
-    from maintenance_dispatch import attempt_once
-    from types import SimpleNamespace
-    config,fields,actions=data(); run=SingleAttempt(); assert run.arm(config,'MAGE')
-    p=SimpleNamespace(preflight=lambda _: (_ for _ in ()).throw(AssertionError('不应调用')))
-    result,reason=attempt_once(run,fields,actions,10.2,p,lambda:None,lambda:10.2,lambda _:True,lambda:False)
-    assert result is None and '正式 TEK' in reason
 
 def test_invalid_config_page_and_ambiguous_boolean_state_are_blocked():
     config,fields,actions=data(); run=SingleAttempt(); assert run.arm(config,'MAGE')

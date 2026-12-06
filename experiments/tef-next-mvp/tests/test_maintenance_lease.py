@@ -15,12 +15,3 @@ def test_lease_denies_second_instance_and_releases():
     assert first.acquire() and first.acquire(); first.close(); assert closed==[11]
     second=maintenance_lease.MaintenanceLease(kernel,last_error=lambda:183)
     assert not second.acquire() and closed==[11,11]
-
-def test_detect_formal_process_and_errors(monkeypatch):
-    monkeypatch.setattr(maintenance_lease.psutil,'process_iter',lambda _: [SimpleNamespace(info={'name':'TEK-TEF.exe'})])
-    assert not maintenance_lease.formal_tek_clear()
-    monkeypatch.setattr(maintenance_lease.psutil,'process_iter',lambda _: [SimpleNamespace(info={'name':'Wow.exe'})])
-    assert maintenance_lease.formal_tek_clear()
-    def fail(_): raise OSError('拒绝')
-    monkeypatch.setattr(maintenance_lease.psutil,'process_iter',fail)
-    assert not maintenance_lease.formal_tek_clear()

@@ -102,7 +102,7 @@ def decision_difference(expected,actual):
     return None
 
 class SingleAttempt:
-    """仅一个受控输入尝试；无精确回执时锁定，不重试、不自动推进。"""
+    """保存当前候选；精确成功才推进，未确认结果可重试当前候选。"""
     def __init__(self):
         self.rows=None; self.phase='STOPPED'; self.reason='未启用'; self.attempted=False; self.attempted_spell_id=None; self.attempted_row_index=None; self.diagnostic=None; self.source='maintenance'; self.class_token='MAGE'; self.sequence_index=None; self.sequence_context_rows=[]; self.sequence_target_generation=None; self.sequence_event_sequence=None
     def arm(self,config,class_token):
@@ -185,8 +185,6 @@ class SingleAttempt:
                     self.phase='STOPPED'; self.reason='技能组施法事件代次倒退；阻止派发并重新核对'; return None
         if control.get('mode')=='auto' and fields.get('战斗')!=1:
             self.reason='自动模式需要公开战斗状态'; return None
-        exists=fields.get('目标存在'); hostile=fields.get('目标敌对')
-        if exists not in (0,1) or (exists==1 and hostile!=1): self.reason='友方或未知目标，无法确认施放对象'; return None
         observation_rows=({self.sequence_index:self.rows.get(self.sequence_index)}
                           if self.source=='sequence' and isinstance(self.rows,dict) else self.rows)
         needs_cdm=(self._row_uses_cdm(observation_rows)
@@ -252,6 +250,14 @@ class SingleAttempt:
             enabled=row.get('enabled',True)
             if enabled is False: continue
             if enabled is not True: self.reason='条目启用状态未知'; return None
+            target_mode=row.get('targetMode','auto')
+            target_exists=fields.get('目标存在'); target_hostile=fields.get('目标敌对')
+            if target_mode not in ('auto','self','friendly','enemy','ground'):
+                self.reason='条目目标模式无效'; return None
+            if target_mode=='enemy' and (target_exists!=1 or target_hostile!=1):
+                self.reason='本条目要求可确认的敌对目标'; return None
+            if target_mode=='friendly' and (target_exists!=1 or target_hostile!=0):
+                self.reason='本条目要求可确认的友方目标'; return None
             if self.source=='maintenance':
                 if set(row)-ALLOWED_FIELDS or row.get('group') is not None or row.get('activity','any')!='any' or row.get('distanceOp','any')!='any' or row.get('moving','any')!='any' or row.get('cdmKind','none')!='none' or row.get('experimentalEnemies',False) is not False or row.get('targetMode','auto') not in ('auto','self'):
                     self.reason='条目包含尚未支持的旧版条件或目标'; return None
@@ -283,19 +289,41 @@ class SingleAttempt:
         if self.phase!='ARMED' or self.attempted or not isinstance(decision,Decision): return False
         self.attempted=True; self.attempted_spell_id=decision.spell_id; self.attempted_row_index=decision.row_index; self.phase='LOCKED'; self.reason='已封存尝试；等待可关联的精确回执'; return True
 
+    def retry_unconfirmed(self):
+        """保留原行及组内游标，清除单次尝试标记，不推进任何序列。"""
+        if self.phase!='LOCKED' or not self.attempted: return False
+        self.attempted=False; self.attempted_spell_id=None; self.attempted_row_index=None
+        self.phase='ARMED'; self.reason='上次输入结果未确认；重试当前候选'; self.diagnostic=None
+        return True
 
-def attempt_once(run,fields,actions,now,protection,latest,clock,audit,external_clear,runtime_state=None):
+
+def attempt_once(run,fields,actions,now,protection,latest,clock,audit,runtime_state=None):
     """封存一次身份后才调用独立输入实例；失败与未知均锁定，不推测成功。"""
     run.diagnostic=None
-    if not callable(external_clear) or external_clear() is not True: return None,'正式 TEK 正在运行或进程状态未知'
     initial=run.choose(fields,actions,now,runtime_state=runtime_state)
     if initial is None: return None,run.reason
-    permit,reason=protection.preflight(initial.binding)
-    if permit is None:
-        run.diagnostic={'stage':'输入保护预检','category':'保护检查失败','detail':reason}; return None,reason
-    semi_trigger=None; semi_ticket=None
     initial_control=fields.get('游戏派发控制') if isinstance(fields,dict) else None
-    if isinstance(initial_control,dict) and initial_control.get('mode')=='semi':
+    semi_mode=isinstance(initial_control,dict) and initial_control.get('mode')=='semi'
+    permit=None; destination_permit=None
+    if semi_mode:
+        permit,reason=protection.preflight(initial.binding)
+        if permit is None:
+            run.diagnostic={'stage':'半自动触发保护','category':'保护检查失败','detail':reason,'spellID':initial.spell_id,'row_index':initial.row_index}; return None,reason
+    else:
+        frame=fields.get('采集帧身份') if isinstance(fields,dict) else None
+        destination_preflight=getattr(protection,'destination_preflight',None)
+        destination_recheck=getattr(protection,'destination_recheck',None)
+        if callable(destination_preflight) and callable(destination_recheck):
+            destination_permit,reason=destination_preflight(frame.get('bounds') if isinstance(frame,dict) else None)
+            if destination_permit is None:
+                run.diagnostic={'stage':'游戏前台目标检查','category':'派发目标未确认','detail':reason,'spellID':initial.spell_id,'row_index':initial.row_index}; return None,reason
+        else:
+            # 旧版保护适配器没有前台目标专用接口时，回退到更严格的完整预检。
+            permit,reason=protection.preflight(initial.binding)
+            if permit is None:
+                run.diagnostic={'stage':'兼容输入保护预检','category':'保护检查失败','detail':reason,'spellID':initial.spell_id,'row_index':initial.row_index}; return None,reason
+    semi_trigger=None; semi_ticket=None
+    if semi_mode:
         semi_trigger=getattr(getattr(protection,'monitor',None),'semi_auto_trigger',None)
         if semi_trigger is None or semi_trigger.key!=initial_control.get('semi_key'):
             return None,'半自动触发键未同步到物理输入监控'
@@ -313,10 +341,15 @@ def attempt_once(run,fields,actions,now,protection,latest,clock,audit,external_c
         return None,'复核阻断：'+run.diagnostic['detail']
     frame=fresh.get('采集帧身份')
     if not isinstance(frame,dict): return None,'复核帧身份未知'
-    protection.observe_frame(frame.get('session'),frame.get('tick'),True,observed_at=frame.get('observed_at'),source_bounds=frame.get('bounds'))
-    valid,reason=protection.recheck(permit)
-    if not valid:
-        run.diagnostic={'stage':'输入保护复核','category':'保护检查失败','detail':reason}; return None,reason
+    if permit is not None:
+        protection.observe_frame(frame.get('session'),frame.get('tick'),True,observed_at=frame.get('observed_at'),source_bounds=frame.get('bounds'))
+        valid,reason=protection.recheck(permit)
+        if not valid:
+            run.diagnostic={'stage':'半自动触发复核','category':'保护检查失败','detail':reason}; return None,reason
+    elif destination_permit is not None:
+        valid,reason=protection.destination_recheck(destination_permit,frame.get('bounds'))
+        if not valid:
+            run.diagnostic={'stage':'游戏前台目标复核','category':'派发目标已变化','detail':reason}; return None,reason
     try: plan=plan_binding(refreshed.binding)
     except (ValueError,TypeError): return None,'按键计划无效'
     if semi_trigger and any(event.key==semi_trigger.key for event in plan.events):
@@ -337,12 +370,17 @@ def attempt_once(run,fields,actions,now,protection,latest,clock,audit,external_c
         run.reason='末次复核阻断：'+run.diagnostic['detail']+'；已锁定且未发送'; return False,run.reason
     frame=final.get('采集帧身份')
     if not isinstance(frame,dict): run.reason='末次帧身份未知，已锁定且未发送'; return False,run.reason
-    protection.observe_frame(frame.get('session'),frame.get('tick'),True,observed_at=frame.get('observed_at'),source_bounds=frame.get('bounds'))
-    if external_clear() is not True: run.reason='正式 TEK 状态变化，已锁定且未发送'; return False,run.reason
-    valid,reason=protection.recheck(permit)
-    if not valid:
-        run.diagnostic={'stage':'末次输入保护复核','category':'保护检查失败','detail':reason}
-        run.reason='末次保护复核失败，已锁定且未发送：'+reason; return False,run.reason
+    if permit is not None:
+        protection.observe_frame(frame.get('session'),frame.get('tick'),True,observed_at=frame.get('observed_at'),source_bounds=frame.get('bounds'))
+        valid,reason=protection.recheck(permit)
+        if not valid:
+            run.diagnostic={'stage':'末次半自动触发复核','category':'保护检查失败','detail':reason}
+            run.reason='末次触发复核失败，已锁定且未发送：'+reason; return False,run.reason
+    elif destination_permit is not None:
+        valid,reason=protection.destination_recheck(destination_permit,frame.get('bounds'))
+        if not valid:
+            run.diagnostic={'stage':'末次游戏前台目标复核','category':'派发目标已变化','detail':reason}
+            run.reason='末次目标复核失败，已锁定且未发送：'+reason; return False,run.reason
     if semi_trigger and not semi_trigger.consume(semi_ticket,permit.foreground.hwnd):
         run.reason='半自动按键已抬起、前台已变化或授权过期，已锁定且未发送'; return False,run.reason
     try:

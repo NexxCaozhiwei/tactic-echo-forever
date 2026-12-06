@@ -7,7 +7,7 @@ local defaults={
  {400573,"HARMFUL"},{400625,"HELPFUL",3},
 }
 local M={}; lab.Format10Aura=M
-local host,containers,buttons,bases,bars=nil,{},{},{},{}
+local host,containers,buttons,bases,bars,overlays=nil,{},{},{},{},{},{}
 local slots,ready,attempted=defaults,false,false
 local unit=0
 local planRevision=nil
@@ -19,6 +19,9 @@ end
 local function supported(row)
  return row and row.enabled~=false and (row.unit==nil or row.unit=="player")
   and (row.mode==nil or row.mode=="presence" or row.mode=="threshold")
+end
+local function thresholdMode(row)
+ return row and (row.mode=="threshold" or row[3]~=nil)
 end
 local function synchronize()
  if not lab.ActiveObservationPlan then return true end
@@ -73,19 +76,43 @@ local function hideSlot(index)
  if buttons[index] then pcall(buttons[index].Hide,buttons[index]) end
  if bases[index] then pcall(bases[index].Hide,bases[index]) end
 end
+local function paintOverlay(index,row)
+ local texture=overlays[index]
+ if not texture then return end
+ if thresholdMode(row) then
+  -- 阈值未达到时使用未匹配底色，原生应用数条负责显示达到阈值的部分。
+  texture:SetColorTexture(188/255,204/255,76/255,1)
+ else
+  texture:SetColorTexture(72/255,182/255,85/255,1)
+ end
+end
+local function configureApplicationBar(index,button,row)
+ local threshold=thresholdMode(row)
+ local bar=bars[index]
+ if not bar and not threshold then return end
+ if not bar then
+  bar=CreateFrame("StatusBar",nil,button); bar:SetAllPoints(button)
+  bar:SetStatusBarTexture("Interface/Buttons/WHITE8X8")
+  bar:SetStatusBarColor(72/255,182/255,85/255,1)
+  bar:SetFillStyle(Enum.StatusBarFillStyle.StandardNoRangeFill)
+  bars[index]=bar
+ end
+ if type(button.SetApplicationBar)~="function" then
+  pcall(bar.Hide,bar)
+  if threshold then error("阈值光环应用数显示不可用") end
+  return
+ end
+ -- 已创建过阈值条的槽位改为普通存在性时，将其阈值归一为 1。
+ local applications=threshold and (row[3] or 1) or 1
+ button:SetApplicationBar(bar,{minApplications=applications,maxApplications=applications})
+end
 local function initializeButton(index,button)
  buttons[index]=button
  button:EnableMouse(false); position(button,index)
  local icon=button:GetIcon(); if icon then icon:Hide() end
  local texture=button:CreateTexture(nil,"OVERLAY"); texture:SetAllPoints(button)
- texture:SetColorTexture(72/255,182/255,85/255,1)
- local bar=CreateFrame("StatusBar",nil,button); bar:SetAllPoints(button)
- bar:SetStatusBarTexture("Interface/Buttons/WHITE8X8")
- bar:SetStatusBarColor(72/255,182/255,85/255,1)
- bar:SetFillStyle(Enum.StatusBarFillStyle.StandardNoRangeFill)
- bars[index]=bar
- if type(button.SetApplicationBar)~="function" then error("光环应用数显示不可用") end
- button:SetApplicationBar(bar,{minApplications=1,maxApplications=1})
+ overlays[index]=texture; paintOverlay(index,slots[index])
+ configureApplicationBar(index,button,slots[index])
 end
 local function addContainer(index,row)
  local container=CreateFrame("AuraContainer",nil,host,"CustomAuraContainerTemplate")
@@ -114,9 +141,9 @@ local function configureSlot(index,row)
   if not filterOK or not candidateOK then error("原生光环槽身份更新失败") end
  end
  local button=buttons[index]
- if not button or not bars[index] then error("原生光环槽显示控件缺失") end
- local threshold=row[3] or 1
- button:SetApplicationBar(bars[index],{minApplications=threshold,maxApplications=threshold})
+ if not button then error("原生光环槽显示控件缺失") end
+ paintOverlay(index,row)
+ configureApplicationBar(index,button,row)
  local ok=pcall(container.SetAuraSlotEnabled,container,"tef10_aura_"..index,true)
  if not ok then error("原生光环槽启用失败") end
  container:SetEnabled(true); container:Show()

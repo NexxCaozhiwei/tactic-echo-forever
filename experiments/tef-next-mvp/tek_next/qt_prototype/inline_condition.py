@@ -11,6 +11,9 @@ class InlineCondition(QWidget):
         super().__init__(parent); self.condition=copy.deepcopy(condition); self.commit=commit; self.controls={}
         form=QFormLayout(self); form.setContentsMargins(0,0,0,0)
         kind=condition.get('kind') if isinstance(condition,dict) else None
+        if kind=='auraPresence':
+            message=QLabel('历史兼容条件：原生视觉光环仅供观察，不参与策略求值或派发。原始配置保持不变。')
+            message.setWordWrap(True); form.addRow(message); return
         if kind not in KINDS or set(condition)-EDITABLE:
             form.addRow(QLabel('旧版或未知条件只读保留，可在原工作台查看。')); return
         self.form=form; self.current_kind=kind; self._loading=True

@@ -176,7 +176,8 @@ class Observer:
                             self.performance.count('桌面截图次数')
                             self.performance.record('TEK屏幕采集毫秒',(captured-capture_started)*1000)
                         parse_started=time.perf_counter()
-                        result=reader.read(image,s,time.monotonic(),bounds)
+                        # 观察帧身份保存完整游戏客户区；bounds 只是矩阵截图裁切区域。
+                        result=reader.read(image,s,time.monotonic(),rect)
                         parsed=time.perf_counter()
                         if self.performance: self.performance.record('Format10解析毫秒',(parsed-parse_started)*1000)
                     self.visual_observations=(); self.post(result)

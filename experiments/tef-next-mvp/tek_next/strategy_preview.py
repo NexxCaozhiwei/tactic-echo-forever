@@ -70,7 +70,7 @@ def public_state(fields, now):
         'cooldown_active': {}, 'succeeded': {},
         'target_type': None, 'distance': None, 'enemy_count': None,
         'nearby_enemies': {}, 'control_probe': None,
-        'cdm_buff': {}, 'cdm_cooldown': {},
+        'cdm_buff': {}, 'cdm_cooldown': {}, 'cdm_identity': {}, 'cdm_identity_spell': {},
         'aura_presence': aura_presence_state(fields.get('光环观察'),now),
         'observed_at': now,
         'source': 'format10_observed_conditions', 'read_only': True,
@@ -149,8 +149,9 @@ def public_state(fields, now):
                 'quality': quality, 'observed_at': stamp,
             })
         observed = cdm_state(normalized, now, public_only=True)
-        state['cdm_buff'] = observed['cdm_buff']
-        state['cdm_cooldown'] = observed['cdm_cooldown']
+        # 所有预览入口保留相同的精确分类／CooldownID身份，避免普通策略预览
+        # 与完整优先级预览对同一份CDM分页得出不同结果。
+        state.update(observed)
     return state
 
 

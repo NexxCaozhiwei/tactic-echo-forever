@@ -1,4 +1,4 @@
-"""跨进程尝试日志：保留历史，只有明确的公开终态才结清当前尝试。"""
+"""跨进程尝试记录：保留历史记录，不以旧的未确认尝试阻止新派发。"""
 import json
 import os
 import tempfile
@@ -29,9 +29,9 @@ class PendingJournal:
         return data
 
     def exists(self):
-        """返回是否有未决尝试；损坏或不可读的日志一律按锁定处理。"""
+        """仅报告有效的历史待确认记录；它不再是派发门禁。"""
         data=self._read()
-        if data is None: return True
+        if data is None: return False
         active=data.get('active')
         return isinstance(active,dict) and active.get('status')=='PENDING'
 
@@ -61,7 +61,7 @@ class PendingJournal:
     def seal(self,decision,request_id=None):
         identifier=request_id if isinstance(request_id,str) and request_id else uuid.uuid4().hex
         record=self._record(decision,identifier)
-        # 首次创建使用独占创建；写入失败时保留损坏文件，后续实例失败关闭。
+        # 首次创建使用独占创建；若中途写入失败，后续调用会把损坏记录归档为未知并继续。
         if not self.path.exists():
             self.path.parent.mkdir(parents=True,exist_ok=True)
             try: fd=os.open(str(self.path),os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
@@ -73,10 +73,13 @@ class PendingJournal:
             except Exception: return False
             self.last_request_id=identifier; return True
         data=self._read()
-        if data is None or (isinstance(data.get('active'),dict) and data['active'].get('status')=='PENDING'):
-            return False
-        history=list(data.get('history',[]))
-        if isinstance(data.get('active'),dict): history.append(data['active'])
+        # 损坏的旧记录不应成为新的派发锁；新记录继续写入独立历史格式。
+        history=list(data.get('history',[])) if data is not None else []
+        # 未获得回执的旧尝试保留在历史中，但不再阻止下一次派发。
+        if data is None:
+            history.append({'status':'UNREADABLE_PREVIOUS_RECORD','source':'journal_recovery'})
+        elif isinstance(data.get('active'),dict):
+            history.append(data['active'])
         updated={'version':2,'history':history[-MAX_HISTORY:],'active':record}
         if not self._replace(updated): return False
         self.last_request_id=identifier; return True

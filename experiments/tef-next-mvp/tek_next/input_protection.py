@@ -18,6 +18,11 @@ class Permit:
     binding: str
     source_bounds: tuple
 
+@dataclass(frozen=True)
+class DestinationPermit:
+    foreground: object
+    source_bounds: tuple
+
 class InputProtection:
     """校验观察帧、前台、物理输入所有权并保护单次实验发键。"""
     def __init__(self, *, clock=time.monotonic, guard=None, monitor=None, foreground=None, dispatcher=None, physical_query=None, window_bounds=None):
@@ -123,6 +128,24 @@ class InputProtection:
         if reason: return '人工输入阻断：'+reason
         if not self._keys_clear(binding): return '目标按键占用或状态未知'
         return None
+
+    def destination_preflight(self,source_bounds):
+        """仅确认系统输入将发往当前采集的魔兽窗口。"""
+        if not isinstance(source_bounds,tuple) or len(source_bounds)!=4 or any(type(v) is not int for v in source_bounds):
+            return None,'采集窗口身份未知'
+        front=self.foreground.snapshot()
+        if not front.ok: return None,'游戏不在前台：'+str(front.reason)
+        if self.window_bounds(front.hwnd)!=source_bounds: return None,'前台窗口与采集窗口不一致'
+        return DestinationPermit(front,source_bounds),'游戏前台目标确认通过'
+
+    def destination_recheck(self,permit,source_bounds):
+        """封存前及发键前确认前台仍是同一游戏客户区。"""
+        if not isinstance(permit,DestinationPermit): return False,'游戏前台凭据无效'
+        if source_bounds!=permit.source_bounds: return False,'采集窗口位置已变化'
+        front=self.foreground.light_snapshot(permit.foreground)
+        if not front.ok: return False,'派发前游戏前台已变化：'+str(front.reason)
+        if self.window_bounds(permit.foreground.hwnd)!=permit.source_bounds: return False,'采集窗口位置已变化'
+        return True,'游戏前台目标复核通过'
 
     def preflight(self,binding):
         reason=self._reason(binding)

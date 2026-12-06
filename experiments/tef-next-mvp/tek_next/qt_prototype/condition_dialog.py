@@ -9,7 +9,6 @@ GROUPS={
     '技能状态':('usable','range','cooldown','learned','succeeded'),
     '自身状态':('moving','combat','lossOfControl'),
     '目标与环境':('distance','targetType','enemies','nearbyEnemies'),
-    '光环状态':('auraPresence',),
     'CDM 状态':('cdmCooldown','cdmBuff'),
     '职业专属':('comboPoints','arcaneBlastStacks'),
 }
@@ -23,7 +22,7 @@ DESCRIPTIONS={
     'nearbyEnemies':'按指定码数内可见敌人数范围判断。',
     'cdmCooldown':'读取指定 CDM 观察项的冷却状态；按分类和冷却 ID 定位，与本条派发技能无关。',
     'cdmBuff':'读取指定 CDM 观察项的增益状态；按分类和冷却 ID 定位，与本条派发技能无关。',
-    'auraPresence':'读取 AP 原生视觉光环存在状态；来源保持 NATIVE_VISUAL，遮挡、过期或身份未知时会阻断。',
+    'auraPresence':'历史兼容条件。原生视觉光环仅供观察，不参与运行求值或派发；此条件只读保留。',
     'cooldown':'判断当前技能是否处于冷却中。',
     'combat':'判断玩家是否处于战斗中。',
     'targetType':'按当前目标公开类型判断。',
@@ -42,6 +41,8 @@ class ConditionDialog(QDialog):
             for key in kinds:
                 self.kind.addItem(category+' · '+KINDS[key],key)
                 index=self.kind.count()-1; self.kind.setItemData(index,DESCRIPTIONS[key],Qt.ItemDataRole.ToolTipRole)
+        if isinstance(condition,dict) and condition.get('kind')=='auraPresence':
+            self.kind.addItem('历史兼容 · 光环存在（只读观察）','auraPresence')
         completer=QCompleter([self.kind.itemText(i) for i in range(1,self.kind.count())],self); completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive); completer.setFilterMode(Qt.MatchFlag.MatchContains); self.kind.setCompleter(completer)
         self.description=QLabel('条件按类别整理；输入名称可搜索。未知条件会原样保留，但不能在此新建。'); self.description.setWordWrap(True)
         self.value=QComboBox(); self.value.addItem('是 / 活动',True); self.value.addItem('否 / 非活动',False)
@@ -79,6 +80,8 @@ class ConditionDialog(QDialog):
     def accept_checked(self):
         kind=self.kind.currentData()
         if kind is None: QMessageBox.warning(self,'条件无效','请选择条件类型。'); return
+        if kind=='auraPresence':
+            QMessageBox.warning(self,'只读观察条件','原生视觉光环仅供观察，不参与策略派发。该历史条件保持不变；请取消编辑。'); return
         try:
             result={'kind':kind}
             if kind in NUMERIC:

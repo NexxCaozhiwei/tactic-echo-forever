@@ -1,6 +1,5 @@
 """限制独立实验同时只有一个增益输入实例。"""
 import ctypes
-import psutil
 from ctypes import wintypes
 
 class MaintenanceLease:
@@ -23,13 +22,3 @@ class MaintenanceLease:
     def close(self):
         if self.handle:
             self.kernel.CloseHandle(self.handle); self.handle=None
-
-
-def formal_tek_clear():
-    """只读检查固定正式程序名；无法检查时阻断实验输入。"""
-    try:
-        for process in psutil.process_iter(['name']):
-            name=process.info.get('name')
-            if isinstance(name,str) and name.lower()=='tek-tef.exe': return False
-        return True
-    except (psutil.Error,OSError,RuntimeError,AttributeError,TypeError): return False

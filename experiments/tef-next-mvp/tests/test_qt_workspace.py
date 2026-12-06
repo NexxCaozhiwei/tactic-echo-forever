@@ -203,12 +203,78 @@ def test_qt_maintenance_diagnostic_explains_format10_blockers(app,tmp_path):
 
 def test_condition_picker_search_groups_cover_every_supported_condition():
     from qt_prototype.condition_dialog import KINDS, GROUPS
-    assert set(KINDS)=={kind for kinds in GROUPS.values() for kind in kinds}
+    assert set(KINDS)-{'auraPresence'}=={kind for kinds in GROUPS.values() for kind in kinds}
     dialog=ConditionDialog(None)
     assert dialog.kind.isEditable()
-    assert all(dialog.kind.findData(kind)>=0 for kind in KINDS)
+    assert all(dialog.kind.findData(kind)>=0 for kind in set(KINDS)-{'auraPresence'})
+    assert dialog.kind.findData('auraPresence')<0
     dialog.kind.setCurrentIndex(dialog.kind.findData('usable'))
     assert '公开' in dialog.description.text()
+
+
+def test_native_visual_aura_condition_is_readonly_and_not_selectable_for_new_rules(app):
+    from PySide6.QtWidgets import QLabel
+    from qt_prototype.condition_dialog import ConditionDialog
+    from qt_prototype.inline_condition import InlineCondition
+    dialog=ConditionDialog(None,{'kind':'auraPresence','value':False,'spellID':10157})
+    assert dialog.kind.currentData()=='auraPresence'
+    assert not dialog.kind.isEnabled() and '仅供观察' in dialog.description.text()
+    saved=[]; editor=InlineCondition({'kind':'auraPresence','value':False,'spellID':10157},saved.append)
+    assert any('不参与策略求值或派发' in label.text() for label in editor.findChildren(QLabel))
+    assert not saved
+
+
+def test_exact_cdm_condition_matches_single_priority_offline_editor_and_workspace_roundtrip(app,tmp_path):
+    from copy import deepcopy
+    from maintenance_preview import cdm_state
+    from offline_priority import check as check_offline
+    from priority_preview import preview_priority
+    from qt_prototype.condition_dialog import ConditionDialog
+    from qt_prototype.workspace import Workspace, empty_workspace
+    from strategy_preview import preview_row, public_state
+
+    now=5.1
+    condition={'kind':'cdmBuff','value':False,'cooldownID':199349,'cdmCategory':2}
+    row={'spellID':101,'enabled':True,'strategies':{1:{'mode':'use','conditions':{1:deepcopy(condition)}}}}
+    action={'kind':'spell','id':101,'key':17,'name':'测试技能','learned':True,
+            'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}
+    observed_at=5.0
+    cdm_record={'kind':'cdm','index':1,'revision':4,'flags':2,'cooldownID':199349,
+                'spellID':None,'enabled':True,'value':False,'quality':'PUBLIC','observed_at':observed_at}
+    config_page=[deepcopy(cdm_record)]+[
+        {'kind':'unused','index':index,'revision':4,'enabled':False,'value':None,
+         'quality':'UNKNOWN','spellID':None,'cooldownID':None,'flags':None,'observed_at':observed_at}
+        for index in range(2,17)]
+    fields={'观察帧时间':observed_at,'战斗':1,'移动':0,
+            '环境观察原始页':{0:2,2:12*64+12,3:0,10:0},'动作目录':[action],
+            'CDM观察':[{'slot':1,'enabled':True,'category':2,'spellID':None,
+                        'cooldownID':199349,'value':False,'source':'PUBLIC','quality':'PUBLIC'}],
+            '配置观察质量':'VALID','配置观察诊断':{'revision':4,'total':16},'配置观察':config_page}
+
+    single=preview_row(row,fields,now)
+    priority=preview_priority({1:row},fields,now)
+    assert single==(True,'策略满足；仍需资格、优先级与运行门禁')
+    assert priority['candidate']['index']==1 and priority['rows'][0]['result'] is True
+
+    state=public_state(fields,now)
+    state.update(cdm_state(config_page,now,expected_total=16,public_only=True))
+    state['loss_control_clear']=True
+    offline_action={**action,'known':True,'usable':True,'power_ok':True,'in_range':True,'loss_control_clear':True}
+    assert check_offline(row,offline_action,state,index=1) is True
+
+    editor=ConditionDialog(None,condition)
+    editor.accept_checked()
+    assert editor.result_condition==condition
+    editor.close()
+
+    workspace=Workspace(tmp_path/'workspace.json')
+    workspace.data=empty_workspace()
+    workspace.data['classProfiles']['MAGE:base']={'single':{1:row},'multi':{},'third':{}}
+    workspace.save()
+    reloaded=Workspace(tmp_path/'workspace.json')
+    restored=reloaded.data['classProfiles']['MAGE:base']['single'][1]
+    assert restored['strategies'][1]['conditions'][1]==condition
+    assert preview_row(restored,fields,now)==single
 
 def test_drag_reorder_is_bounded_and_preserves_unknown_fields(app,tmp_path):
     w=Workbench(tmp_path,observe=False); w.browse='全部'
@@ -514,24 +580,12 @@ def test_advanced_apl_and_group_settings_edit_existing_fields(app,tmp_path):
     assert saved['exit']=='next' and saved['maintain'] is False and saved['adoptCurrentCast'] is False
     w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
 
-def test_continuous_maintenance_is_blocked_before_input_when_formal_tek_is_running(app,tmp_path,monkeypatch):
-    import copy
-    import qt_prototype.workbench as module
-    config={'enabled':True,'rows':{1:{'spellID':10157,'enabled':True,'strategies':{1:{'mode':'use','conditions':{1:{'kind':'auraPresence','value':False,'spellID':10157}}}}}}}
-    data={'maintenance':{'MAGE':config}}
-    monkeypatch.setattr(module,'formal_tek_clear',lambda:False)
-    w=Workbench(tmp_path,observe=False); w.workspace.data=copy.deepcopy(data); w.workspace.saved=copy.deepcopy(data)
-    w.arm_maintenance()
-    assert w.protection is None and w.maintenance_run.phase=='STOPPED'
-    assert '正式 TEK 正在运行' in w.maintenance_status.text()
-    w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
-
 def test_qt_maintenance_remains_armed_until_exact_cast_receipt(app,tmp_path,monkeypatch):
     import copy, queue, threading, time
     from types import SimpleNamespace
     import qt_prototype.workbench as module
     stamp=time.monotonic()
-    config={'enabled':True,'rows':{1:{'spellID':10157,'enabled':True,'strategies':{1:{'mode':'use','conditions':{1:{'kind':'auraPresence','value':False,'spellID':10157}}}}}}}
+    config={'enabled':True,'rows':{1:{'spellID':10157,'enabled':True,'strategies':{1:{'mode':'use','conditions':{1:{'kind':'cdmBuff','value':False,'spellID':10157}}}}}}}
     fields={'采集帧身份':{'session':3,'tick':41,'observed_at':stamp,'bounds':(0,0,100,100)},'观察帧时间':stamp,'环境观察原始页':{0:0,10:0},
             '职业':8,'玩家存活':1,'战斗':0,'施法':0,'目标存在':0,
             '施法事件观察':{'序号':7,'事件':[],'身份版本':2},
@@ -570,7 +624,6 @@ def test_qt_maintenance_remains_armed_until_exact_cast_receipt(app,tmp_path,monk
     monkeypatch.setattr(module,'InputProtection',lambda:protection)
     monkeypatch.setattr(module,'MaintenanceLease',Lease)
     monkeypatch.setattr(module,'PendingJournal',Journal)
-    monkeypatch.setattr(module,'formal_tek_clear',lambda:True)
     w=Workbench(tmp_path,observe=False); w.workspace.data={'maintenance':{'MAGE':config}}; w.workspace.saved=copy.deepcopy(w.workspace.data); w.current_class='MAGE'
     w.maintenance_start.click()
     assert w.maintenance_run.phase=='ARMED' and w.maintenance_active and protection.started
@@ -590,7 +643,7 @@ def test_qt_maintenance_remains_armed_until_exact_cast_receipt(app,tmp_path,monk
     assert len(protection.sent)==1 and '等待 750 毫秒' in w.maintenance_status.text()
     refreshed_stamp=time.monotonic(); refreshed_fields=copy.deepcopy(receipt_fields)
     refreshed_fields['采集帧身份'].update(tick=43,observed_at=refreshed_stamp); refreshed_fields['观察帧时间']=refreshed_stamp
-    refreshed_fields['光环观察'][0].update(value=True,observed_at=refreshed_stamp)
+    refreshed_fields['配置观察'][0].update(value=True,observed_at=refreshed_stamp)
     w.maintenance_retry_at=refreshed_stamp-0.01
     w.observer.latest=('OBSERVING','正常',refreshed_fields); w.observer.events.put(w.observer.latest); w.poll()
     assert len(protection.sent)==1 and w.maintenance_run.phase=='ARMED'
@@ -658,7 +711,6 @@ def test_qt_priority_continues_only_after_exact_cast_terminal(app,tmp_path,monke
         def clear(self): return True
     protection=Protection(); current_epoch=[1]; protection.guard.epoch=lambda:current_epoch[0]; monkeypatch.setattr(module,'InputProtection',lambda:protection)
     monkeypatch.setattr(module,'MaintenanceLease',Lease); monkeypatch.setattr(module,'PendingJournal',Journal)
-    monkeypatch.setattr(module,'formal_tek_clear',lambda:True)
     w=Workbench(tmp_path,observe=False)
     stamp=time.monotonic(); rows={1:{'spellID':20271,'enabled':True,'behavior':{'trigger':trigger}}}
     if trigger=='edge': rows[1]['strategies']={1:{'mode':'use','conditions':{1:{'kind':'combat','value':False}}}}
@@ -729,7 +781,6 @@ def test_qt_priority_executes_skill_group_steps_under_exact_receipts(app,tmp_pat
         def clear(self): return True
     protection=Protection(); monkeypatch.setattr(module,'InputProtection',lambda:protection)
     monkeypatch.setattr(module,'MaintenanceLease',Lease); monkeypatch.setattr(module,'PendingJournal',Journal)
-    monkeypatch.setattr(module,'formal_tek_clear',lambda:True)
     w=Workbench(tmp_path,observe=False)
     stamp=time.monotonic()
     group={'name':'两步组','rounds':1,'steps':{1:{'spellID':101},2:{'spellID':202}},
@@ -802,7 +853,6 @@ def test_qt_priority_group_adopts_matching_cast_and_consumes_parent_trigger(app,
         def clear(self): return True
     protection=Protection(); monkeypatch.setattr(module,'InputProtection',lambda:protection)
     monkeypatch.setattr(module,'MaintenanceLease',Lease); monkeypatch.setattr(module,'PendingJournal',Journal)
-    monkeypatch.setattr(module,'formal_tek_clear',lambda:True)
     w=Workbench(tmp_path,observe=False); stamp=time.monotonic()
     group={'name':'沿用首步','rounds':1,'steps':{1:{'spellID':101},2:{'spellID':202}},
            'maintain':False,'adoptCurrentCast':True,'exit':'next'}

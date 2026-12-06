@@ -43,21 +43,6 @@ def cdm_state(records,now,expected_total=None,*,public_only=False):
     return result
 
 
-def aura_candidate(spell_id,observations,actions,now):
-    if type(spell_id) is not int or spell_id not in VERIFIED_AURAS: return {'result':None,'reason':'光环身份尚未列入实验映射'}
-    if type(now) not in (int,float) or not math.isfinite(now): return {'result':None,'reason':'时钟未知'}
-    hits=[v for v in observations if isinstance(v,dict) and v.get('spellID')==spell_id and v.get('condition')=='presence']
-    if len(hits)!=1: return {'result':None,'reason':'光环观察身份缺失或冲突'}
-    obs=hits[0]; stamp=obs.get('observed_at'); value=obs.get('value')
-    if obs.get('quality')!='NATIVE_VISUAL' or type(value) is not bool: return {'result':None,'reason':'光环视觉状态未知'}
-    if type(stamp) not in (int,float) or not math.isfinite(stamp) or now<stamp or now-stamp>0.5: return {'result':None,'reason':'光环观察已过期'}
-    if value: return {'result':False,'reason':'光环已存在','source':'NATIVE_VISUAL'}
-    known_keys=set(range(1,21))|set(range(24,31))
-    matches=[a for a in actions if isinstance(a,dict) and a.get('kind')=='spell' and a.get('id')==spell_id and type(a.get('key')) is int and 0<a['key']<256 and a['key']%64 in known_keys]
-    keys={a['key'] for a in matches}
-    if len(keys)!=1: return {'result':None,'reason':'精确动作身份或唯一按键未知','source':'NATIVE_VISUAL'}
-    return {'result':True,'reason':'光环不存在且精确动作身份已观察；仅预览，未确认派发门禁','source':'NATIVE_VISUAL','key':next(iter(keys))}
-
 def aura_presence_state(observations,now):
     """保留原生视觉来源与质量，只输出精确且新鲜的光环身份记录。"""
     result={}
@@ -138,17 +123,7 @@ def condition(c, row, state):
     elif kind in ('learned','succeeded'):
         value=_bool(state.get(kind,{}).get(c.get('spellID') or row.get('spellID')))
     elif kind=='auraPresence':
-        sid=c.get('spellID') or row.get('spellID')
-        records=state.get('aura_presence')
-        record=records.get(sid) if isinstance(records,dict) else None
-        if not isinstance(record,dict) or record.get('source')!='NATIVE_VISUAL' or record.get('quality')!='OBSERVATION_ONLY':
-            return None,'原生视觉光环状态未知：auraPresence'
-        stamp=record.get('observed_at'); now=state.get('observed_at')
-        if (type(stamp) not in (int,float) or not math.isfinite(stamp) or type(now) not in (int,float)
-                or not math.isfinite(now) or now<stamp or now-stamp>0.5):
-            return None,'原生视觉光环状态过期：auraPresence'
-        value=_bool(record.get('value'))
-        if value is None: return None,record.get('reason') or '原生视觉光环状态未知：auraPresence'
+        return None,'auraPresence 来源为原生视觉，仅供观察，不具备公开派发资格'
     elif kind=='targetType':
         target=state.get('target_type')
         if target is None or target is False: return None,'公开状态未知：targetType'

@@ -50,6 +50,18 @@ def test_priority_preview_uses_cdm_observation_by_exact_identity_not_action_spel
     assert [row['result'] for row in result['rows']]==[True,True]
 
 
+def test_single_and_full_priority_preview_share_public_exact_cdm_identity():
+    from strategy_preview import preview_row
+    condition={'kind':'cdmBuff','value':False,'cooldownID':199349,'cdmCategory':2}
+    row={'spellID':101,'strategies':{1:{'mode':'use','conditions':{1:condition}}}}
+    observed=fields([spell(101,1)])
+    observed['CDM观察']=[{'slot':1,'enabled':True,'category':2,'spellID':None,'cooldownID':199349,
+                          'value':False,'source':'PUBLIC','quality':'PUBLIC'}]
+    assert preview_row(row,observed,5.1)==(True,'策略满足；仍需资格、优先级与运行门禁')
+    result=preview_priority({1:row},observed,5.1)
+    assert result['status']=='CANDIDATE' and result['candidate']['index']==1
+
+
 def test_priority_preview_does_not_guess_duplicate_actions_or_key_conflicts():
     rows={1:{'spellID':101},2:{'spellID':102}}
     result=preview_priority(rows,fields([spell(101,1),spell(101,2),spell(102,1)]),5.1)

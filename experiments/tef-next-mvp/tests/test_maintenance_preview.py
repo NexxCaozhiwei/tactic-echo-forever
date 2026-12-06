@@ -1,7 +1,7 @@
 import sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tek_next'))
-from maintenance_preview import evaluate_row, preview, aura_candidate
+from maintenance_preview import evaluate_row, preview, aura_presence_state
 
 def row(mode,kind,value=False):
     return {'spellID':10157,'strategies':{1:{'mode':mode,'conditions':{1:{'kind':kind,'value':value}}}}}
@@ -33,15 +33,13 @@ def test_unknown_strategy_fields_never_become_eligible():
     r=row('use','combat',True); r['strategies'][1]['future']=1
     assert evaluate_row(r,{'combat':True})[0] is None
 
-def test_native_aura_candidate_is_exact_fresh_and_not_cdm():
-    visual=[{'spellID':10157,'condition':'presence','value':False,'quality':'NATIVE_VISUAL','observed_at':10.0}]
-    actions=[{'kind':'spell','id':10157,'key':17}]
-    assert aura_candidate(10157,visual,actions,10.2)['key']==17
-    assert aura_candidate(10157,visual,actions,10.6)['result'] is None
-    assert aura_candidate(10157,visual,[{'kind':'macro','id':10157,'key':17}],10.2)['result'] is None
-    assert aura_candidate(10157,visual,actions+[{'kind':'spell','id':10157,'key':18}],10.2)['result'] is None
-    assert aura_candidate(10157,[dict(visual[0],quality='UNKNOWN')],actions,10.2)['result'] is None
-    assert aura_candidate(10157,visual,[{'kind':'spell','id':10157,'key':21}],10.2)['result'] is None
+def test_native_aura_observation_keeps_readonly_quality_and_freshness():
+    visual=[{'spellID':10157,'condition':'presence','value':False,'source':'NATIVE_VISUAL',
+             'quality':'OBSERVATION_ONLY','observed_at':10.0}]
+    observed=aura_presence_state(visual,10.2)[10157]
+    assert observed['value'] is False and observed['source']=='NATIVE_VISUAL'
+    assert observed['quality']=='OBSERVATION_ONLY'
+    assert aura_presence_state(visual,10.6)[10157]['value'] is None
 
 def test_cdm_strategy_uses_fresh_exact_unambiguous_observation():
     from maintenance_preview import cdm_state

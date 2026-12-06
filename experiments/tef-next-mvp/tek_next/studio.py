@@ -23,11 +23,11 @@ if not getattr(sys, 'frozen', False):
 from bridge import Observer, read_tef_db, encode, collections, library, key_label
 from editors import RowEditor
 from inspector import Inspector
-from maintenance_preview import preview as preview_maintenance, aura_candidate, cdm_state
+from maintenance_preview import preview as preview_maintenance, cdm_state
 from input_protection import InputProtection
 from maintenance_dispatch import SingleAttempt, attempt_once, arcane_only_config
 from arcane_diagnostic import describe as describe_arcane
-from maintenance_lease import MaintenanceLease, formal_tek_clear
+from maintenance_lease import MaintenanceLease
 from maintenance_journal import PendingJournal
 from observation_presenter import observation_summary, current_actions
 from diagnostics import SessionLog
@@ -177,9 +177,9 @@ class App:
         self.diag=ttk.Frame(root,padding=8)
         self.log_label=ttk.Label(self.diag,text='日志：观察启动后创建',foreground=MUTED); self.log_label.pack(anchor='w')
         protection_bar=ttk.Frame(self.diag); protection_bar.pack(fill='x')
-        ttk.Button(protection_bar,text='启动输入保护检测',command=self.start_protection).pack(side='left')
-        ttk.Button(protection_bar,text='停止检测',command=self.stop_protection).pack(side='left',padx=4)
-        self.protection_label=ttk.Label(protection_bar,text='输入保护：未启动',foreground=MUTED); self.protection_label.pack(side='left',padx=6)
+        ttk.Button(protection_bar,text='启动半自动输入监控',command=self.start_protection).pack(side='left')
+        ttk.Button(protection_bar,text='停止监控',command=self.stop_protection).pack(side='left',padx=4)
+        self.protection_label=ttk.Label(protection_bar,text='半自动输入监控：未启动',foreground=MUTED); self.protection_label.pack(side='left',padx=6)
         run_bar=ttk.Frame(self.diag); run_bar.pack(fill='x')
         ttk.Button(run_bar,text='启动增益单次实验',command=self.arm_maintenance).pack(side='left')
         ttk.Button(run_bar,text='停止增益实验',command=self.stop_maintenance).pack(side='left',padx=4)
@@ -209,8 +209,6 @@ class App:
             current=self.draft.imported if isinstance(self.draft.imported,dict) else {}
             config=(saved.get('maintenance') or {}).get('MAGE')
             if config!=(current.get('maintenance') or {}).get('MAGE'): raise ValueError('增益草稿有未保存修改')
-            if not formal_tek_clear(): raise ValueError('正式 TEK 正在运行或进程状态未知')
-            if self.maintenance_journal.exists(): raise ValueError('存在未关联的旧尝试，请先核查并解除锁定')
             scoped=arcane_only_config(config)
             if not self.maintenance_run.arm(scoped,'MAGE'): raise ValueError(self.maintenance_run.reason)
             if not self.maintenance_lease: self.maintenance_lease=MaintenanceLease()
@@ -264,12 +262,12 @@ class App:
         if not log or log.error or log.stopped:
             self.stop_maintenance(); self.maintenance_status.config(text='增益实验已停止：诊断日志不可用'); return
         def audit(decision):
-            if not self.maintenance_journal.seal(decision): return False
+            self.maintenance_journal.seal(decision)
             return log.write('maintenance_attempt_sealed',spellID=decision.spell_id,token=decision.token,
                 ap_session=decision.session,ap_tick=decision.tick,observed_at=decision.observed_at,
                 control_revision=decision.control_revision)
         try:
-            result,reason=attempt_once(self.maintenance_run,fields,actions,time.monotonic(),self.protection,lambda:self.observer.latest,time.monotonic,audit,formal_tek_clear)
+            result,reason=attempt_once(self.maintenance_run,fields,actions,time.monotonic(),self.protection,lambda:self.observer.latest,time.monotonic,audit)
         except Exception as exc:
             self.stop_maintenance(); log.write('maintenance_error',error=type(exc).__name__)
             self.maintenance_status.config(text='增益实验已停止：内部异常 '+type(exc).__name__); return
@@ -321,7 +319,7 @@ class App:
                         self.protection.observe_frame(identity.get('session'),identity.get('tick'),True,observed_at=identity.get('observed_at'),source_bounds=identity.get('bounds'))
                     else: self.protection.observe_frame(None,None,False)
                     _,protection_reason=self.protection.preflight('F1')
-                    self.protection_label.config(text='输入保护（F1示例）：'+protection_reason)
+                    self.protection_label.config(text='半自动输入监控（F1示例）：'+protection_reason)
                 labels={'VALID':'已连接','OBSERVING':'公开只读','WAITING':'等待心跳','DISCONNECTED':'未连接','STALE':'已过期','INVALID':'识别失败','SIMULATED':'模拟帧','UNSUPPORTED':'真实字段未接入','REPLAY':'帧序号倒退','INCOMPLETE':'区域不足'}
                 self.ap_label.config(text='● AP '+labels.get(status,status),foreground='#16813b' if status=='VALID' else MUTED)
                 self.status.config(text='AP：'+labels.get(status,status)+' | 协议：'+('Format 10' if 'Format 10' in reason else '未确认')+' | '+reason)
@@ -678,12 +676,6 @@ class App:
                 if not isinstance(item,dict) or item.get('spellID') not in observed_ids or item.get('condition')!='presence': continue
                 value=item.get('value'); label='存在' if value is True else '不存在' if value is False else '未知'
                 display.append(f"光环 {item['spellID']}：{label}（{item.get('quality','UNKNOWN')}，仅观察）")
-        if enabled is True and self.observed_fields is not None:
-            for sid in sorted(value for value in observed_ids if type(value) is int):
-                candidate=aura_candidate(sid,visual,self.observed_actions,time.monotonic())
-                if candidate.get('source')=='NATIVE_VISUAL':
-                    key=key_label(candidate.get('key')) if candidate.get('key') is not None else None
-                    display.append(f"光环维护实验 {sid}：{candidate['reason']}"+(f' · 按键 {key}' if key else ''))
         self.diag_text.config(text='增益维护只读预览：'+result['reason']+'\n'+'\n'.join(lines+display))
     def refresh_rows(self):
         states={name:(table.selection(),table.yview()) for name,table in self.tables.items()}

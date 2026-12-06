@@ -57,9 +57,21 @@ def test_native_visual_aura_condition_is_separate_from_public_cdm_condition():
     cdm={'kind':'cdmBuff','value':False,'spellID':10157}
     assert clean_condition(aura)==aura and clean_condition(cdm)==cdm
     aura_row={'spellID':10157,'strategies':{1:{'mode':'use','conditions':{1:aura}}}}
-    assert preview_row(aura_row,fields,10.1)[0] is True
+    result,reason=preview_row(aura_row,fields,10.1)
+    assert result is None and '仅供观察' in reason
     both_row={'spellID':10157,'strategies':{1:{'mode':'use','conditions':{1:aura,2:cdm}}}}
     assert preview_row(both_row,fields,10.1)[0] is None
+
+
+def test_single_row_preview_preserves_public_exact_cdm_identity():
+    fields=base_fields()
+    fields['CDM观察']=[{'slot':1,'enabled':True,'category':2,'spellID':None,'cooldownID':199349,
+                        'value':False,'source':'PUBLIC','quality':'PUBLIC'}]
+    row={'spellID':10157,'strategies':{1:{'mode':'use','conditions':{1:{
+        'kind':'cdmBuff','value':False,'cooldownID':199349,'cdmCategory':2}}}}}
+    state=public_state(fields,10.1)
+    assert state['cdm_identity'][(2,199349)] is False
+    assert preview_row(row,fields,10.1)==(True,'策略满足；仍需资格、优先级与运行门禁')
 
 
 def test_preview_rejects_stale_frames():
