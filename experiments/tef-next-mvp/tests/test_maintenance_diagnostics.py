@@ -48,3 +48,29 @@ def test_trace_keeps_native_visual_cdm_out_of_strategy_state():
     report = trace_maintenance(config, 'MAGE', observed, 10.1)
     assert report['rows'][0]['status'] == 'UNKNOWN'
     assert '公开状态未知' in report['rows'][0]['reason']
+
+def test_trace_reports_first_fitting_priority_and_unknown_higher_row_blocks():
+    observed=fields(); observed['采集帧身份']={'session':1,'tick':1,'observed_at':10.0}
+    observed['当前精确技能资格']={10157:True}
+    config={'enabled':True,'rows':{
+        1:{'spellID':10157,'strategies':{1:{'mode':'use','conditions':{1:{'kind':'cdmBuff','spellID':10157,'value':True}}}}},
+        2:{'spellID':10157,'strategies':{1:{'mode':'use','conditions':{1:{'kind':'cdmBuff','spellID':10157,'value':False}}}}},
+    }}
+    report=trace_maintenance(config,'MAGE',observed,10.1)
+    assert report['priority']=={'status':'CANDIDATE','index':2,'spellID':10157,
+        'reason':'按列表优先级选中首个明确满足的条目；仍须通过输入保护门禁'}
+    observed['CDM观察'][0].update(value=None,quality='UNKNOWN')
+    report=trace_maintenance(config,'MAGE',observed,10.1)
+    assert report['priority']['status']=='UNKNOWN' and report['priority']['index']==1
+    assert '不能安全跳过' in report['priority']['reason']
+
+def test_trace_uses_native_aura_observation_without_calling_it_public():
+    observed=fields(); observed['采集帧身份']={'session':1,'tick':1,'observed_at':10.0}
+    observed['当前精确技能资格']={10157:True}
+    observed['光环观察']=[{'spellID':10157,'condition':'presence','value':False,
+                         'source':'NATIVE_VISUAL','quality':'OBSERVATION_ONLY','observed_at':10.0}]
+    config={'enabled':True,'rows':{1:{'spellID':10157,'strategies':{1:{'mode':'use','conditions':{
+        1:{'kind':'auraPresence','spellID':10157,'value':False}}}}}}}
+    report=trace_maintenance(config,'MAGE',observed,10.1)
+    assert report['rows'][0]['strategy_result'] is True
+    assert report['priority']['status']=='CANDIDATE'

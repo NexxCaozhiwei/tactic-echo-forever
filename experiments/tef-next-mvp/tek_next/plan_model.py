@@ -2,7 +2,7 @@
 import copy
 import math
 
-CONDITION_KINDS={'arcaneBlastStacks','comboPoints','lossOfControl','usable','range','distance','moving','enemies','cdmCooldown','cdmBuff','cooldown','combat','targetType','learned','succeeded','nearbyEnemies'}
+CONDITION_KINDS={'arcaneBlastStacks','comboPoints','lossOfControl','usable','range','distance','moving','enemies','cdmCooldown','cdmBuff','auraPresence','cooldown','combat','targetType','learned','succeeded','nearbyEnemies'}
 LEGACY_FIELDS={'requireReady','moving','activity','experimentalEnemies','enemyMin','enemyMax','manaOp','manaValue','distanceOp','distanceValue','cdmKind','cdmState','cdmSpellID'}
 
 def set_legacy(row,changes):

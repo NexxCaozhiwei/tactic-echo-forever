@@ -2,8 +2,8 @@
 import math
 import copy
 
-KINDS={'arcaneBlastStacks','comboPoints','lossOfControl','usable','range','distance','moving','enemies','cdmCooldown','cdmBuff','cooldown','combat','targetType','learned','succeeded','cdmStacks','rangedEnemies','nearbyEnemies','internalCooldown'}
-FIELDS={'kind','value','min','max','spellID','op','threshold','target','radius','control'}
+KINDS={'arcaneBlastStacks','comboPoints','lossOfControl','usable','range','distance','moving','enemies','cdmCooldown','cdmBuff','auraPresence','cooldown','combat','targetType','learned','succeeded','cdmStacks','rangedEnemies','nearbyEnemies','internalCooldown'}
+FIELDS={'kind','value','min','max','spellID','cooldownID','cdmCategory','op','threshold','target','radius','control'}
 RANGES={'arcaneBlastStacks':4,'comboPoints':10,'distance':2000,'enemies':40,'rangedEnemies':40,'cdmStacks':255,'nearbyEnemies':40}
 
 def _number(v): return type(v) in (int,float) and math.isfinite(v)
@@ -40,11 +40,20 @@ def clean_condition(raw):
     if kind=='lossOfControl':
         if raw.get('control') not in ('any','stun','fear','confuse'): raise ValueError('控制类型无效')
         out['control']=raw['control']
+    if kind in ('cdmCooldown','cdmBuff'):
+        cooldown=raw.get('cooldownID'); category=raw.get('cdmCategory')
+        if cooldown is not None or category is not None:
+            if not _number(cooldown) or cooldown%1!=0 or not 1<=cooldown<=2147483647: raise ValueError('CDM 冷却 ID 无效')
+            if type(category) is not int or category not in range(4): raise ValueError('CDM 分类无效')
+            if (kind=='cdmBuff' and category not in (2,3)) or (kind=='cdmCooldown' and category not in (0,1)):
+                raise ValueError('CDM 条件与观察分类不匹配')
+            if raw.get('spellID') is not None: raise ValueError('CDM 条件不能同时使用旧式 SpellID 和精确 CDM 身份')
+            out['cooldownID']=int(cooldown); out['cdmCategory']=category
     if kind in ('nearbyEnemies','rangedEnemies'):
         radius=raw.get('radius',10 if kind=='rangedEnemies' else None)
         if not _number(radius) or not 0<radius<=40: raise ValueError('半径无效')
         out['radius']=radius
-    if kind in ('cdmCooldown','cdmBuff','cdmStacks','learned','succeeded','rangedEnemies') and raw.get('spellID') is not None:
+    if kind in ('cdmCooldown','cdmBuff','auraPresence','cdmStacks','learned','succeeded','rangedEnemies') and raw.get('spellID') is not None:
         sid=raw['spellID']
         if not _number(sid) or sid%1!=0 or not 1<=sid<=2147483647: raise ValueError('技能身份无效')
         out['spellID']=sid

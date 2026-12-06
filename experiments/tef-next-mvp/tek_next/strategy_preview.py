@@ -1,6 +1,6 @@
-"""Format 10 公共字段上的策略条件只读预览，不评估派发资格或发送输入。"""
+"""Format 10 公开字段与显式授权光环观察上的只读策略预览，不发送输入。"""
 import math
-from maintenance_preview import cdm_state, evaluate_row
+from maintenance_preview import aura_presence_state, cdm_state, evaluate_row
 
 
 def _boolean(value):
@@ -71,6 +71,8 @@ def public_state(fields, now):
         'target_type': None, 'distance': None, 'enemy_count': None,
         'nearby_enemies': {}, 'control_probe': None,
         'cdm_buff': {}, 'cdm_cooldown': {},
+        'aura_presence': aura_presence_state(fields.get('光环观察'),now),
+        'observed_at': now,
         'source': 'format10_observed_conditions', 'read_only': True,
     }
 

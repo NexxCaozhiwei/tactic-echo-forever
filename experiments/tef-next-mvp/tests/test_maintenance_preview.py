@@ -55,3 +55,23 @@ def test_cdm_strategy_uses_fresh_exact_unambiguous_observation():
     assert evaluate_row(row('use','cdmBuff'),cdm_state([dict(record,quality='UNKNOWN')],10.2))[0] is None
     assert evaluate_row(row('use','cdmBuff'),cdm_state([dict(record,enabled=False)],10.2))[0] is None
     assert evaluate_row(row('use','cdmBuff'),cdm_state([dict(record,value=True,quality='NATIVE_VISUAL')],10.2))[0] is False
+
+def test_cdm_cooldown_identity_is_independent_from_dispatched_spell():
+    from maintenance_preview import cdm_state
+    record={'kind':'cdm','index':1,'flags':2,'cooldownID':400647,'spellID':None,'enabled':True,
+            'value':True,'quality':'PUBLIC','observed_at':10.0}
+    state=cdm_state([record],10.2,expected_total=1)
+    condition={'kind':'cdmBuff','value':True,'cooldownID':400647,'cdmCategory':2}
+    first={'spellID':1240047,'strategies':{1:{'mode':'use','conditions':{1:condition}}}}
+    second={'spellID':1239700,'strategies':{1:{'mode':'use','conditions':{1:condition}}}}
+    assert evaluate_row(first,state)[0] is True
+    assert evaluate_row(second,state)[0] is True
+
+def test_legacy_cdm_condition_can_resolve_unlinked_exact_cooldown_id():
+    from maintenance_preview import cdm_state
+    record={'kind':'cdm','index':1,'flags':2,'cooldownID':400647,'spellID':None,'enabled':True,
+            'value':True,'quality':'PUBLIC','observed_at':10.0}
+    state=cdm_state([record],10.2,expected_total=1)
+    action={'spellID':1240047,'strategies':{1:{'mode':'use','conditions':{1:{
+        'kind':'cdmBuff','value':True,'spellID':400647}}}}}
+    assert evaluate_row(action,state)[0] is True

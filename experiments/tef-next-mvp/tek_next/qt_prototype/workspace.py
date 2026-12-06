@@ -7,10 +7,19 @@ from pathlib import Path
 from bridge import collections, encode, read_tef_db
 from plan_exchange import decode_payload, parse_json
 from plan_model import sequence
+from workspace_context import CLASSES
+
+SLOTS=('single','multi','third')
+DEFAULT_ENABLED={'single':True,'multi':False,'third':False}
+
+def empty_workspace():
+    return {'schema':4,'classProfiles':{},'apl':{'schema':3,'template':'custom','custom':{}},
+            'planNames':{},'selectedPlans':{'manual':'single','apl':'single'},
+            'enabledPlans':{'manual':dict(DEFAULT_ENABLED),'apl':dict(DEFAULT_ENABLED)}}
 
 class Workspace:
     def __init__(self,path):
-        self.path=Path(path); self.data=None; self.saved=None; self.reference=None; self.error=None
+        self.path=Path(path); self.data=empty_workspace(); self.saved=copy.deepcopy(self.data); self.reference=copy.deepcopy(self.data); self.error=None
         if self.path.exists():
             try: self.load(self.path)
             except (OSError,ValueError,TypeError,RecursionError) as exc: self.error=str(exc)
@@ -22,7 +31,35 @@ class Workspace:
         if not isinstance(raw,dict) or type(raw.get('version')) is not int or raw.get('version')!=1 or not isinstance(raw.get('workspace_name'),str): raise ValueError('工作区格式无效')
         imported=decode_payload(raw['imported']) if raw.get('imported') is not None else None
         if imported is not None and not isinstance(imported,dict): raise ValueError('配置不是表')
-        self.data=imported; self.saved=copy.deepcopy(imported); self.reference=copy.deepcopy(imported); self.error=None
+        self.data=imported if imported is not None else empty_workspace()
+        self.saved=copy.deepcopy(self.data); self.reference=copy.deepcopy(self.data); self.error=None
+
+    def ensure_class(self,token):
+        """只补齐原版三个固定槽，不覆盖现有方案或草稿。"""
+        if self.error or token not in CLASSES.values() or not isinstance(self.data,dict): return False
+        db=copy.deepcopy(self.data)
+        def table(parent,key):
+            value=parent.setdefault(key,{})
+            if not isinstance(value,dict): raise ValueError('职业配置结构无效：'+key)
+            return value
+        profiles=table(db,'classProfiles')
+        manual=table(profiles,token+':base')
+        apl=table(db,'apl')
+        custom=table(apl,'custom')
+        priority=table(custom,token)
+        for slot in SLOTS:
+            table(manual,slot); table(priority,slot)
+        names=table(table(db,'planNames'),token)
+        table(names,'manual'); table(names,'apl')
+        selected=table(db,'selectedPlans')
+        enabled=table(db,'enabledPlans')
+        for source in ('manual','apl'):
+            selected.setdefault(source,'single')
+            flags=table(enabled,source)
+            for slot in SLOTS: flags.setdefault(slot,DEFAULT_ENABLED[slot])
+        changed=db!=self.data
+        if changed: self.data=db
+        return changed
 
     def import_workspace(self,path):
         temporary=Workspace(path)

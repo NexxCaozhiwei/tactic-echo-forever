@@ -1,4 +1,4 @@
-"""独立增益维护：有界单次尝试；不把观察事件认作派发回执。"""
+"""增益维护的单次受保护尝试单元；持续手动循环由 Qt 工作台逐次复用。"""
 from dataclasses import dataclass
 import copy
 import math
@@ -17,6 +17,14 @@ def arcane_only_config(config):
     matches=[row for row in rows.values() if isinstance(row,dict) and row.get('spellID')==10157 and row.get('enabled',True) is True]
     if len(matches)!=1: raise ValueError('奥术智慧专项需要且只允许一条已启用的 10157 配置')
     return {'enabled':config.get('enabled'),'rows':{1:copy.deepcopy(matches[0])}}
+
+def configured_maintenance(config):
+    """复制已保存的完整增益列表；条目顺序就是候选优先级。"""
+    if not isinstance(config,dict) or config.get('enabled') is not True: raise ValueError('增益维护配置未明确启用')
+    rows=sequence(config.get('rows'),16)
+    if not any(isinstance(row,dict) and row.get('enabled',True) is True for row in rows.values()):
+        raise ValueError('增益维护列表没有启用条目')
+    return {'enabled':True,'rows':copy.deepcopy(rows)}
 def diagnostic_category(reason):
     if '过期' in reason: return '观察过期或身份未知'
     if '目录' in reason or '按键冲突' in reason or '动作身份不唯一' in reason: return '目录异常'
@@ -46,7 +54,7 @@ def diagnostic_snapshot(fields, decision, now, rows=None):
         if type(value) not in (int,float) or not math.isfinite(value) or type(now) not in (int,float) or not math.isfinite(now) or now<value: return None
         return round((now-value)*1000,1)
     sid=decision.spell_id if isinstance(decision,Decision) else None
-    observation_ids={sid}
+    observation_ids={sid}; observation_cdm=set()
     if isinstance(rows,dict):
         for row in rows.values():
             if not isinstance(row,dict) or row.get('spellID')!=sid: continue
@@ -57,8 +65,10 @@ def diagnostic_snapshot(fields, decision, now, rows=None):
                 if isinstance(conditions,dict):
                     for condition in conditions.values():
                         if isinstance(condition,dict) and condition.get('kind') in ('cdmBuff','cdmCooldown'):
-                            observed_id=condition.get('spellID') or sid
+                            observed_id=condition.get('spellID')
                             if type(observed_id) is int: observation_ids.add(observed_id)
+                            cooldown_id=condition.get('cooldownID'); category=condition.get('cdmCategory')
+                            if type(cooldown_id) is int and type(category) is int: observation_cdm.add((category,cooldown_id))
     known=fields.get('当前精确技能资格'); known=known if isinstance(known,dict) else {}
     actions=fields.get('动作目录'); actions=actions if isinstance(actions,list) else []
     matching=[a for a in actions if isinstance(a,dict) and a.get('id')==sid and a.get('kind')=='spell']
@@ -66,7 +76,8 @@ def diagnostic_snapshot(fields, decision, now, rows=None):
     records=fields.get('配置观察'); records=records if isinstance(records,(list,tuple)) else ()
     relevant=[]
     for item in records:
-        if not isinstance(item,dict) or item.get('kind')!='cdm' or item.get('spellID') not in observation_ids: continue
+        if not isinstance(item,dict) or item.get('kind')!='cdm': continue
+        if item.get('spellID') not in observation_ids and (item.get('flags'),item.get('cooldownID')) not in observation_cdm: continue
         relevant.append({key:item.get(key) for key in ('index','revision','flags','spellID','cooldownID','enabled','value','quality')})
         relevant[-1]['age_ms']=age(item.get('observed_at'))
         if len(relevant)>=8: break
@@ -93,7 +104,7 @@ def decision_difference(expected,actual):
 class SingleAttempt:
     """仅一个受控输入尝试；无精确回执时锁定，不重试、不自动推进。"""
     def __init__(self):
-        self.rows=None; self.phase='STOPPED'; self.reason='未启用'; self.attempted=False; self.attempted_spell_id=None; self.diagnostic=None; self.source='maintenance'; self.class_token='MAGE'; self.sequence_index=None; self.sequence_context_rows=[]; self.sequence_target_generation=None; self.sequence_event_sequence=None
+        self.rows=None; self.phase='STOPPED'; self.reason='未启用'; self.attempted=False; self.attempted_spell_id=None; self.attempted_row_index=None; self.diagnostic=None; self.source='maintenance'; self.class_token='MAGE'; self.sequence_index=None; self.sequence_context_rows=[]; self.sequence_target_generation=None; self.sequence_event_sequence=None
     def arm(self,config,class_token):
         if self.attempted: self.reason='本次进程已有在途尝试，缺少精确回执'; return False
         if class_token!='MAGE' or not isinstance(config,dict) or config.get('enabled') is not True:
@@ -160,7 +171,7 @@ class SingleAttempt:
         if control.get('gate')!=1:
             self.reason='游戏端门禁正在等待进入战斗' if control.get('gate')==2 else '游戏端门禁已关闭'; return None
         event_baseline=None
-        if self.source in ('priority','sequence'):
+        if self.source in ('priority','sequence','maintenance'):
             event_state=fields.get('施法事件观察')
             event_baseline=event_state.get('序号') if isinstance(event_state,dict) else None
             if type(event_baseline) is not int or not 0<=event_baseline<=0xffffffff:
@@ -178,7 +189,7 @@ class SingleAttempt:
         if exists not in (0,1) or (exists==1 and hostile!=1): self.reason='友方或未知目标，无法确认施放对象'; return None
         observation_rows=({self.sequence_index:self.rows.get(self.sequence_index)}
                           if self.source=='sequence' and isinstance(self.rows,dict) else self.rows)
-        needs_cdm=(self.source=='maintenance' or self._row_uses_cdm(observation_rows)
+        needs_cdm=(self._row_uses_cdm(observation_rows)
                    or self.source=='sequence' and self._row_uses_cdm({i+1:r for i,r in enumerate(self.sequence_context_rows)}))
         records=(); metadata={}
         if needs_cdm:
@@ -210,7 +221,11 @@ class SingleAttempt:
             report=preview_priority(self.rows,fields,now,runtime_state=runtime_state)
             candidate=report.get('candidate')
             if not candidate:
-                self.reason='优先级方案：'+report.get('reason','没有明确候选'); return None
+                detail=report.get('reason','没有明确候选')
+                status=report.get('status')
+                self.diagnostic={'stage':'APL 策略求值','category':'状态未知' if status=='UNKNOWN' else '条件不满足',
+                                 'detail':detail,'rows':report.get('rows',[])[:16]}
+                self.reason='优先级方案：'+detail; return None
             ordered=[(candidate['index'],self.rows[candidate['index']])]
         elif self.source=='sequence':
             from priority_preview import preview_priority
@@ -226,7 +241,10 @@ class SingleAttempt:
             report=preview_priority({1:candidate_row},fields,now,runtime_state=trial_state)
             candidate=report.get('candidate')
             if not candidate:
-                self.reason='列表循环当前步骤：'+report.get('reason','没有明确候选'); return None
+                detail=report.get('reason','没有明确候选')
+                self.diagnostic={'stage':'列表策略求值','category':'状态未知' if report.get('status')=='UNKNOWN' else '条件不满足',
+                                 'detail':detail,'rows':report.get('rows',[])[:1]}
+                self.reason='列表循环当前步骤：'+detail; return None
             ordered=[(self.sequence_index,row)]
         else: ordered=sorted(self.rows.items())
         for index,row in ordered:
@@ -263,7 +281,7 @@ class SingleAttempt:
         self.reason='没有符合策略的增益'; return None
     def seal(self,decision):
         if self.phase!='ARMED' or self.attempted or not isinstance(decision,Decision): return False
-        self.attempted=True; self.attempted_spell_id=decision.spell_id; self.phase='LOCKED'; self.reason='已封存尝试；等待可关联的精确回执'; return True
+        self.attempted=True; self.attempted_spell_id=decision.spell_id; self.attempted_row_index=decision.row_index; self.phase='LOCKED'; self.reason='已封存尝试；等待可关联的精确回执'; return True
 
 
 def attempt_once(run,fields,actions,now,protection,latest,clock,audit,external_clear,runtime_state=None):

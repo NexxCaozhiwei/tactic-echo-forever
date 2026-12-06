@@ -48,6 +48,19 @@ def test_public_cdm_state_is_usable_but_native_visual_is_not():
     result, _ = preview_row(row, fields, 10.1)
     assert result is None
 
+def test_native_visual_aura_condition_is_separate_from_public_cdm_condition():
+    from strategy_validation import clean_condition
+    fields=base_fields()
+    fields['光环观察']=[{'spellID':10157,'condition':'presence','value':False,
+                       'source':'NATIVE_VISUAL','quality':'OBSERVATION_ONLY','observed_at':10.0}]
+    aura={'kind':'auraPresence','value':False,'spellID':10157}
+    cdm={'kind':'cdmBuff','value':False,'spellID':10157}
+    assert clean_condition(aura)==aura and clean_condition(cdm)==cdm
+    aura_row={'spellID':10157,'strategies':{1:{'mode':'use','conditions':{1:aura}}}}
+    assert preview_row(aura_row,fields,10.1)[0] is True
+    both_row={'spellID':10157,'strategies':{1:{'mode':'use','conditions':{1:aura,2:cdm}}}}
+    assert preview_row(both_row,fields,10.1)[0] is None
+
 
 def test_preview_rejects_stale_frames():
     result, reason = preview_row({'spellID': 1}, base_fields(9.0), 10.0)

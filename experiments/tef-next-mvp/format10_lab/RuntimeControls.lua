@@ -134,9 +134,14 @@ function M.initialize(db)
  M.state=M.clean(raw)
  M.state.intent=false; M.state.gate=0
  db.dispatchControl=M.state
+ M.hudPrefs=M.cleanHUDPrefs and M.cleanHUDPrefs(db.dispatchHUD) or nil
+ if not M.hudPrefs then M.hudPrefs={version=2,visible=true,locked=false,point="BOTTOMRIGHT",relativePoint="BOTTOMRIGHT",x=-24,y=24} end
+ db.dispatchHUD=M.hudPrefs
  M.db=db; M.lastCombat=nil; M.gateOpenedAt=nil
  M.pendingKeys=true
  M.validateSemiKey()
+ if M.ensureHUD then M.ensureHUD() end
+ if M.refreshPanel then M.refreshPanel() end
  return true
 end
 function M.worldChanged()
@@ -175,7 +180,10 @@ function M.set(key,value)
   value=public(value,"string"); if not modes[value] then return false,"运行模式无效" end
   s.mode=value
   if value=="stop" then s.intent=false; s.gate=0; M.gateOpenedAt=nil
-  elseif value=="manual" and s.intent and s.gate==0 then s.gate=1 end
+   elseif value=="manual" then
+    -- 手动模式用于持续维护增益；切入手动模式时不保留“等待战斗”的临时门禁。
+    s.gate=s.intent and 1 or 0; M.gateOpenedAt=nil
+   end
  elseif key=="gate" then
   value=public(value,"number"); if not value or value%1~=0 or value<0 or value>2 then return false,"开门状态无效" end
   s.gate=value
@@ -185,7 +193,7 @@ function M.set(key,value)
   end
  else return false,"未知控制项" end
  if not save() then return false,"控制状态无法保存" end
- if M.panel and M.refreshPanel then M.refreshPanel() end
+ if M.refreshPanel then M.refreshPanel() end
  return true
 end
 function M.openGate()
@@ -194,7 +202,19 @@ function M.openGate()
  if not M.state.signal then return false,"游戏端 AP 信号已关闭" end
  if M.state.mode=="stop" then return false,"停止模式不支持开门" end
  local ok,reason=M.set("intent",true); if not ok then return false,reason end
+ if M.state.mode=="manual" then
+  -- 手动维护门禁直接放行并保持，直到用户关门、撤销意图或切换世界。
+  if M.state.gate~=1 then return M.set("gate",1) end
+  M.gateOpenedAt=nil
+  return true
+ end
  return M.set("gate",2)
+end
+function M.openGateMessage()
+ if M.state and M.state.mode=="manual" then
+  return "手动门禁持续放行；手动关闭、撤销意图或切换世界时结束"
+ end
+ return "等待进入战斗，最多 15 秒"
 end
 function M.closeGate()
  return M.set("gate",0)
@@ -217,7 +237,7 @@ function M.setKey(name,raw)
  save()
  if not ok then M.pendingKeys=true end
  if not ok then M.keyStatus=reason end
- if M.panel and M.refreshPanel then M.refreshPanel() end
+ if M.refreshPanel then M.refreshPanel() end
  return true,reason or "快捷键已应用"
 end
 function M.setSemiKey(raw)
@@ -232,7 +252,7 @@ function M.setSemiKey(raw)
  M.state.semiKey=key
  M.semiKeyReady=key~=""; M.semiKeyReason=nil
  save()
- if M.panel and M.refreshPanel then M.refreshPanel() end
+ if M.refreshPanel then M.refreshPanel() end
  return true,key=="" and "半自动触发键已清除" or "半自动触发键已保存"
 end
 function M.validateSemiKey()
@@ -250,7 +270,7 @@ function M.validateSemiKey()
  M.semiKeyReady=available==true
  M.semiKeyReason=available and nil or reason
  if previous~=nil and previous~=M.semiKeyReady then save() end
- if M.panel and M.refreshPanel then M.refreshPanel() end
+ if M.refreshPanel then M.refreshPanel() end
  return M.semiKeyReady,reason
 end
 function M.retryKeys()
@@ -270,101 +290,268 @@ end
 local function label(parent,text,x,y,width)
  local value=parent:CreateFontString(nil,"ARTWORK","GameFontNormal")
  value:SetPoint("TOPLEFT",parent,"TOPLEFT",x,y); value:SetWidth(width or 420)
- value:SetJustifyH("LEFT"); value:SetText(text); return value
+ value:SetJustifyH("LEFT"); value:SetText(text)
+ if type(value.GetFont)=="function" and type(value.SetFont)=="function" then
+  local ok,path,_,flags=pcall(value.GetFont,value); if ok and type(path)=="string" then pcall(value.SetFont,value,path,14,flags) end
+ end
+ return value
 end
-function M.openPanel()
- if not M.state then print("TEF Format 10：游戏端控制尚未初始化。"); return end
- if not M.panel then
-  local panel=CreateFrame("Frame","TEF10ControlPanel",UIParent,"BasicFrameTemplateWithInset")
-  M.panel=panel; panel:SetSize(560,560); panel:SetPoint("CENTER"); panel:SetMovable(true); panel:EnableMouse(true)
-  panel:RegisterForDrag("LeftButton"); panel:SetScript("OnDragStart",panel.StartMoving); panel:SetScript("OnDragStop",panel.StopMovingOrSizing)
-  panel.TitleText:SetText("TEF Next · 派发控制")
-  label(panel,"控制项按当前角色保存。快捷键只会临时使用确认未绑定的按键。",18,-42,520)
-  M.panelStatus=label(panel,"",18,-68,520)
-  local function button(text,x,y,w,fn)
-   local b=CreateFrame("Button",nil,panel,"UIPanelButtonTemplate"); b:SetSize(w or 140,30); b:SetPoint("TOPLEFT",panel,"TOPLEFT",x,y); b:SetText(text); b:SetScript("OnClick",fn); return b
+local function setFontSize(value,size)
+ if type(value)~="table" and type(value)~="userdata" then return end
+ if type(value.GetFont)~="function" or type(value.SetFont)~="function" then return end
+ local ok,path,_,flags=pcall(value.GetFont,value); if ok and type(path)=="string" then pcall(value.SetFont,value,path,size,flags) end
+end
+local function hudAnchors()
+ return {TOP="TOP",TOPLEFT="TOPLEFT",TOPRIGHT="TOPRIGHT",LEFT="LEFT",CENTER="CENTER",RIGHT="RIGHT",BOTTOM="BOTTOM",BOTTOMLEFT="BOTTOMLEFT",BOTTOMRIGHT="BOTTOMRIGHT"}
+end
+function M.cleanHUDPrefs(raw)
+ raw=public(raw,"table")
+ local p={version=2,visible=true,locked=false,point="BOTTOMRIGHT",relativePoint="BOTTOMRIGHT",x=-24,y=24}
+ if not raw then return p end
+ local value=public(raw.visible,"boolean"); if value~=nil then p.visible=value end
+ local version=public(raw.version,"number")
+ if version and version>=2 then
+  value=public(raw.locked,"boolean"); if value~=nil then p.locked=value end
+ else
+  -- 旧版 HUD 默认锁定过位置；迁移一次，避免升级后用户无法拖动。
+  p.locked=false
+ end
+ local anchors=hudAnchors()
+ value=public(raw.point,"string"); if anchors[value] then p.point=value end
+ value=public(raw.relativePoint,"string"); if anchors[value] then p.relativePoint=value end
+ value=public(raw.x,"number"); if value and value==value and value>-10000 and value<10000 then p.x=value end
+ value=public(raw.y,"number"); if value and value==value and value>-10000 and value<10000 then p.y=value end
+ return p
+end
+local function persistHUD()
+ if not M.db or not M.hudPrefs then return false end
+ M.db.dispatchHUD=M.hudPrefs
+ return true
+end
+function M.setHUDVisible(visible)
+ visible=public(visible,"boolean")
+ if visible==nil then return false,"HUD显示设置无效" end
+ if not M.hudPrefs then M.hudPrefs=M.cleanHUDPrefs(nil) end
+ M.hudPrefs.visible=visible; persistHUD()
+ if M.ensureHUD then M.ensureHUD() end
+ if M.hud then if visible then M.hud:Show() else M.hud:Hide() end end
+ if M.refreshPanel then M.refreshPanel(visible and "游戏内启停 HUD 已显示" or "游戏内启停 HUD 已隐藏") end
+ return true
+end
+function M.setHUDLocked(locked)
+ locked=public(locked,"boolean")
+ if locked==nil then return false,"HUD锁定设置无效" end
+ if not M.hudPrefs then M.hudPrefs=M.cleanHUDPrefs(nil) end
+ M.hudPrefs.locked=locked; persistHUD()
+ if M.refreshHUD then M.refreshHUD() end
+ if M.refreshPanel then M.refreshPanel(locked and "HUD位置已锁定" or "HUD可拖动；拖至目标位置后重新锁定") end
+ return true
+end
+function M.resetHUDPosition()
+ if not M.hud or not M.hudPrefs then return false,"HUD尚未创建" end
+ M.hudPrefs.point="BOTTOMRIGHT"; M.hudPrefs.relativePoint="BOTTOMRIGHT"; M.hudPrefs.x=-24; M.hudPrefs.y=24
+ M.hud:ClearAllPoints(); M.hud:SetPoint("BOTTOMRIGHT",UIParent,"BOTTOMRIGHT",-24,24); persistHUD()
+ if M.refreshHUD then M.refreshHUD() end
+ return true
+end
+function M.startFromHUD()
+ local ok,reason=M.openGate()
+ if M.refreshPanel then M.refreshPanel(ok and M.openGateMessage() or reason) end
+ return ok,reason
+end
+function M.stopFromHUD()
+ if not M.state then return false,"游戏端控制尚未初始化" end
+ local ok,reason=M.set("intent",false)
+ if M.refreshPanel then M.refreshPanel(ok and "运行意图已撤销，门禁已关闭" or reason) end
+ return ok,reason
+end
+function M.ensureHUD()
+ if M.hud or type(CreateFrame)~="function" or not UIParent then return M.hud end
+ if not M.hudPrefs then M.hudPrefs=M.cleanHUDPrefs(nil) end
+ local hud=CreateFrame("Frame","TEF10DispatchHUD",UIParent)
+ M.hud=hud; hud:SetSize(360,152); hud:SetFrameStrata("HIGH"); hud:SetMovable(true); hud:EnableMouse(true); hud:SetClampedToScreen(true)
+ hud:SetPoint(M.hudPrefs.point or "BOTTOMRIGHT",UIParent,M.hudPrefs.relativePoint or "BOTTOMRIGHT",M.hudPrefs.x or -24,M.hudPrefs.y or 24)
+ local background=hud:CreateTexture(nil,"BACKGROUND")
+ if background and type(background.SetAllPoints)=="function" and type(background.SetColorTexture)=="function" then
+  background:SetAllPoints(hud); background:SetColorTexture(0.025,0.055,0.085,0.94)
+ end
+ if type(hud.CreateTexture)=="function" then
+  for _,edge in ipairs({
+   {"TOPLEFT","TOPLEFT",0,0,360,2},{"BOTTOMLEFT","BOTTOMLEFT",0,0,360,2},
+   {"TOPLEFT","TOPLEFT",0,0,2,152},{"TOPRIGHT","TOPRIGHT",0,0,2,152},
+  }) do
+   local texture=hud:CreateTexture(nil,"BORDER")
+   if texture and type(texture.SetSize)=="function" and type(texture.SetPoint)=="function" and type(texture.SetColorTexture)=="function" then
+    texture:SetSize(edge[5],edge[6]); texture:SetPoint(edge[1],hud,edge[2],edge[3],edge[4]); texture:SetColorTexture(0.22,0.31,0.4,0.98)
+   end
   end
-  local function checkbox(text,key,x,y)
-   local c=CreateFrame("CheckButton",nil,panel,"InterfaceOptionsCheckButtonTemplate")
-   c:SetPoint("TOPLEFT",panel,"TOPLEFT",x,y); c.Text:SetText(text); c:SetScript("OnClick",function(self)
-    local ok,reason=M.set(key,self:GetChecked()==true); M.refreshPanel(ok and "已保存" or reason)
-   end)
-   M.panelChecks=M.panelChecks or {}; M.panelChecks[key]=c
-  end
-  checkbox("允许 TEK 派发", "permission",18,-102)
-  checkbox("输出 AP 信号", "signal",250,-102)
-  checkbox("自动启动（自动模式）", "autoStart",18,-132)
-  button("切换运行模式",250,-132,180,function()
-   local order={"auto","manual","stop","semi"}; local i=1
-   for n,v in ipairs(order) do if M.state.mode==v then i=n end end
-   M.set("mode",order[i%#order+1]); M.refreshPanel("运行模式已更新")
+ end
+ local function hudLabel(text,x,y,width)
+  local item=label(hud,text,x,y,width)
+  if type(item.SetTextColor)=="function" then item:SetTextColor(0.94,0.96,0.99,1) end
+  return item
+ end
+ M.hudTitle=hudLabel("TEF Next · 派发控制",12,-10,300)
+ M.hudState=hudLabel("游戏端状态：未知",12,-34,336); setFontSize(M.hudState,16)
+ M.hudDetails=hudLabel("许可未知 · AP信号未知 · 模式未知",12,-54,336); setFontSize(M.hudDetails,12)
+ local function hudButton(text,x,width,callback)
+  local item=CreateFrame("Button",nil,hud,"UIPanelButtonTemplate"); item:SetSize(width,28); item:SetPoint("TOPLEFT",hud,"TOPLEFT",x,-76); item:SetText(text)
+  if type(item.GetFontString)=="function" then setFontSize(item:GetFontString(),14) end
+  item:SetScript("OnClick",callback); return item
+ end
+ M.hudStart=hudButton("开始派发",12,104,function() M.startFromHUD() end)
+ M.hudStop=hudButton("停止派发",128,104,function() M.stopFromHUD() end)
+ M.hudSettings=hudButton("打开设置",244,104,function() M.openPanel() end)
+ M.hudNotice=hudLabel("门禁放行不等于技能已发送",12,-112,336); setFontSize(M.hudNotice,12)
+ local dragHandle=CreateFrame("Frame",nil,hud)
+ M.hudDragHandle=dragHandle
+ dragHandle:SetSize(360,24); dragHandle:SetPoint("TOPLEFT",hud,"TOPLEFT",0,0); dragHandle:EnableMouse(true); dragHandle:RegisterForDrag("LeftButton")
+ dragHandle:SetScript("OnDragStart",function()
+  if M.hudPrefs and not M.hudPrefs.locked then hud:StartMoving() end
+ end)
+ dragHandle:SetScript("OnDragStop",function()
+  hud:StopMovingOrSizing()
+  if not M.hudPrefs then return end
+  local point,_,relativePoint,x,y
+  if type(hud.GetPoint)=="function" then point,_,relativePoint,x,y=hud:GetPoint(1) end
+  local clean=M.cleanHUDPrefs({point=point,relativePoint=relativePoint,x=x,y=y})
+  M.hudPrefs.point=clean.point; M.hudPrefs.relativePoint=clean.relativePoint; M.hudPrefs.x=clean.x; M.hudPrefs.y=clean.y
+  persistHUD(); M.refreshHUD()
+ end)
+ if M.hudPrefs.visible then hud:Show() else hud:Hide() end
+ M.refreshHUD()
+ return hud
+end
+function M.refreshHUD(message)
+ if not M.state or not M.hud then return end
+ local s=M.state
+ local modeName=({auto="自动",manual="手动",stop="停止",semi="半自动"})[s.mode] or "未知"
+ local gateName=({[0]="关闭",[1]="放行",[2]="等待战斗"})[s.gate] or "未知"
+ local stateText
+ if not s.permission then stateText="阻断：游戏端派发许可关闭"
+ elseif not s.signal then stateText="阻断：AP信号关闭"
+ elseif s.mode=="stop" then stateText="已停止：当前为停止模式"
+ elseif not s.intent then stateText="已停止：运行意图关闭"
+ elseif s.gate==1 then stateText="运行意图开启 · 门禁放行"
+ elseif s.gate==2 then stateText="运行意图开启 · 等待战斗"
+ else stateText="运行意图开启 · 门禁关闭" end
+ M.hudState:SetText("游戏端状态："..stateText)
+ M.hudDetails:SetText("许可 "..(s.permission and "开" or "关").." · AP信号 "..(s.signal and "开" or "关").." · "..modeName.."模式 · 门禁 "..gateName)
+ if message and M.hudNotice then M.hudNotice:SetText(message)
+ elseif M.hudNotice then M.hudNotice:SetText("门禁放行不等于技能已发送") end
+ local lockText=M.hudPrefs and M.hudPrefs.locked and "位置已锁" or "按住标题栏拖动"
+ if M.hudTitle then M.hudTitle:SetText("TEF Next · 派发控制（"..lockText.."）") end
+end
+function M.buildInline(parent)
+ if not parent or not M.state then return nil end
+ if M.inlineRoot then M.inlineRoot:Show(); M.refreshPanel(); return M.inlineRoot end
+ local root=CreateFrame("Frame",nil,parent); root:SetSize(712,430); root:SetPoint("TOPLEFT",parent,"TOPLEFT",24,-224); M.inlineRoot=root; M.panel=root
+ local function button(text,x,y,w,fn)
+  local item=CreateFrame("Button",nil,root,"UIPanelButtonTemplate"); item:SetSize(w,28); item:SetPoint("TOPLEFT",root,"TOPLEFT",x,y); item:SetText(text)
+  if type(item.GetFontString)=="function" then setFontSize(item:GetFontString(),14) end
+  item:SetScript("OnClick",fn); return item
+ end
+ local function checkbox(text,key,x,y)
+  local item=CreateFrame("CheckButton",nil,root,"InterfaceOptionsCheckButtonTemplate")
+  item:SetPoint("TOPLEFT",root,"TOPLEFT",x,y); item.Text:SetText(text)
+  setFontSize(item.Text,14)
+  item:SetScript("OnClick",function(self)
+   local ok,reason=M.set(key,self:GetChecked()==true); M.refreshPanel(ok and "控制已保存" or reason)
   end)
-  button("开始／停止意图",18,-174,180,function() local ok,reason=M.set("intent",not M.state.intent); M.refreshPanel(ok and "运行意图已更新" or reason) end)
-  button("打开门禁",210,-174,130,function() local ok,reason=M.openGate(); M.refreshPanel(ok and "等待进入战斗，最多 15 秒" or reason) end)
-  button("关闭门禁",350,-174,130,function() local ok,reason=M.closeGate(); M.refreshPanel(ok and "门禁已关闭，意图保留" or reason) end)
-  label(panel,"按键捕获",18,-220,160)
-  label(panel,"单击输入框后直接按目标键，可带 Ctrl、Alt 或 Shift；修改在战斗结束后应用。",18,-244,520)
-  M.panelKeys={}
-  local entries={{"启停","intent",18,-280},{"开门","open",270,-280},{"关门","close",18,-340}}
-  for _,entry in ipairs(entries) do
-   local title,name,x,y=unpack(entry); label(panel,title,x,y,90)
-   local edit=CreateFrame("EditBox",nil,panel,"InputBoxTemplate"); edit:SetSize(120,28); edit:SetPoint("TOPLEFT",panel,"TOPLEFT",x+88,y+5)
-   edit:SetAutoFocus(false); edit:SetText(M.state[keyFields[name]] or ""); edit:SetScript("OnKeyDown",function(self,key)
-    if type(self.SetPropagateKeyboardInput)~="function" then M.refreshPanel("客户端不支持安全按键捕获"); return end
-    self:SetPropagateKeyboardInput(false)
-    if key=="ESCAPE" then self:ClearFocus(); return end
-    if key=="CTRL" or key=="ALT" or key=="SHIFT" or key=="LCTRL" or key=="RCTRL" or key=="LALT" or key=="RALT" or key=="LSHIFT" or key=="RSHIFT" then return end
-    local modifiers={}
-    for _,item in ipairs({{"IsControlKeyDown","CTRL"},{"IsAltKeyDown","ALT"},{"IsShiftKeyDown","SHIFT"}}) do
-     if type(_G[item[1]])=="function" then local ok,value=pcall(_G[item[1]]); if ok and public(value,"boolean")==true then modifiers[#modifiers+1]=item[2] end end
-    end
-    modifiers[#modifiers+1]=key; self:SetText(table.concat(modifiers,"-")); self:ClearFocus()
-   end)
-   local saveButton=CreateFrame("Button",nil,panel,"UIPanelButtonTemplate"); saveButton:SetSize(76,28); saveButton:SetPoint("LEFT",edit,"RIGHT",8,0); saveButton:SetText("保存"); saveButton:SetScript("OnClick",function()
-    local ok,reason=M.setKey(name,edit:GetText()); M.refreshPanel(ok and reason or "未更改："..tostring(reason))
-   end)
-   M.panelKeys[name]=edit
-  end
-  label(panel,"半自动触发键（仅限游戏中未绑定的字母／数字／F1–F12）",18,-390,360)
-  local semiEdit=CreateFrame("EditBox",nil,panel,"InputBoxTemplate"); semiEdit:SetSize(86,28); semiEdit:SetPoint("TOPLEFT",panel,"TOPLEFT",18,-415)
-  semiEdit:SetAutoFocus(false); semiEdit:SetText(M.state.semiKey or "")
-  semiEdit:SetScript("OnKeyDown",function(self,key)
+  M.panelChecks=M.panelChecks or {}; M.panelChecks[key]=item; return item
+ end
+ M.panelStatus=label(root,"",0,-4,700)
+ M.panelDetails=label(root,"",0,-54,700)
+ checkbox("允许 TEK 派发","permission",0,-80)
+ checkbox("输出 Format 10 AP 信号","signal",280,-80)
+ checkbox("自动启动（自动模式）","autoStart",0,-108)
+ button("切换运行模式",280,-108,132,function()
+  local order={"auto","manual","stop","semi"}; local i=1
+  for n,v in ipairs(order) do if M.state.mode==v then i=n end end
+  local ok,reason=M.set("mode",order[i%#order+1]); M.refreshPanel(ok and "运行模式已更新" or reason)
+ end)
+ button("开始派发",0,-140,116,function() M.startFromHUD() end)
+ button("停止派发",124,-140,116,function() M.stopFromHUD() end)
+ button("打开门禁",248,-140,116,function() local ok,reason=M.openGate(); M.refreshPanel(ok and M.openGateMessage() or reason) end)
+ button("关闭门禁",372,-140,116,function() local ok,reason=M.closeGate(); M.refreshPanel(ok and "门禁已关闭，运行意图保留" or reason) end)
+ label(root,"派发快捷键（单击输入框后按键；可带 Ctrl、Alt 或 Shift）",0,-176,700)
+ M.panelKeys={}
+ local entries={{"启停","intent",0},{"开门","open",240},{"关门","close",480}}
+ for _,entry in ipairs(entries) do
+  local title,name,x=unpack(entry); label(root,title,x,-198,70)
+  local edit=CreateFrame("EditBox",nil,root,"InputBoxTemplate"); edit:SetSize(132,28); edit:SetPoint("TOPLEFT",root,"TOPLEFT",x,-218); edit:SetAutoFocus(false); setFontSize(edit,14)
+  edit:SetScript("OnKeyDown",function(self,key)
    if type(self.SetPropagateKeyboardInput)~="function" then M.refreshPanel("客户端不支持安全按键捕获"); return end
    self:SetPropagateKeyboardInput(false)
    if key=="ESCAPE" then self:ClearFocus(); return end
    if key=="CTRL" or key=="ALT" or key=="SHIFT" or key=="LCTRL" or key=="RCTRL" or key=="LALT" or key=="RALT" or key=="LSHIFT" or key=="RSHIFT" then return end
-   self:SetText(key); self:ClearFocus()
+   local modifiers={}
+   for _,item in ipairs({{"IsControlKeyDown","CTRL"},{"IsAltKeyDown","ALT"},{"IsShiftKeyDown","SHIFT"}}) do
+    if type(_G[item[1]])=="function" then local ok,value=pcall(_G[item[1]]); if ok and public(value,"boolean")==true then modifiers[#modifiers+1]=item[2] end end
+   end
+   modifiers[#modifiers+1]=key; self:SetText(table.concat(modifiers,"-")); self:ClearFocus()
   end)
-  local semiSave=CreateFrame("Button",nil,panel,"UIPanelButtonTemplate"); semiSave:SetSize(76,28); semiSave:SetPoint("LEFT",semiEdit,"RIGHT",8,0); semiSave:SetText("保存"); semiSave:SetScript("OnClick",function()
-   local ok,reason=M.setSemiKey(semiEdit:GetText()); M.refreshPanel(ok and reason or "未更改："..tostring(reason))
+  local saveButton=button("保存",x+140,-218,68,function()
+   local ok,reason=M.setKey(name,edit:GetText()); M.refreshPanel(ok and reason or "未更改："..tostring(reason))
   end)
-  local semiClear=CreateFrame("Button",nil,panel,"UIPanelButtonTemplate"); semiClear:SetSize(68,28); semiClear:SetPoint("LEFT",semiSave,"RIGHT",8,0); semiClear:SetText("清除"); semiClear:SetScript("OnClick",function()
-   local ok,reason=M.setSemiKey(""); M.refreshPanel(ok and reason or "未更改："..tostring(reason))
-  end)
-  M.panelSemiKey=semiEdit; M.panelSemiClear=semiClear
-  label(panel,"按下即授权一次，抬起后保留 250 毫秒宽限；触发键不覆盖游戏绑定。",282,-415,250)
-  label(panel,"状态颜色只表示运行意图与门禁，不表示已经发键。",18,-465,520)
-  button("打开状态与观察管理",18,-500,220,function()
-   if not lab.ObservationPanel then M.refreshPanel("观察配置界面不可用"); return end
-   panel:Hide(); lab.ObservationPanel.open("overview",function() panel:Show(); M.refreshPanel() end)
-  end)
-  panel:SetScript("OnShow",function() M.refreshPanel() end)
+  M.panelKeys[name]=edit
  end
- M.refreshPanel(); M.panel:Show()
+ label(root,"半自动触发键（仅限未绑定的字母、数字或 F1–F12）",0,-254,390)
+ local semiEdit=CreateFrame("EditBox",nil,root,"InputBoxTemplate"); semiEdit:SetSize(104,28); semiEdit:SetPoint("TOPLEFT",root,"TOPLEFT",0,-276); semiEdit:SetAutoFocus(false); setFontSize(semiEdit,14)
+ semiEdit:SetScript("OnKeyDown",function(self,key)
+  if type(self.SetPropagateKeyboardInput)~="function" then M.refreshPanel("客户端不支持安全按键捕获"); return end
+  self:SetPropagateKeyboardInput(false)
+  if key=="ESCAPE" then self:ClearFocus(); return end
+  if key=="CTRL" or key=="ALT" or key=="SHIFT" or key=="LCTRL" or key=="RCTRL" or key=="LALT" or key=="RALT" or key=="LSHIFT" or key=="RSHIFT" then return end
+  self:SetText(key); self:ClearFocus()
+ end)
+ M.panelSemiKey=semiEdit
+ M.panelSemiSave=button("保存",112,-276,68,function() local ok,reason=M.setSemiKey(semiEdit:GetText()); M.refreshPanel(ok and reason or "未更改："..tostring(reason)) end)
+ M.panelSemiClear=button("清除",188,-276,68,function() local ok,reason=M.setSemiKey(""); M.refreshPanel(ok and reason or "未更改："..tostring(reason)) end)
+ label(root,"按下触发一次；抬起后250毫秒宽限，不覆盖游戏绑定。",272,-280,420)
+ M.panelHUDCheck=checkbox("显示游戏内启停 HUD","hudVisible",0,-316)
+ -- HUD显示设置不进入运行控制协议，也不改变派发意图或门禁。
+ M.panelHUDCheck:SetScript("OnClick",function(self)
+  local ok,reason=M.setHUDVisible(self:GetChecked()==true); M.refreshPanel(ok and "HUD显示设置已保存" or reason)
+ end)
+ M.panelHUDLock=button("锁定 HUD 位置",280,-316,128,function()
+  local locked=not (M.hudPrefs and M.hudPrefs.locked)
+  local ok,reason=M.setHUDLocked(locked); M.refreshPanel(ok and (locked and "HUD位置已锁定" or "HUD可拖动") or reason)
+ end)
+ button("恢复默认 HUD 位置",416,-316,176,function() local ok,reason=M.resetHUDPosition(); M.refreshPanel(ok and "HUD已移至右下角默认位置" or reason) end)
+ M.panelMessage=label(root,"",0,-354,700)
+ label(root,"状态只表明游戏端意图与门禁；实际派发仍需有效AP、新鲜数据、前台及输入保护复核。",0,-388,700)
+ M.refreshPanel(); return root
+end
+function M.openPanel()
+ if not M.state then print("TEF Format 10：游戏端控制尚未初始化。"); return false end
+ if lab.ObservationPanel and lab.ObservationPanel.open then return lab.ObservationPanel.open("controls") end
+ print("TEF Format 10：运行设置页不可用。"); return false
 end
 function M.refreshPanel(message)
- if not M.panel or not M.state then return end
- for key,check in pairs(M.panelChecks or {}) do check:SetChecked(M.state[key]==true) end
- for name,edit in pairs(M.panelKeys or {}) do edit:SetText(M.state[keyFields[name]] or "") end
- if M.panelSemiKey then M.panelSemiKey:SetText(M.state.semiKey or "") end
- local modeName=({auto="自动",manual="手动",stop="停止",semi="半自动"})[M.state.mode] or "未知"
- local gateName=({[0]="关闭",[1]="放行",[2]="等待进入战斗"})[M.state.gate] or "未知"
- local status=string.format("模式：%s · 意图：%s · 门禁：%s · 许可：%s · AP信号：%s\n快捷键：启停 %s / 开门 %s / 关门 %s · %s",
-  modeName,M.state.intent and "开启" or "关闭",gateName,M.state.permission and "开启" or "关闭",M.state.signal and "开启" or "关闭",
-  M.state.intentKey~="" and M.state.intentKey or "未设置",M.state.openKey~="" and M.state.openKey or "未设置",
-  M.state.closeKey~="" and M.state.closeKey or "未设置",message or M.keyStatus or (M.pendingKeys and "快捷键待应用" or "快捷键已应用"))
- local semiStatus=M.state.semiKey=="" and "未设置" or M.semiKeyReady and "可用" or (M.semiKeyReason or "绑定状态未知")
- M.panelStatus:SetText(status.."\n半自动触发键："..(M.state.semiKey~="" and M.state.semiKey or "未设置").."（"..semiStatus.."）")
+ if M.state then
+  for key,check in pairs(M.panelChecks or {}) do
+   local value=key=="hudVisible" and M.hudPrefs and M.hudPrefs.visible or M.state[key]==true
+   check:SetChecked(value==true)
+  end
+  for name,edit in pairs(M.panelKeys or {}) do
+   if type(edit.HasFocus)~="function" or not edit:HasFocus() then edit:SetText(M.state[keyFields[name]] or "") end
+  end
+  if M.panelSemiKey and (type(M.panelSemiKey.HasFocus)~="function" or not M.panelSemiKey:HasFocus()) then M.panelSemiKey:SetText(M.state.semiKey or "") end
+  local modeName=({auto="自动",manual="手动",stop="停止",semi="半自动"})[M.state.mode] or "未知"
+  local gateName=({[0]="关闭",[1]="放行",[2]="等待战斗"})[M.state.gate] or "未知"
+  local status=string.format("模式：%s · 意图：%s · 门禁：%s · 游戏端许可：%s · AP信号：%s",
+   modeName,M.state.intent and "开启" or "关闭",gateName,M.state.permission and "开启" or "关闭",M.state.signal and "开启" or "关闭")
+  local semiStatus=M.state.semiKey=="" and "未设置" or M.semiKeyReady and "可用" or (M.semiKeyReason or "绑定状态未知")
+  if M.panelStatus then M.panelStatus:SetText(status) end
+  if M.panelDetails then M.panelDetails:SetText("启停 "..(M.state.intentKey~="" and M.state.intentKey or "未设置")..
+   " · 开门 "..(M.state.openKey~="" and M.state.openKey or "未设置").." · 关门 "..(M.state.closeKey~="" and M.state.closeKey or "未设置")..
+   " · 半自动 "..(M.state.semiKey~="" and M.state.semiKey or "未设置").."（"..semiStatus.."） · "..
+   (M.keyStatus or (M.pendingKeys and "快捷键待应用" or "快捷键已应用"))) end
+  if M.panelMessage then M.panelMessage:SetText(message or "") end
+  if M.panelHUDLock then M.panelHUDLock:SetText(M.hudPrefs and M.hudPrefs.locked and "解锁 HUD 位置" or "锁定 HUD 位置") end
+ end
+ if M.hud then M.refreshHUD(message) end
 end
 function M.update()
  local s=M.state
@@ -378,7 +565,9 @@ function M.update()
  if type(GetTime)=="function" then local ok,value=pcall(GetTime); if ok then now=public(value,"number") end end
  if combat==nil or now==nil then return end
  if M.pendingKeys and (not M.lastKeyAttempt or now-M.lastKeyAttempt>=1) then M.lastKeyAttempt=now; M.retryKeys() end
- if s.gate==2 then
+  if s.gate==2 and s.mode=="manual" then
+   M.set("gate",s.intent and s.permission and s.signal and 1 or 0)
+  elseif s.gate==2 then
   if combat then M.set("gate",1)
   elseif M.gateOpenedAt and now>=M.gateOpenedAt and now-M.gateOpenedAt>=15 then
    M.set("gate",0); M.set("intent",false)
@@ -447,12 +636,26 @@ function M.command(args)
   local ok,reason=M.setSemiKey(key); print("TEF Format 10："..(ok and reason or "半自动键未更改："..reason)); return
  end
  if action=="gate" and key=="open" then
-  local ok,reason=M.openGate(); print("TEF Format 10："..(ok and "开门意图已开启，等待最多15秒进入战斗。" or reason)); return
+  local ok,reason=M.openGate(); print("TEF Format 10："..(ok and M.openGateMessage() or reason)); return
  end
  if action=="gate" and key=="close" then
   local ok,reason=M.closeGate(); print("TEF Format 10："..(ok and "派发门禁已关闭，运行意图保留。" or reason)); return
  end
  print("TEF Format 10：control status|permission on/off|signal on/off|mode auto/manual/stop/semi|autostart on/off|intent on/off/toggle|gate open/close|bind intent/open/close 按键|unbind intent/open/close|semi 按键")
+end
+function M.hudCommand(args)
+ local action=tostring(args or ""):match("^%s*(%S*)") or ""
+ if action=="show" then local ok,reason=M.setHUDVisible(true); print("TEF Format 10："..(ok and "游戏内启停 HUD 已显示。" or reason)); return ok,reason end
+ if action=="hide" then local ok,reason=M.setHUDVisible(false); print("TEF Format 10："..(ok and "游戏内启停 HUD 已隐藏。" or reason)); return ok,reason end
+ if action=="toggle" then local visible=not (M.hudPrefs and M.hudPrefs.visible); local ok,reason=M.setHUDVisible(visible); print("TEF Format 10："..(ok and (visible and "游戏内启停 HUD 已显示。" or "游戏内启停 HUD 已隐藏。") or reason)); return ok,reason end
+ if action=="lock" or action=="unlock" then
+  local locked=action=="lock"; local ok,reason=M.setHUDLocked(locked)
+  print("TEF Format 10："..(ok and (locked and "HUD位置已锁定。" or "HUD已解锁，可拖动顶部标题移动。") or reason)); return ok,reason
+ end
+ if action=="reset" then local ok,reason=M.resetHUDPosition(); print("TEF Format 10："..(ok and "HUD已恢复右下角默认位置。" or reason)); return ok,reason end
+ local visible=M.hudPrefs and M.hudPrefs.visible
+ local locked=M.hudPrefs and M.hudPrefs.locked
+ print("TEF Format 10：启停 HUD "..(visible and "显示" or "隐藏").." · 位置"..(locked and "已锁定" or "可拖动").."。命令：runtime hud show|hide|toggle|lock|unlock|reset")
 end
 for _,pair in ipairs({{"TEF10_TOGGLE_INTENT","intent"},{"TEF10_OPEN_GATE","open"},{"TEF10_CLOSE_GATE","close"}}) do
  _G["BINDING_NAME_"..pair[1]]=pair[2]=="intent" and "TEF Next：切换派发意图" or pair[2]=="open" and "TEF Next：打开派发门禁" or "TEF Next：关闭派发门禁"

@@ -27,14 +27,27 @@ def test_priority_preview_selects_first_explicitly_satisfied_spell():
     assert [row['result'] for row in result['rows']]==[False,True,True]
 
 
-def test_priority_preview_blocks_lower_candidate_when_higher_row_is_unknown():
+def test_priority_preview_continues_to_lower_candidate_when_higher_row_is_unknown():
     rows={1:{'spellID':101,'strategies':{1:{'mode':'use','conditions':{1:{'kind':'cdmBuff','spellID':999,'value':False}}}}},
           2:{'spellID':102}}
     result=preview_priority(rows,fields([spell(101,1),spell(102,2)]),5.1)
-    assert result['candidate'] is None, result
-    assert result['status']=='UNKNOWN' and '更高优先级' in result['reason']
+    assert result['candidate']['index']==2, result
+    assert result['status']=='CANDIDATE'
     assert result['rows'][0]['result'] is None
     assert result['rows'][0]['reason']
+
+def test_priority_preview_uses_cdm_observation_by_exact_identity_not_action_spell():
+    condition={'kind':'cdmBuff','value':True,'cooldownID':400647,'cdmCategory':2}
+    rows={1:{'spellID':1240047,'strategies':{1:{'mode':'use','conditions':{1:condition}}}},
+          2:{'spellID':1239700,'strategies':{1:{'mode':'use','conditions':{1:condition}}}}}
+    observed=fields([spell(1240047,1),spell(1239700,2)])
+    observed.update({'配置观察质量':'VALID','配置观察诊断':{'revision':3,'total':1},
+        '配置观察':[{'kind':'cdm','index':1,'revision':3,'flags':2,'cooldownID':400647,
+                      'spellID':None,'enabled':True,'value':True,'quality':'PUBLIC','observed_at':5.0}]})
+    result=preview_priority(rows,observed,5.1)
+    assert result['status']=='CANDIDATE',result
+    assert result['candidate']['index']==1 and result['candidate']['spellID']==1240047
+    assert [row['result'] for row in result['rows']]==[True,True]
 
 
 def test_priority_preview_does_not_guess_duplicate_actions_or_key_conflicts():
@@ -45,15 +58,16 @@ def test_priority_preview_does_not_guess_duplicate_actions_or_key_conflicts():
     assert '冲突' in result['rows'][1]['reason']
 
 
-def test_priority_preview_requires_target_identity_for_group_and_accepts_edge_trigger():
+def test_priority_preview_preserves_unknown_group_diagnostic_then_checks_lower_edge_trigger():
     rows={1:{'spellID':101,'group':{'name':'G','rounds':1,'steps':{1:{'spellID':101}},
                                      'maintain':False,'adoptCurrentCast':False,'exit':'next'}},
           2:{'spellID':102,'behavior':{'trigger':'edge'}}}
     observed=fields([spell(101,1),spell(102,2)])
     observed.update({'采集帧身份':{'session':1},'施法事件观察':{'身份版本':2,'序号':1,'事件':[]}})
     result=preview_priority(rows,observed,5.1)
-    assert result['status']=='UNKNOWN' and result['candidate'] is None
+    assert result['status']=='CANDIDATE' and result['candidate']['index']==2
     assert '目标代次未知' in result['rows'][0]['reason']
+    assert result['rows'][0]['result'] is None
     assert result['rows'][1]['result'] is True
 
 def test_priority_preview_selects_group_waiting_for_matching_adopted_cast():
@@ -169,23 +183,38 @@ def test_priority_preview_consumes_repeat_count_only_from_confirmed_progress():
     assert after_two['candidate']['index']==2
     assert after_two['rows'][0]['reason']=='本方案使用次数已完成'
     invalid=preview_priority(rows,fields(actions),5.1,runtime_state={'priority_usage_counts':{1:-1}})
-    assert invalid['candidate'] is None and invalid['status']=='UNKNOWN' and invalid['rows'][0]['result'] is None
+    assert invalid['candidate']['index']==2 and invalid['status']=='CANDIDATE'
+    assert invalid['rows'][0]['result'] is None
 
-def test_priority_preview_obeys_unavailable_skip_and_waits_when_it_is_off():
+def test_priority_preview_continues_after_known_unavailability_regardless_of_sequence_skip_flag():
     rows={1:{'spellID':101,'skipUnavailable':False},2:{'spellID':102}}
     actions=[spell(101,1,usable=False),spell(102,2)]
-    blocked=preview_priority(rows,fields(actions),5.1)
-    assert blocked['candidate'] is None and blocked['status']=='BLOCKED'
-    assert '未启用不可用跳过' in blocked['rows'][0]['reason']
+    without_sequence_skip=preview_priority(rows,fields(actions),5.1)
+    assert without_sequence_skip['candidate']['index']==2
+    assert without_sequence_skip['rows'][0]['result'] is False
+    assert '技能当前不可用' in without_sequence_skip['rows'][0]['reason']
     rows[1]['skipUnavailable']=True
-    skipped=preview_priority(rows,fields(actions),5.1)
-    assert skipped['candidate']['index']==2
-    assert '已按不可用跳过' in skipped['rows'][0]['reason']
+    with_sequence_skip=preview_priority(rows,fields(actions),5.1)
+    assert with_sequence_skip['candidate']['index']==2
+
+def test_priority_preview_falls_through_when_group_step_is_waiting_on_cooldown():
+    group={'name':'冷却组','rounds':1,'steps':{1:{'spellID':101,'skipUnavailable':False}},
+           'maintain':False,'adoptCurrentCast':False,'exit':'next'}
+    rows={1:{'spellID':101,'group':group},2:{'spellID':102}}
+    actions=[spell(101,1,cooldown_ready=False),spell(102,2)]
+    observed=fields(actions)
+    observed.update({'采集帧身份':{'session':1,'tick':1,'observed_at':5.0},
+                     '施法事件观察':{'身份版本':2,'序号':1,'事件':[]},'目标代次':1})
+    result=preview_priority(rows,observed,5.1)
+    assert result['status']=='CANDIDATE' and result['candidate']['index']==2
+    assert result['rows'][0]['result'] is False
+    assert '技能不可用且未启用跳过' in result['rows'][0]['reason']
 
 def test_priority_preview_keeps_target_usage_unknown_without_exact_target_identity():
     rows={1:{'spellID':101,'usagePolicy':'target'},2:{'spellID':102}}
     result=preview_priority(rows,fields([spell(101,1),spell(102,2)]),5.1)
-    assert result['candidate'] is None and result['status']=='UNKNOWN'
+    assert result['candidate']['index']==2 and result['status']=='CANDIDATE'
+    assert result['rows'][0]['result'] is None
     assert '精确目标身份' in result['rows'][0]['reason']
 
 
@@ -204,11 +233,12 @@ def test_combat_usage_waits_outside_combat_then_uses_repeat_count_inside_combat(
     assert second['candidate']['index']==2
 
 
-def test_combat_usage_unknown_blocks_lower_priority_candidate():
+def test_combat_usage_unknown_is_diagnosed_and_lower_priority_is_checked():
     rows={1:{'spellID':101,'usagePolicy':'combat'},2:{'spellID':102}}
     observed=fields([spell(101,1),spell(102,2)]); observed['战斗']=255
     result=preview_priority(rows,observed,5.1)
-    assert result['candidate'] is None and result['status']=='UNKNOWN'
+    assert result['candidate']['index']==2 and result['status']=='CANDIDATE'
+    assert result['rows'][0]['result'] is None
     assert '战斗状态未知' in result['rows'][0]['reason']
 
 
@@ -226,11 +256,13 @@ def test_priority_preview_rejects_stale_or_malformed_observation():
     assert preview_priority([],fields([]),5.1)['status']=='UNKNOWN'
 
 
-def test_priority_preview_treats_public_cooldown_as_unavailable():
+def test_priority_preview_continues_after_public_cooldown():
     rows={1:{'spellID':101,'skipUnavailable':False},2:{'spellID':102}}
     actions=[spell(101,1,cooldown_ready=False),spell(102,2)]
     result=preview_priority(rows,fields(actions),5.1)
-    assert result['status']=='BLOCKED' and result['candidate'] is None
+    assert result['status']=='CANDIDATE' and result['candidate']['index']==2
+    assert result['rows'][0]['result'] is False
+    assert '技能冷却中' in result['rows'][0]['reason']
     rows[1]['skipUnavailable']=True
     result=preview_priority(rows,fields(actions),5.1)
     assert result['status']=='CANDIDATE' and result['candidate']['index']==2

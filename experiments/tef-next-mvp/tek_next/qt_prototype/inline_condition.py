@@ -2,9 +2,9 @@
 import copy
 from PySide6.QtWidgets import QComboBox, QFormLayout, QLabel, QLineEdit, QWidget
 from strategy_validation import clean_condition
-from .condition_dialog import KINDS, NUMERIC, GROUPS
+from .condition_dialog import KINDS, NUMERIC, GROUPS, CDM_CATEGORIES
 
-EDITABLE={'kind','value','min','max','spellID','target','radius','control'}
+EDITABLE={'kind','value','min','max','spellID','cooldownID','cdmCategory','target','radius','control'}
 
 class InlineCondition(QWidget):
     def __init__(self,condition,commit,parent=None):
@@ -24,8 +24,10 @@ class InlineCondition(QWidget):
         self.radius=self._choice(form,'radius','范围',[(str(n)+' 码',n) for n in (5,10,20,25,30,35,40)])
         self.target=self._choice(form,'target','目标',[('敌对','enemy'),('友方','friendly'),('自身','self'),('无目标','none'),('中立','neutral')])
         self.control=self._choice(form,'control','失控类型',[('任意','any'),('昏迷','stun'),('恐惧','fear'),('迷惑','confuse')])
-        self.identity=self._line(form,'spellID','观察技能 ID','留空使用当前技能')
-        for key,widget in (('value',self.value),('min',self.minimum),('max',self.maximum),('radius',self.radius),('target',self.target),('control',self.control),('spellID',self.identity)):
+        self.identity=self._line(form,'spellID','旧式观察 SpellID','与派发技能分开')
+        self.cooldown_id=self._line(form,'cooldownID','CDM 冷却 ID','精确 CDM 观察项 ID')
+        self.cdm_category=self._choice(form,'cdmCategory','CDM 分类',CDM_CATEGORIES)
+        for key,widget in (('value',self.value),('min',self.minimum),('max',self.maximum),('radius',self.radius),('target',self.target),('control',self.control),('spellID',self.identity),('cooldownID',self.cooldown_id),('cdmCategory',self.cdm_category)):
             source_key='min' if key=='min' else 'max' if key=='max' else key
             if isinstance(widget,QLineEdit):
                 if condition.get(source_key) is not None: widget.setText(str(condition[source_key]))
@@ -42,9 +44,15 @@ class InlineCondition(QWidget):
 
     def _show_fields(self,kind):
         numeric=kind in NUMERIC
+        is_cdm=kind in ('cdmCooldown','cdmBuff')
+        same_kind=kind==self.condition.get('kind')
+        legacy_id=(kind in ('auraPresence','learned','succeeded') or
+                   is_cdm and same_kind and self.condition.get('spellID') is not None)
+        direct_id=is_cdm and (not same_kind or self.condition.get('cooldownID') is not None or self.condition.get('spellID') is None)
         visible={self.value:kind not in NUMERIC and kind!='targetType',self.minimum:numeric,self.maximum:numeric,
             self.radius:kind=='nearbyEnemies',self.target:kind=='targetType',
-            self.control:kind=='lossOfControl',self.identity:kind in ('cdmCooldown','cdmBuff','learned','succeeded')}
+            self.control:kind=='lossOfControl',self.identity:legacy_id,
+            self.cooldown_id:direct_id,self.cdm_category:direct_id}
         for widget,show in visible.items():
             widget.setVisible(show); label=self.form.labelForField(widget)
             if label: label.setVisible(show)
@@ -54,7 +62,7 @@ class InlineCondition(QWidget):
         if kind not in KINDS: return
         if not self._loading and kind!=self.current_kind:
             self.current_kind=kind
-            self.minimum.clear(); self.maximum.clear(); self.identity.clear()
+            self.minimum.clear(); self.maximum.clear(); self.identity.clear(); self.cooldown_id.clear(); self.cdm_category.setCurrentIndex(-1)
             for widget in (self.value,self.radius,self.target,self.control): widget.setCurrentIndex(-1)
             self.message.setText('已选择新条件类型；请设置该条件所需参数。')
         self._show_fields(kind)

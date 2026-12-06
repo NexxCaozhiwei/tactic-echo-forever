@@ -36,6 +36,10 @@ def check(row,action,state,index=None):
     for key in ('known','usable','power_ok','in_range','loss_control_clear'):
         if key=='in_range' and row.get('spellID')==6603: continue
         value=action.get(key)
+        # 无目标时，客户端范围查询通常返回 UNKNOWN。范围条件若由用户显式加入，
+        # 已在 evaluate_row 中保持 UNKNOWN；这里只跳过默认自动目标的无目标测距。
+        if key=='in_range' and value is None and state.get('target_type')=='none' and row.get('targetMode','auto')=='auto':
+            continue
         if value is False: return False
         if value is not True: unknown=True
     moving=row.get('moving','any')

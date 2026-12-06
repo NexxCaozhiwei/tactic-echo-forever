@@ -65,7 +65,7 @@ def validate_plan(value):
                         kind=condition.get('kind')
                         if kind not in CONDITION_KINDS|{'internalCooldown','rangedEnemies'}: raise ValueError('包含已删除或未知条件，请使用实验方案包保留')
                         if kind=='rangedEnemies': raise ValueError('原版会改写旧人数条件，请使用实验JSON保留')
-                        allowed={'kind','threshold'} if kind=='internalCooldown' else {'kind','target'} if kind=='targetType' else {'kind','min','max','op','threshold'} if kind=='distance' else {'kind','min','max','radius'} if kind=='nearbyEnemies' else {'kind','min','max'} if kind in ('arcaneBlastStacks','comboPoints','enemies') else {'kind','value','control'} if kind=='lossOfControl' else {'kind','value','spellID'} if kind in ('cdmCooldown','cdmBuff','learned','succeeded') else {'kind','value'}
+                        allowed={'kind','threshold'} if kind=='internalCooldown' else {'kind','target'} if kind=='targetType' else {'kind','min','max','op','threshold'} if kind=='distance' else {'kind','min','max','radius'} if kind=='nearbyEnemies' else {'kind','min','max'} if kind in ('arcaneBlastStacks','comboPoints','enemies') else {'kind','value','control'} if kind=='lossOfControl' else {'kind','value','spellID'} if kind in ('cdmCooldown','cdmBuff','auraPresence','learned','succeeded') else {'kind','value'}
                         if set(condition)-allowed: raise ValueError('原版会清理条件中的附加字段，请使用实验JSON保留')
                         if kind=='internalCooldown':
                             n=condition.get('threshold')

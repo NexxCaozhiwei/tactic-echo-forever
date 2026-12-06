@@ -40,7 +40,9 @@ class ProjectTransferActions:
         try: self.workspace.import_tef(path); self.history.clear(); self.future.clear(); self.refresh_plans(); self.statusBar().showMessage('已只读导入原版 TEF_DB；请另存为 Qt 独立工作区。',7000)
         except (ValueError,OSError,TypeError) as e: QMessageBox.warning(self,'导入失败',str(e))
     def save(self):
-        try: self.workspace.save(); self.statusBar().showMessage('已保存 Qt 独立工作区',5000)
+        try:
+            self.workspace.save(); self.refresh_rows()
+            self.statusBar().showMessage('已保存 Qt 独立工作区',5000)
         except (ValueError,OSError,TypeError) as e: QMessageBox.warning(self,'保存失败',str(e))
     def load_assets(self):
         path,_=QFileDialog.getOpenFileName(self,'选择实验资源清单','','Lua 配置 (*.lua)')

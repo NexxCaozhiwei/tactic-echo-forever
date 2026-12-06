@@ -2,7 +2,7 @@
 import copy
 from binding_codes import binding_from_token
 from offline_priority import check as check_row
-from maintenance_preview import evaluate_row
+from maintenance_preview import cdm_state, evaluate_row
 from plan_model import sequence
 from strategy_preview import action_public_state, public_state
 from trigger_policy import TriggerPolicyState
@@ -37,6 +37,13 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
     state=public_state(fields,now)
     if state is None: return {'status':'UNKNOWN','reason':'等待有效且新鲜的 Format 10 公开帧','candidate':None,'rows':[]}
     if not isinstance(fields,dict): return {'status':'UNKNOWN','reason':'观察字段未知','candidate':None,'rows':[]}
+    # APL 与增益维护复用同一份已分页、带代次的 CDM 观察；不能只在维护链路注入 CDM。
+    metadata=fields.get('配置观察诊断'); records=fields.get('配置观察')
+    if (fields.get('配置观察质量')=='VALID' and isinstance(metadata,dict)
+            and type(metadata.get('total')) is int and type(metadata.get('revision')) is int
+            and isinstance(records,(list,tuple)) and len(records)==metadata['total']
+            and all(isinstance(item,dict) and item.get('revision')==metadata['revision'] for item in records)):
+        state.update(cdm_state(records,now,expected_total=metadata['total'],public_only=True))
     state['read_only']=True; state['engine_available']=False
     if isinstance(runtime_state,dict): state.update(runtime_state)
     trigger_policy = trigger_policy if isinstance(trigger_policy, TriggerPolicyState) else TriggerPolicyState()
@@ -47,7 +54,7 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
     for action in actions:
         if isinstance(action,dict) and action.get('kind')=='spell' and type(action.get('id')) is int:
             by_spell.setdefault(action['id'],[]).append(action)
-    trace=[]; candidate=None; unknown=[]; blocked=[]
+    trace=[]; candidate=None; unknown=[]
     for index,row in sorted(rows.items()):
         if not isinstance(row,dict):
             trace.append({'index':index,'result':None,'reason':'条目格式未知'}); unknown.append(index); continue
@@ -149,7 +156,6 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
                 item={'index':index,'spellID':sid,'result':False,'reason':group_reason or '技能组当前没有可执行步骤'}
             elif group_status=='WAIT':
                 item={'index':index,'spellID':sid,'result':False,'reason':group_reason or '技能组步骤不可用，等待'}
-                blocked.append(index)
             else:
                 item={'index':index,'spellID':sid,'result':None,'reason':group_reason or '技能组策略或公开状态未知'}
                 unknown.append(index)
@@ -180,15 +186,12 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
         if unavailable is None and normalized.get('cooldown_active') is True:
             unavailable='技能冷却中'
         if strategy_result is True and unavailable:
-            if row.get('skipUnavailable',False) is True:
-                outcome=False
-            elif row.get('skipUnavailable',False) is False:
-                outcome=False; blocked.append(index)
-                reason='策略已满足，但%s且未启用不可用跳过' % unavailable
-            else:
-                outcome=None; reason='不可用跳过设置未知'
+            # 原版 APL 按序扫描规则：单项公开资格不满足时继续评估下一项。
+            # skipUnavailable 属于固定序列语义，不改变优先级推荐语义。
+            outcome=False
+            reason='策略满足，但%s；继续检查下一优先级条目' % unavailable
         elif strategy_result is True and normalized.get('cooldown_active') is None:
-            outcome=None; reason='公开冷却状态未知，阻止候选'
+            outcome=None; reason='公开冷却状态未知；保留未知诊断并继续检查下一项'
         if trigger_allowed is False:
             outcome=False; reason=trigger_reason
         elif trigger_allowed is None:
@@ -200,10 +203,8 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
             outcome=None; reason='候选按键与其他动作冲突'
         else:
             if outcome is True: reason='策略、技能资格及公开状态均满足'
-            elif strategy_result is True and unavailable and row.get('skipUnavailable',False) is False: reason='策略已满足，但%s且未启用不可用跳过' % unavailable
-            elif strategy_result is True and unavailable and row.get('skipUnavailable',False) is True: reason='策略满足；'+unavailable+'；已按不可用跳过继续检查下一项'
-            elif strategy_result is True and unavailable and row.get('skipUnavailable',False) not in (True,False): reason='不可用跳过设置未知'
-            elif strategy_result is True and normalized.get('cooldown_active') is None: reason='公开冷却状态未知，阻止候选'
+            elif strategy_result is True and unavailable: reason='策略满足，但%s；继续检查下一优先级条目' % unavailable
+            elif strategy_result is True and normalized.get('cooldown_active') is None: reason='公开冷却状态未知；保留未知诊断并继续检查下一项'
             elif strategy_result is False: reason=strategy_reason
             elif normalized['known'] is False: reason='技能未学'
             elif normalized['usable'] is False: reason='技能当前不可用'
@@ -223,14 +224,8 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
             unknown.append(index)
             if not reason: reason='技能策略或公开资格未知'
         trace.append(item)
-    if candidate and any(index<candidate['index'] for index in unknown):
-        candidate=None; status='UNKNOWN'; reason='更高优先级条目的状态未知，阻止派发后续条目'
-    elif candidate and any(index<candidate['index'] for index in blocked):
-        candidate=None; status='BLOCKED'; reason='更高优先级条目策略满足，但不可用且未启用跳过'
-    elif candidate:
-        status='CANDIDATE'; reason='找到首个明确满足条件的优先级条目；仍需运行门禁与输入保护'
-    elif blocked:
-        status='BLOCKED'; reason='优先级条目的策略满足，但技能不可用且未启用跳过：'+', '.join(map(str,blocked))
+    if candidate:
+        status='CANDIDATE'; reason='找到首个明确满足策略和公开资格的条目；前序不满足或未知项已保留诊断；仍需运行全局门禁与输入保护'
     elif unknown:
         status='UNKNOWN'; reason='没有明确候选；存在状态未知的条目：'+', '.join(map(str,unknown))
     else:

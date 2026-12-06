@@ -2,7 +2,7 @@ import copy
 import sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tek_next'))
-from maintenance_dispatch import SingleAttempt
+from maintenance_dispatch import SingleAttempt, configured_maintenance
 
 def test_arcane_specialist_scope_preserves_saved_plan():
     from maintenance_dispatch import arcane_only_config
@@ -12,6 +12,14 @@ def test_arcane_specialist_scope_preserves_saved_plan():
     assert list(config['rows'])==[1,2] and scoped['rows'][1]['spellID']==10157
     scoped['rows'][1]['enabled']=False
     assert config['rows'][2]['enabled'] is True
+
+def test_continuous_maintenance_uses_all_saved_rows_in_list_order():
+    config,_,_=data(); config['rows'][2]={'spellID':22783,'enabled':True}
+    selected=configured_maintenance(config)
+    assert list(selected['rows'])==[1,2]
+    assert selected['rows'][1]['spellID']==10157 and selected['rows'][2]['spellID']==22783
+    selected['rows'][1]['enabled']=False
+    assert config['rows'][1]['enabled'] is True
 
 def data():
     config={'enabled':True,'rows':{1:{'spellID':10157,'enabled':True,'strategies':{1:{'mode':'use','conditions':{1:{'kind':'cdmBuff','value':False,'spellID':10157}}}}}}}
@@ -76,6 +84,33 @@ def test_live_dispatch_policy_conditions_use_public_target_and_environment():
         config['rows'][1]['strategies'][1]['conditions'][2]=condition
         run=SingleAttempt(); assert run.arm(config,'MAGE')
         assert run.choose(fields,actions,10.2) is not None, (condition,run.reason)
+
+def test_aura_presence_and_cdm_buff_are_separate_observation_conditions():
+    config,fields,actions=data()
+    row=config['rows'][1]
+    row['strategies'][1]['conditions']={1:{'kind':'auraPresence','value':False,'spellID':10157}}
+    fields['光环观察']=[{'spellID':10157,'condition':'presence','value':False,'source':'NATIVE_VISUAL',
+                         'quality':'OBSERVATION_ONLY','observed_at':10.0}]
+    fields.pop('配置观察质量'); fields.pop('配置观察诊断'); fields.pop('配置观察')
+    run=SingleAttempt(); assert run.arm(config,'MAGE')
+    decision=run.choose(fields,actions,10.2)
+    assert decision and decision.spell_id==10157 and decision.event_baseline==7
+
+    row['strategies'][1]['conditions']={1:{'kind':'cdmBuff','value':False,'spellID':10157}}
+    run=SingleAttempt(); assert run.arm(config,'MAGE')
+    assert run.choose(fields,actions,10.2) is None and '配置分页无效' in run.reason
+
+def test_aura_unknown_identity_quality_or_stale_observation_blocks():
+    from maintenance_preview import aura_presence_state, condition
+    condition_row={'spellID':10157}
+    for record in (
+        {'spellID':10157,'condition':'presence','value':False,'source':'NATIVE_VISUAL','quality':'UNKNOWN','observed_at':10.0},
+        {'spellID':10157,'condition':'presence','value':False,'source':'NATIVE_VISUAL','quality':'OBSERVATION_ONLY','observed_at':9.0},
+        {'spellID':10157,'condition':'threshold','value':False,'source':'NATIVE_VISUAL','quality':'OBSERVATION_ONLY','observed_at':10.0},
+    ):
+        state={'aura_presence':aura_presence_state([record],10.2),'observed_at':10.2}
+        result,reason=condition({'kind':'auraPresence','value':False,'spellID':10157},condition_row,state)
+        assert result is None and '未知' in reason or result is None and '过期' in reason
 
 def test_priority_single_attempt_uses_selected_class_and_public_candidate():
     config,fields,actions=data(); fields['职业']=2
@@ -440,10 +475,11 @@ def test_list_group_stops_prepared_attempt_when_target_or_event_epoch_changes():
     assert run.choose(fields,actions,10.2) is None
     assert run.phase=='STOPPED' and '代次倒退' in run.reason
 
-def test_unknown_higher_priority_does_not_dispatch_lower_priority():
+def test_unknown_higher_priority_row_is_diagnosed_then_lower_candidate_is_selected():
     config,fields,actions=data()
     config['rows']={1:{'spellID':10161,'enabled':True,'strategies':{}},2:config['rows'][1]}
     actions.append({'kind':'spell','id':10161,'key':7})
-    run=SingleAttempt(); assert run.arm(config,'MAGE')
-    assert run.choose(fields,actions,10.2) is None
-    assert '资格未知' in run.reason or '可用性未知' in run.reason
+    fields['动作目录']=actions
+    run=SingleAttempt(); assert run.arm_priority(config['rows'],'MAGE:base')
+    decision=run.choose(fields,actions,10.2)
+    assert decision is not None and decision.spell_id==10157

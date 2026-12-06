@@ -80,6 +80,21 @@ def trace_maintenance(config, class_token, fields, now=None):
                        'binding': binding, 'learned': matches[0].get('learned'),
                        'qualification': qualification, 'action_count': len(matches), 'key': key})
 
+    priority={'status':'NO_CANDIDATE','index':None,'spellID':None,'reason':'没有满足的增益策略'}
+    for item in result:
+        if item.get('status')=='DISABLED': continue
+        if item.get('strategy_result') is False: continue
+        if item.get('strategy_result') is None:
+            priority={'status':'UNKNOWN','index':item.get('index'),'spellID':item.get('spellID'),
+                      'reason':'较高优先级条目状态未知，不能安全跳过：'+item.get('reason','原因未知')}
+            break
+        if item.get('status')=='READY_FOR_GATES':
+            priority={'status':'CANDIDATE','index':item.get('index'),'spellID':item.get('spellID'),
+                      'reason':'按列表优先级选中首个明确满足的条目；仍须通过输入保护门禁'}
+            break
+        priority={'status':item.get('status','UNKNOWN'),'index':item.get('index'),'spellID':item.get('spellID'),
+                  'reason':'首个满足策略的条目尚未通过公开资格、动作目录或按键检查：'+item.get('reason','原因未知')}
+        break
     ready = any(item['status'] == 'READY_FOR_GATES' for item in result)
     unknown = any(item['status'] == 'UNKNOWN' for item in result)
     status = 'READY_FOR_GATES' if ready else 'UNKNOWN' if unknown else 'BLOCKED'
@@ -87,6 +102,7 @@ def trace_maintenance(config, class_token, fields, now=None):
         'status': status,
         'reason': '只读诊断；不代表输入保护通过或派发成功',
         'rows': result,
+        'priority':priority,
         'strategy_status': strategy.get('status'),
         'actions_count': len(actions) if isinstance(actions, list) else None,
     }

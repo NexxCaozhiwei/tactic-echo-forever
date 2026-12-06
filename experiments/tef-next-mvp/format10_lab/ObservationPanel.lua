@@ -191,7 +191,7 @@ local function refreshWorkspacePage(force)
    "",
    "观察配置："..profileCounts(),
    "数据来源：Format10PublicState.collect()；接口失败、受限值及未知均保持“未知”。",
-   "本工作台管理观察与显示；现有运行许可和派发门禁仍由原控制面板管理。",
+   "运行许可、AP信号和门禁可在本设置窗口的“运行”页管理；游戏内 HUD 提供快速启停。",
   }
  elseif activePage=="basic" then
   lines={
@@ -207,13 +207,9 @@ local function refreshWorkspacePage(force)
    "未知编码为 255；未配置、接口不可用或受限值均保持未知。",
   }
  elseif activePage=="controls" then
-  local description=lab.RuntimeControls and lab.RuntimeControls.describe and lab.RuntimeControls.describe() or "运行控制状态未知"
   lines={
-   "运行控制保留在现有控制面板；本页只提供入口，不新增运行或输入逻辑。",
-   "",
-   description,
-   "",
-   "打开控制面板后，仍须遵守原有许可、前台、门禁和数据新鲜度检查。",
+   "下方统一设置运行许可、AP信号、模式、门禁和快捷键。游戏内 HUD 提供快速启停。",
+   "门禁放行不代表 AP 有效、策略满足或按键已发送；TEK 仍会执行自己的保护复核。",
   }
  elseif activePage=="assets" then
   local assets=lab.Format10Assets and lab.Format10Assets.snapshot() or nil
@@ -259,7 +255,11 @@ local function refreshWorkspacePage(force)
  else
   lines={"未知设置页面。"}
  end
+ if activePage=="controls" and lab.RuntimeControls and lab.RuntimeControls.buildInline then
+  window.runtimeControls=lab.RuntimeControls.buildInline(window.pagePanel)
+ end
  window.pageBody:SetText(table.concat(lines,"\n"))
+ if type(window.pageBody.SetHeight)=="function" then window.pageBody:SetHeight(activePage=="controls" and 48 or 340) end
  if window.pageNotice and window.pageNotice:GetText()=="" then
   window.pageNotice:SetText(force and "已刷新当前页。" or "光环和 CDM 编辑仅保存到当前角色；切换页不会自动保存草稿。")
  end
@@ -267,7 +267,9 @@ local function refreshWorkspacePage(force)
   window.pageRefresh:SetText(activePage=="assets" and "刷新资源索引" or "刷新当前页")
   window.pageRefresh:SetShown(activePage~="controls")
  end
- if window.pageRuntime then window.pageRuntime:SetShown(activePage=="overview" or activePage=="controls") end
+ if window.pageRuntime then window.pageRuntime:SetShown(activePage=="overview") end
+ if window.pageNotice then window.pageNotice:SetShown(activePage~="controls") end
+ if window.runtimeControls then window.runtimeControls:SetShown(activePage=="controls") end
 end
 local function queryMatches(query,...)
  if query=="" then return true end
@@ -440,7 +442,10 @@ refresh=function()
  setEditorVisible(editing)
  if window.pagePanel then window.pagePanel:SetShown(not editing) end
  updatePageButtons()
- if not editing then refreshWorkspacePage(); return end
+ if not editing then
+  if window.runtimeControls then window.runtimeControls:SetShown(activePage=="controls") end
+  refreshWorkspacePage(); return
+ end
  kind=activePage
  if window.auraForm then window.auraForm:SetShown(kind=="aura") end
  if window.cdmForm then window.cdmForm:SetShown(kind=="cdm") end
@@ -614,9 +619,8 @@ local function build()
    if window.pageNotice then window.pageNotice:SetText("") end
    refreshWorkspacePage(true)
   end)
-  f.pageRuntime=makeButton(pagePanel,"打开运行控制",176,-566,160,32,function()
-   if lab.RuntimeControls and lab.RuntimeControls.openPanel then lab.RuntimeControls.openPanel()
-   else status("运行控制面板不可用。") end
+  f.pageRuntime=makeButton(pagePanel,"派发设置",176,-566,160,32,function()
+   if P.open then P.open("controls") else status("运行设置页不可用。") end
   end)
   pagePanel:Hide()
  f:Hide(); return f

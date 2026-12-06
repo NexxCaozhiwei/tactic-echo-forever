@@ -126,6 +126,8 @@ SlashCmdList.TEFFORMAT10PROBE=function(message)
  if message=="start" then start(0) elseif message=="live" then start(1) elseif message=="stop" then stop("已关闭。")
  elseif message=="settings" and lab.ObservationPanel then lab.ObservationPanel.open("overview")
  elseif message=="runtime" and lab.RuntimeControls then lab.RuntimeControls.openPanel()
+ elseif message:match("^runtime%s") and lab.RuntimeControls and lab.RuntimeControls.hudCommand then
+  lab.RuntimeControls.hudCommand(message:match("^runtime%s+hud%s*(.*)$") or "")
  elseif (message=="obsui" or message=="observations") and lab.ObservationPanel then lab.ObservationPanel.open("aura")
  elseif message=="cdmui" and lab.ObservationPanel then lab.ObservationPanel.open("cdm")
  elseif message:match("^cdm%s") and lab.Format10CDM then lab.Format10CDM.command(message:match("^cdm%s+(.+)$") or "")
@@ -138,7 +140,7 @@ SlashCmdList.TEFFORMAT10PROBE=function(message)
   lab.Performance.command(message:match("^perf%s+(.+)$") or "")
  elseif message:match("^aura%s") and lab.Format10CDM then lab.Format10CDM.auraCommand(message:match("^aura%s+(.+)$") or "")
  elseif message:match("^control%s") and lab.RuntimeControls then lab.RuntimeControls.command(message:match("^control%s+(.+)$") or "")
- else print("TEF Format 10：/tef10probe start、live、stop、settings、obsui、cdmui、runtime、cdm list、aura list、aura retry、spellbook status、perf start|stop|status 或 control status。") end
+ else print("TEF Format 10：/tef10probe start、live、stop、settings、obsui、cdmui、runtime（运行设置）、runtime hud show|hide|toggle|lock|unlock|reset、cdm list、aura list、aura retry、spellbook status、perf start|stop|status 或 control status。") end
 end
 frame:RegisterEvent("PLAYER_LOGIN")
 for _,event in ipairs({"PLAYER_TARGET_CHANGED","PLAYER_LEAVING_WORLD","PLAYER_ENTERING_WORLD","PLAYER_REGEN_ENABLED","UNIT_SPELLCAST_SENT","UNIT_SPELLCAST_START","UNIT_SPELLCAST_STOP","UNIT_SPELLCAST_SUCCEEDED","UNIT_SPELLCAST_FAILED","UNIT_SPELLCAST_FAILED_QUIET","UNIT_SPELLCAST_INTERRUPTED","UNIT_SPELLCAST_CHANNEL_START","UNIT_SPELLCAST_CHANNEL_STOP","UNIT_SPELLCAST_INTERRUPTIBLE","UNIT_SPELLCAST_NOT_INTERRUPTIBLE","ACTIONBAR_SLOT_CHANGED","ACTIONBAR_PAGE_CHANGED","SPELLS_CHANGED","UPDATE_BINDINGS","UPDATE_OVERRIDE_ACTIONBAR","UPDATE_BONUS_ACTIONBAR","UPDATE_SHAPESHIFT_FORM","UPDATE_MACROS","PLAYER_EQUIPMENT_CHANGED","BAG_UPDATE_DELAYED","ITEM_DATA_LOAD_RESULT","GET_ITEM_INFO_RECEIVED"}) do pcall(frame.RegisterEvent,frame,event) end
