@@ -75,7 +75,7 @@ class PendingJournal:
             except OSError: pass
             return False
 
-    def seal(self,decision,request_id=None,allow_unknown_supersede=False):
+    def seal(self,decision,request_id=None):
         identifier=request_id if isinstance(request_id,str) and request_id else uuid.uuid4().hex
         record=self._record(decision,identifier)
         # 首次创建使用独占创建；记录异常时保持阻断，不覆盖未知旧记录。
@@ -96,12 +96,6 @@ class PendingJournal:
             # PREPARED 阶段保证尚未进入输入调用；其余阶段必须经人工核查。
             if active.get('stage','INPUT_UNKNOWN')=='PREPARED':
                 active=dict(active,status='NOT_SENT',stage='RESOLVED',resolution='上次进程在输入调用前结束')
-            elif allow_unknown_supersede:
-                # APL 不保存列表步骤进度；在工作台已复核 AP 空闲和输入保护后，
-                # 可用新尝试接替旧的结果未知记录。旧记录仍保留为 PENDING 历史，
-                # 不伪造成功或失败结论。
-                active=dict(active,superseded_by=identifier,
-                            superseded_reason='APL 已在 AP 空闲且输入保护放行后重新评估；原结果仍未知')
             else:
                 return False
         history=list(data.get('history',[]))

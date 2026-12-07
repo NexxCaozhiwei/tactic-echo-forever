@@ -152,7 +152,7 @@ def test_priority_dispatch_requires_known_cooldown_only_when_explicitly_requeste
     assert run.choose(fields,[action],10.2) is None
     assert '公开冷却状态未知' in run.diagnostic['rows'][0]['reason']
 
-def test_priority_attempt_accepts_reason8_native_cdm_without_binding_it_to_action_spell():
+def test_priority_dispatch_does_not_use_native_visual_cdm_as_input_authorization():
     _,fields,_=data(); fields['职业']=2
     fields['当前精确技能资格']={20271:True}
     fields['配置观察']=[{'index':1,'revision':1,'kind':'cdm','flags':2,'cooldownID':400647,
@@ -165,8 +165,22 @@ def test_priority_attempt_accepts_reason8_native_cdm_without_binding_it_to_actio
         'kind':'cdmBuff','value':False,'cooldownID':400647,'cdmCategory':2}}}}}
     run=SingleAttempt(); assert run.arm_priority({1:row},'PALADIN:base')
     decision=run.choose(fields,[action],10.2)
-    assert decision is not None and decision.spell_id==20271
-    assert decision.source=='priority'
+    assert decision is None
+    assert run.diagnostic and run.diagnostic['rows'][0]['result'] is None
+    assert '未知' in run.diagnostic['rows'][0]['reason']
+
+
+def test_priority_attempt_uses_the_shared_edge_trigger_history():
+    from trigger_policy import TriggerPolicyState
+    _,fields,actions=data()
+    row={'spellID':10157,'enabled':True,'behavior':{'trigger':'edge'},
+         'strategies':{1:{'mode':'use','conditions':{1:{'kind':'combat','value':False}}}}}
+    policy=TriggerPolicyState()
+    assert policy.succeeded(('priority',1),'edge')
+    fields['动作目录']=actions
+    run=SingleAttempt(); assert run.arm_priority({1:row},'MAGE:base')
+    assert run.choose(fields,actions,10.2,trigger_policy=policy) is None
+    assert '已由精确成功回执消耗' in run.diagnostic['rows'][0]['reason']
 
 def test_priority_dispatch_consumes_manual_success_for_internal_cooldown():
     from cast_history import CastHistory
@@ -224,6 +238,8 @@ def test_ordinary_priority_dispatch_requires_full_input_preflight_and_recheck():
     from maintenance_dispatch import attempt_once
     from types import SimpleNamespace
     config,fields,actions=data(); fields['采集帧身份']['bounds']=(0,0,100,100); fields['动作目录']=actions
+    # 此用例只验证输入保护；策略条件由其他用例覆盖，避免依赖原生视觉观察。
+    config['rows'][1].pop('strategies',None)
     run=SingleAttempt(); assert run.arm_priority(config['rows'],'MAGE')
     class Dispatcher:
         def __init__(self): self.calls=0
@@ -549,7 +565,8 @@ def test_list_group_stops_prepared_attempt_when_target_or_event_epoch_changes():
 
 def test_unknown_higher_priority_row_is_diagnosed_then_lower_candidate_is_selected():
     config,fields,actions=data()
-    config['rows']={1:{'spellID':10161,'enabled':True,'strategies':{}},2:config['rows'][1]}
+    config['rows']={1:{'spellID':10161,'enabled':True,'strategies':{}},
+                    2:{'spellID':10157,'enabled':True,'strategies':{}}}
     actions.append({'kind':'spell','id':10161,'key':7})
     fields['动作目录']=actions
     run=SingleAttempt(); assert run.arm_priority(config['rows'],'MAGE:base')

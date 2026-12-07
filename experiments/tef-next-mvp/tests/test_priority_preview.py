@@ -194,6 +194,42 @@ def test_priority_combat_trigger_waits_outside_combat_and_is_one_per_epoch():
     assert second['candidate']['index']==1 and second['candidate']['trigger_epoch']==2
 
 
+def test_priority_target_trigger_stays_unknown_without_stable_target_identity():
+    rows={1:{'spellID':101,'behavior':{'trigger':'target'}}}
+    observed=fields([spell(101,1)]); observed['目标代次']=11
+    result=preview_priority(rows,observed,5.1,trigger_policy=TriggerPolicyState())
+    assert result['candidate'] is None and result['status']=='UNKNOWN'
+    assert result['rows'][0]['result'] is None
+    assert '触发／抢占生命周期尚未接入' in result['rows'][0]['reason']
+    # Format 10 目标代次只能标识目标选择世代，不能识别回到旧目标后的稳定目标身份。
+
+
+def test_priority_observation_edges_use_explicit_priority_mode(monkeypatch):
+    import priority_preview as module
+    seen={}
+    def state_builder(fields_value,now,**kwargs):
+        seen.update(kwargs); return {'combat':True}
+    monkeypatch.setattr(module,'public_state',state_builder)
+    policy=TriggerPolicyState()
+    module.observe_priority_edges({},fields([]),5.1,policy)
+    assert seen=={'mode':'priority','allow_native_cdm':False,'allow_native_aura':False}
+
+
+def test_consumed_default_group_waits_until_its_conditions_are_false():
+    rows={1:{'spellID':101,'group':{'name':'组','rounds':1,'steps':{1:{'spellID':101}}},
+             'strategies':{1:{'mode':'use','conditions':{1:{'kind':'combat','value':True}}}}}}
+    actions=[spell(101,1)]
+    live=fields(actions)
+    consumed={1}
+    blocked=preview_priority(rows,live,5.1,runtime_state={'group_consumed':consumed})
+    assert blocked['candidate'] is None and blocked['rows'][0]['result'] is False
+    assert '当前目标完成' in blocked['rows'][0]['reason']
+    false=fields(actions); false['战斗']=0
+    module=__import__('priority_preview')
+    module.observe_priority_edges(rows,false,5.2,TriggerPolicyState(),{'group_consumed':consumed})
+    assert consumed==set()
+
+
 def test_combat_spell_scope_shares_one_success_quota_between_rows():
     policy=TriggerPolicyState()
     rows={1:{'spellID':101,'behavior':{'trigger':'combat','scope':'spell'}},

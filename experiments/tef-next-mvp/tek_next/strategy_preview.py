@@ -81,6 +81,7 @@ def public_state(fields, now, *, mode='public', allow_native_cdm=False, allow_na
         'allow_native_aura': allow_native_aura,
         'evaluation_mode': mode,
         'class_token': CLASS_TOKENS.get(fields.get('职业')) if type(fields.get('职业')) is int else None,
+        'target_generation': fields.get('目标代次') if type(fields.get('目标代次')) is int and 0 <= fields.get('目标代次') <= 0xffffffff else None,
         'configured_cdm_entries': [], 'configured_cdm_valid': False,
         'observed_at': now,
         'source': 'format10_observed_conditions', 'read_only': True,

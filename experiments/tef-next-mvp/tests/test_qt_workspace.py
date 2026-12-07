@@ -147,7 +147,10 @@ def test_priority_success_receipt_reassesses_on_formal_sample_interval(app,tmp_p
         def exists(self): return False
     w=Workbench(tmp_path,observe=False)
     rows={1:{'spellID':10157}}
-    w.priority_active=True; w.dispatch_kind='priority'; w.priority_config=('MAGE','single',rows)
+    saved={'selectedPlans':{'apl':'single'},'enabledPlans':{'apl':{'single':True}},
+           'apl':{'custom':{'MAGE':{'single':rows}}}}
+    w.workspace.data=copy.deepcopy(saved); w.workspace.saved=copy.deepcopy(saved)
+    w.priority_active=True; w.dispatch_kind='priority'; w.priority_config=('MAGE','single',rows,'MAGE:base')
     w.selected=('优先级推荐','MAGE:base','single',rows)
     w.priority_run.phase='LOCKED'; w.priority_run.attempted=True
     w.priority_run.attempted_spell_id=10157; w.priority_run.attempted_row_index=1
@@ -163,7 +166,7 @@ def test_priority_success_receipt_reassesses_on_formal_sample_interval(app,tmp_p
     w.tick_priority(fields,[])
     assert w.priority_retry_at is not None
     assert 0 < w.priority_retry_at-time.monotonic() <= 0.05
-    assert '上次尝试成功' in w.priority_status.text() and '50 毫秒' in w.priority_status.text()
+    assert '上次尝试成功' in w.priority_status.text() and '下一次工作台轮询' in w.priority_status.text()
     w.protection=None; w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
 
 def test_priority_ambiguous_receipt_logs_public_event_identity_without_resending(app,tmp_path):
@@ -189,17 +192,18 @@ def test_priority_ambiguous_receipt_logs_public_event_identity_without_resending
     fields={'采集帧身份':{'session':7},'施法事件观察':{'身份版本':2,'序号':11,'事件':[terminal]}}
     w.tick_priority(fields,[])
     assert w.priority_receipt.state=='AMBIGUOUS'
-    assert w.priority_active
+    assert not w.priority_active
     assert w.priority_run.phase=='LOCKED' and w.priority_run.external_call_started
+    assert w.maintenance_journal.exists()
     state=next(data for name,data in w.priority_audit.events if name=='priority_receipt_state')
     assert state['receipt_failure_code']=='TERMINAL_WITHOUT_MATCHED_START'
     assert state['receipt_observed_events']==[{'sequence':11,'kind':8,'spellID':10157,'castToken':9}]
-    assert not any(name=='priority_attempt_unconfirmed' for name,_ in w.priority_audit.events)
+    assert any(name=='priority_attempt_unconfirmed' for name,_ in w.priority_audit.events)
     count=len(w.priority_audit.events); w.tick_priority(fields,[])
     assert len(w.priority_audit.events)==count
     w.protection=None; w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
 
-def test_priority_ambiguous_retry_requires_idle_frame_and_released_input(app,tmp_path):
+def test_priority_ambiguous_result_never_retries_even_when_ap_is_idle(app,tmp_path):
     import time
     from types import SimpleNamespace
     from maintenance_dispatch import SingleAttempt
@@ -209,13 +213,12 @@ def test_priority_ambiguous_retry_requires_idle_frame_and_released_input(app,tmp
         def __init__(self): self.events=[]
         def write(self,name,**data): self.events.append((name,data)); return True
     class Journal:
-        def exists(self): return False
-        def __init__(self): self.resolutions=[]
-        def resolve(self,*args): self.resolutions.append(args); return False
+        def exists(self): return True
+        def state(self): return 'INPUT_CALLING'
     rows={1:{'spellID':10157,'enabled':True}}
     w=Workbench(tmp_path,observe=False)
     w.dispatch_kind='priority'; w.priority_active=True; w.priority_input_sent=True
-    w.priority_config=('MAGE','single',rows)
+    w.priority_config=('MAGE','single',rows,'MAGE:base')
     w.selected=('优先级推荐','MAGE:base','single',rows)
     w.priority_run=SingleAttempt(); w.priority_run.phase='LOCKED'; w.priority_run.attempted=True
     w.priority_run.attempted_spell_id=10157; w.priority_run.attempted_row_index=1
@@ -225,23 +228,103 @@ def test_priority_ambiguous_retry_requires_idle_frame_and_released_input(app,tmp
     assert w.priority_receipt.begin(Attempt('request-1',7,10,10157,time.monotonic()-1.0))
     w.priority_receipt._ambiguous('MANUAL_INPUT_CHANGED','人工输入期间回执变为未知')
     w.priority_audit=Audit(); w.maintenance_journal=Journal()
-    protection=SimpleNamespace(preflight=lambda binding:(object(),'保护检查通过'))
-    w.protection=protection
+    w.protection=SimpleNamespace(preflight=lambda binding:(object(),'保护检查通过'))
     stamp=time.monotonic()
     fields={'采集帧身份':{'session':7,'tick':20,'observed_at':stamp},'施法':0,
             '动作目录':[{'kind':'spell','id':10157,'key':6}]}
-    assert w._no_start_retry_block(fields,None) is None
-    protection.preflight=lambda binding:(None,'人工按键仍按住')
-    assert w._no_start_retry_block(fields,None).startswith('WAIT：输入保护暂不放行')
-    protection.preflight=lambda binding:(object(),'保护检查通过')
-    assert w.retry_after_no_start_timeout(fields,None)
-    assert w.priority_active and not w.priority_input_sent and w.priority_run.phase=='ARMED'
-    assert w.maintenance_journal.resolutions==[]
-    event=next(data for name,data in w.priority_audit.events if name=='priority_attempt_retry_uncertain')
-    assert event['no_start_claim'] is False
-    assert event['basis']=='FRESH_AP_IDLE_AND_INPUT_PREFLIGHT_CLEAR'
+    assert w._no_start_retry_block(fields,None)=='施法回执状态不允许安全重评'
+    assert not w.retry_after_no_start_timeout(fields,None)
+    w.wait_or_retry_unconfirmed_dispatch(event_sequence=11,fields=fields)
+    assert not w.priority_active and w.priority_run.phase=='LOCKED'
+    assert w.priority_input_sent is False
+    assert any(name=='priority_attempt_unconfirmed' for name,_ in w.priority_audit.events)
+    assert not any('retry' in name for name,_ in w.priority_audit.events)
+    assert '不重发' in w.priority_status.text()
     w.priority_active=False; w.protection=None
     w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
+
+
+def test_priority_no_start_retry_requires_all_public_identity_checks(app,tmp_path):
+    import time
+    from types import SimpleNamespace
+    from maintenance_dispatch import SingleAttempt
+    from receipt_matcher import Attempt,ReceiptMatcher
+    class Audit:
+        error=None; stopped=False
+        def __init__(self): self.events=[]
+        def write(self,name,**data): self.events.append((name,data)); return True
+    class Journal:
+        def __init__(self): self.resolutions=[]
+        def exists(self): return True
+        def state(self): return 'INPUT_CALLING'
+        def resolve(self,*args): self.resolutions.append(args); return True
+    rows={1:{'spellID':10157,'enabled':True}}
+    w=Workbench(tmp_path,observe=False)
+    w.dispatch_kind='priority'; w.priority_active=True; w.priority_input_sent=True
+    w.priority_config=('MAGE','single',rows,'MAGE:base')
+    w.workspace.saved={'selectedPlans':{'apl':'single'},'enabledPlans':{'apl':{'single':True}},
+        'apl':{'custom':{'MAGE':{'single':rows}}}}
+    w.selected=('优先级推荐','MAGE:base','single',rows)
+    w.priority_run=SingleAttempt(); w.priority_run.phase='LOCKED'; w.priority_run.attempted=True
+    w.priority_run.attempted_spell_id=10157; w.priority_run.attempted_row_index=1
+    w.priority_run.external_call_started=True; w.priority_row_index=1
+    w.priority_request_id='request-1'; w.priority_receipt_epoch=4
+    w.priority_receipt=ReceiptMatcher()
+    assert w.priority_receipt.begin(Attempt('request-1',7,10,10157,time.monotonic()-1.0))
+    w.priority_audit=Audit(); w.maintenance_journal=Journal()
+    w.protection=SimpleNamespace(guard=SimpleNamespace(epoch=lambda:4),
+        preflight=lambda binding:(object(),'保护检查通过'))
+    stamp=time.monotonic()
+    fields={'采集帧身份':{'session':7,'tick':20,'observed_at':stamp},'施法':0,
+        '施法事件观察':{'身份版本':2,'序号':10,'事件':[]},
+        '动作目录':[{'kind':'spell','id':10157,'key':6}]}
+    assert w._no_start_retry_block(fields,10) is None
+    stale_fields=dict(fields); stale_fields['采集帧身份']=dict(fields['采集帧身份'])
+    stale_fields['采集帧身份'].pop('observed_at')
+    assert w._no_start_retry_block(stale_fields,10)=='WAIT：当前 AP 帧过期，等待新鲜状态'
+    assert w.retry_after_no_start_timeout(fields,10)
+    assert w.priority_active and not w.priority_input_sent and w.priority_run.phase=='ARMED'
+    assert w.maintenance_journal.resolutions[0][1]=='NO_START_TIMEOUT'
+    assert any(name=='priority_attempt_no_start_timeout' for name,_ in w.priority_audit.events)
+    w.priority_active=False; w.protection=None
+    w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
+
+
+def test_priority_running_config_is_independent_of_browsed_draft(app,tmp_path):
+    rows={1:{'spellID':10157,'enabled':True}}
+    w=Workbench(tmp_path,observe=False)
+    w.dispatch_kind='priority'; w.priority_config=('MAGE','single',rows,'MAGE:base')
+    w.workspace.saved={'selectedPlans':{'apl':'single'},'enabledPlans':{'apl':{'single':True}},
+        'apl':{'custom':{'MAGE':{'single':rows,'third':{2:{'spellID':20163}}}}}}
+    w.workspace.data['draftMarker']=True
+    assert w.workspace.dirty
+    w.selected=('优先级推荐','MAGE:base','third',{2:{'spellID':20163}})
+    assert w.saved_run_configuration_matches('priority')
+    w.workspace.saved['selectedPlans']['apl']='third'
+    assert not w.saved_run_configuration_matches('priority')
+    w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
+
+def test_live_identity_refresh_does_not_discard_strategy_draft(app,tmp_path):
+    import copy
+    from qt_prototype.workspace import empty_workspace
+    w=Workbench(tmp_path,observe=False)
+    draft=empty_workspace()
+    draft['apl']['custom']['MAGE']={'single':{1:{'spellID':10157,'enabled':True,
+        'strategies':{1:{'mode':'use','conditions':{1:{'kind':'combat','value':True}}}}}},
+        'multi':{},'third':{}}
+    w.workspace.data=copy.deepcopy(draft); w.workspace.saved=copy.deepcopy(draft)
+    w.browse='自动'; w.current_class='MAGE'; w.historical_class='MAGE'
+    w.refresh_plans(preserve=False)
+    w.workspace.data['apl']['custom']['MAGE']['single'][1]['strategies'][1]['conditions'][1]['value']=False
+    expected=copy.deepcopy(w.workspace.data)
+    assert w.workspace.dirty
+    w.current_class=None; w.historical_class=None
+    w.refresh_plans(preserve=False)
+    assert w.workspace.data==expected and w.workspace.dirty
+    w.current_class='MAGE'; w.historical_class='MAGE'
+    w.refresh_plans(preserve=False)
+    assert w.workspace.data==expected and w.workspace.dirty
+    w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
 
 def test_priority_failed_terminal_without_start_retries_same_top_candidate(app,tmp_path,monkeypatch):
     import time
@@ -259,8 +342,11 @@ def test_priority_failed_terminal_without_start_retries_same_top_candidate(app,t
             self.resolutions.append((request_id,status,receipt)); return True
     rows={1:{'spellID':101,'enabled':True},2:{'spellID':102,'enabled':True}}
     w=Workbench(tmp_path,observe=False)
+    saved={'selectedPlans':{'apl':'single'},'enabledPlans':{'apl':{'single':True}},
+        'apl':{'custom':{'PALADIN':{'single':rows}}}}
+    w.workspace.data=__import__('copy').deepcopy(saved); w.workspace.saved=__import__('copy').deepcopy(saved)
     w.dispatch_kind='priority'; w.priority_active=True; w.priority_input_sent=True
-    w.priority_config=('PALADIN','single',rows); w.selected=('优先级推荐','PALADIN:base','single',rows)
+    w.priority_config=('PALADIN','single',rows,'PALADIN:base'); w.selected=('优先级推荐','PALADIN:base','single',rows)
     w.priority_run=SingleAttempt(); w.priority_run.phase='LOCKED'; w.priority_run.attempted=True
     w.priority_run.attempted_spell_id=101; w.priority_run.attempted_row_index=1; w.priority_run.external_call_started=True
     w.priority_row_index=1; w.priority_request_id='request-1'; w.priority_receipt_epoch=4
@@ -492,7 +578,7 @@ def test_workbench_strategy_preview_is_explicitly_read_only(app,tmp_path):
     w.plan_tree.setCurrentIndex(w.plan_model.index(0,0)); w.rows.setCurrentIndex(w._row_index_for_path((1,)))
     w.latest_fields={'观察帧时间':time.monotonic(),'战斗':1}
     w.update_strategy_preview()
-    assert '不满足' in w.strategy_preview.text() and '不代表技能可用或可派发' in w.strategy_preview.text()
+    assert '不满足' in w.strategy_preview.text() and '原生视觉状态不进入实际派发' in w.strategy_preview.text()
 
 def test_qt_maintenance_diagnostic_explains_format10_blockers(app,tmp_path):
     import copy, time
@@ -1036,7 +1122,7 @@ def test_qt_priority_inspector_shows_list_candidate_and_row_reasons(app,tmp_path
                      'CDM观察':[]}
     w.update_strategy_preview(rows[2])
     text=w.strategy_preview.text()
-    assert '第 2 项' in text and 'ID 102' in text and '按原版优先级模型' in text
+    assert '第 2 项' in text and 'ID 102' in text and '原生视觉状态不进入实际派发' in text
     w.close()
 
 
@@ -1106,8 +1192,8 @@ def test_qt_priority_continues_only_after_exact_cast_terminal(app,tmp_path,monke
         else:
             assert w.priority_trigger_policy.combat_consumed.get(('priority',1))==(1 if terminal_kind==8 else None)
     else:
-        assert w.priority_active and w.priority_run.phase=='LOCKED'
-        assert w.priority_input_sent and w.priority_receipt.state=='AMBIGUOUS'
+        assert not w.priority_active and w.priority_run.phase=='LOCKED'
+        assert not w.priority_input_sent and w.priority_receipt.state=='AMBIGUOUS'
         assert w.priority_receipt.failure_code=='MANUAL_INPUT_CHANGED'
         assert w.maintenance_journal.exists() and not w.maintenance_journal.resolved
         assert ('priority',1) not in w.priority_trigger_policy.consumed
@@ -1200,7 +1286,7 @@ def test_qt_priority_executes_skill_group_steps_under_exact_receipts(app,tmp_pat
     w.tick_priority(fields,actions)
     assert w.priority_active and w.priority_group_run is not None
     assert w.priority_group_run.group_run['step_index']==2
-    assert ('priority',1) in w.priority_trigger_policy.consumed
+    assert ('priority',1) not in w.priority_trigger_policy.consumed
     assert w.priority_usage_counts=={}
     w.priority_retry_at=None
     w.tick_priority(fields,actions)
@@ -1213,6 +1299,7 @@ def test_qt_priority_executes_skill_group_steps_under_exact_receipts(app,tmp_pat
     fields['施法事件观察']={'序号':8,'事件':[started,terminal,started_second,terminal_second],'身份版本':2}
     w.tick_priority(fields,actions)
     assert w.priority_group_run is None
+    assert ('priority',1) in w.priority_trigger_policy.consumed
     assert w.priority_usage_counts=={}
     w.stop_priority('测试完成'); w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
 
@@ -1276,11 +1363,27 @@ def test_qt_priority_group_adopts_matching_cast_and_consumes_parent_trigger(app,
     w.tick_priority(fields,actions)
     assert protection.dispatcher.sent==[]
     assert w.priority_group_step_index==2
-    assert ('priority',1) in w.priority_trigger_policy.consumed
-    assert w.priority_pending_trigger is None
+    assert ('priority',1) not in w.priority_trigger_policy.consumed
     w.priority_retry_at=None
     w.tick_priority(fields,actions)
     assert len(protection.dispatcher.sent)==1, w.priority_status.text()
+    started_second={'序号':7,'类型':3,'技能ID':202,'施法身份':72}
+    stamp3=time.monotonic()
+    fields['采集帧身份']={'session':3,'tick':43,'observed_at':stamp3,'bounds':(0,0,100,100)}
+    fields['观察帧时间']=stamp3
+    fields['施法事件观察']={'序号':7,'事件':[started,terminal,started_second],'身份版本':2}
+    w.cast_history.observe(fields,stamp3); w.observer.latest=('OBSERVING','ok',fields)
+    w.tick_priority(fields,actions)
+    terminal_second={'序号':8,'类型':8,'技能ID':202,'施法身份':72}
+    stamp4=time.monotonic()
+    fields['采集帧身份']={'session':3,'tick':44,'observed_at':stamp4,'bounds':(0,0,100,100)}
+    fields['观察帧时间']=stamp4
+    fields['施法事件观察']={'序号':8,'事件':[started,terminal,started_second,terminal_second],'身份版本':2}
+    w.cast_history.observe(fields,stamp4); w.observer.latest=('OBSERVING','ok',fields)
+    w.tick_priority(fields,actions)
+    assert w.priority_group_run is None
+    assert ('priority',1) in w.priority_trigger_policy.consumed
+    assert w.priority_pending_trigger is None
     w.stop_priority('测试完成'); w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
 
 def test_priority_combat_transition_resets_only_combat_scoped_counts(app,tmp_path):

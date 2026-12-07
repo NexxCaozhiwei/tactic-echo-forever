@@ -30,11 +30,14 @@ def reset_combat_usage_on_entry(rows, counts, previous_combat, current_combat):
     return result
 
 
-def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None, observe_triggers=False):
+def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None, observe_triggers=False,
+                     allow_native_visual=True):
     """结合公开状态及显式授权的已验证 CDM／光环原生颜色，返回优先级首个候选。"""
     try: rows=sequence(rows,16)
     except ValueError: return {'status':'UNKNOWN','reason':'优先级列表格式未知','candidate':None,'rows':[]}
-    state=public_state(fields,now,mode='priority',allow_native_cdm=True,allow_native_aura=True)
+    allow_native_visual=allow_native_visual is True
+    state=public_state(fields,now,mode='priority',allow_native_cdm=allow_native_visual,
+                       allow_native_aura=allow_native_visual)
     if state is None: return {'status':'UNKNOWN','reason':'等待有效且新鲜的 Format 10 公开帧','candidate':None,'rows':[]}
     if not isinstance(fields,dict): return {'status':'UNKNOWN','reason':'观察字段未知','candidate':None,'rows':[]}
     state['read_only']=True; state['engine_available']=False
@@ -103,13 +106,19 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
             trace.append({'index':index,'spellID':sid,'result':None,'reason':trigger_reason}); unknown.append(index); continue
         if trigger_allowed is False:
             trace.append({'index':index,'spellID':sid,'result':False,'reason':trigger_reason}); continue
+        group_consumed=state.get('group_consumed')
+        if (row.get('group') is not None and not behavior and isinstance(group_consumed,(set,dict))
+                and index in group_consumed):
+            trace.append({'index':index,'spellID':sid,'result':False,
+                          'reason':'技能组已在当前目标完成；等待组条件明确变假后重新开放'})
+            continue
         if row.get('group') is not None:
             # 复用固定列表技能组状态机做只读入口检查，确保预览与实际执行
             # 使用同一套组条件、步骤策略、资格和跳过语义。
             from list_loop import ListLoopRun
             group_row=copy.deepcopy(row)
             group_row['repeatCount']=1
-            runner=ListLoopRun(allow_native_cdm=True,allow_native_aura=True)
+            runner=ListLoopRun(allow_native_cdm=allow_native_visual,allow_native_aura=allow_native_visual)
             if not runner.arm({1:group_row}):
                 group_reason=runner.reason
                 group_status='UNKNOWN'
@@ -250,17 +259,22 @@ def observe_priority_edges(rows, fields, now, trigger_policy, runtime_state=None
     """派发等待精确回执期间，只观察明确的条件不满足并重新武装边沿。"""
     if not isinstance(trigger_policy, TriggerPolicyState):
         return
-    state=public_state(fields,now,allow_native_cdm=True,allow_native_aura=True)
+    # 运行期触发历史只按公共状态更新，避免原生视觉值反向控制自动输入。
+    state=public_state(fields,now,mode='priority',allow_native_cdm=False,allow_native_aura=False)
     if state is None:
         return
     if isinstance(runtime_state,dict): state.update(runtime_state)
     trigger_policy.observe_combat(state.get('combat'))
     try: normalized=sequence(rows,16)
     except ValueError: return
+    group_consumed=runtime_state.get('group_consumed') if isinstance(runtime_state,dict) else None
     for index,row in normalized.items():
         behavior=row.get('behavior') if isinstance(row,dict) else None
-        if (not isinstance(behavior,dict) or behavior.get('trigger','continuous')!='edge'
-                or row.get('enabled',True) is False):
-            continue
+        if not isinstance(row,dict) or row.get('enabled',True) is False: continue
         strategy,_=evaluate_row(row,state)
-        trigger_policy.observe_false(('priority',index),strategy)
+        if isinstance(behavior,dict) and behavior.get('trigger','continuous')=='edge':
+            key=('priority-spell',row.get('spellID')) if behavior.get('scope','entry')=='spell' else ('priority',index)
+            trigger_policy.observe_false(key,strategy)
+        if (row.get('group') is not None and not behavior and isinstance(group_consumed,set)
+                and index in group_consumed and strategy is False):
+            group_consumed.discard(index)
