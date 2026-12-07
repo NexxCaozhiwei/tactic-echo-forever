@@ -14,7 +14,7 @@ def test_same_public_cast_identity_links_start_and_success_once():
     assert matcher.observe(7,[event()],True,True,2,11)==[]
     result=matcher.observe(7,[event(11),event(12,kind=8)],True,True,2,12)
     assert result==[{'request_id':'请求1','sequence':12,'spellID':10157,'castToken':5,
-                     'kind':8,'status':'OBSERVED_SUCCEEDED'}]
+                     'kind':8,'status':'OBSERVED_SUCCEEDED','basis':'MATCHED_CASTGUID_TERMINAL'}]
     assert matcher.state=='SUCCEEDED'
     assert matcher.observe(7,[event(11),event(12,kind=8)],True,True,2,12)==[]
 
@@ -23,6 +23,52 @@ def test_exact_failed_identity_is_not_reported_as_success():
     assert matcher.observe(7,[event()],True,True,2,11)==[]
     result=matcher.observe(7,[event(11),event(12,kind=10)],True,True,2,12)
     assert result[0]['status']=='OBSERVED_FAILED' and matcher.state=='FAILED'
+
+def test_terminal_without_a_start_has_specific_code_and_bounded_public_evidence():
+    matcher=ReceiptMatcher(); assert matcher.begin(attempt())
+    terminal=event(11,kind=8,token=9)
+    assert matcher.observe(7,[terminal],True,True,2,11)==[]
+    assert matcher.state=='AMBIGUOUS'
+    detail=matcher.diagnostic_fields()
+    assert detail=={
+        'receipt_failure_code':'TERMINAL_WITHOUT_MATCHED_START',
+        'receipt_event_baseline':10,
+        'receipt_event_last_sequence':11,
+        'receipt_expected_spell_id':10157,
+        'receipt_start_cast_token':None,
+        'receipt_observed_events':[{'sequence':11,'kind':8,'spellID':10157,'castToken':9}],
+    }
+
+def test_unique_same_spell_public_failure_without_start_is_a_failure_not_success():
+    for kind in (9,11):
+        matcher=ReceiptMatcher(); assert matcher.begin(attempt())
+        result=matcher.observe(7,[event(11,kind=kind,token=9)],True,True,2,11)
+        assert result==[{'request_id':'请求1','sequence':11,'spellID':10157,'castToken':9,
+                         'kind':kind,'status':'OBSERVED_FAILED',
+                         'basis':'PUBLIC_FAILED_TERMINAL_WITHOUT_START'}]
+        assert matcher.state=='FAILED' and matcher.cast_token is None
+        assert '不推进 APL' in matcher.reason
+
+def test_failure_without_start_requires_exact_spell_single_contiguous_event_and_clear_input():
+    cases=(
+        (7,[event(11,spell=22783,kind=9)],True,'TERMINAL_SPELL_ID_MISMATCH',11),
+        (7,[event(11,kind=9),event(12,spell=22783,kind=11)],True,'TERMINAL_WITHOUT_MATCHED_START',12),
+        (7,[event(12,kind=9)],True,'EVENT_RING_GAP',12),
+        (7,[event(11,kind=9)],False,'SESSION_CONTINUITY_OR_INPUT_STATE_UNKNOWN',11),
+    )
+    for session,events,manual,code,latest in cases:
+        matcher=ReceiptMatcher(); assert matcher.begin(attempt())
+        assert matcher.observe(session,events,True,manual,2,latest)==[]
+        assert matcher.state=='AMBIGUOUS' and matcher.failure_code==code
+
+def test_terminal_spell_and_cast_identity_mismatches_are_separated():
+    cases=((event(12,kind=8,token=6),'TERMINAL_CAST_GUID_MISMATCH'),
+           (event(12,spell=22783,kind=8,token=5),'TERMINAL_SPELL_ID_MISMATCH'))
+    for terminal,code in cases:
+        matcher=ReceiptMatcher(); assert matcher.begin(attempt())
+        assert matcher.observe(7,[event()],True,True,2,11)==[]
+        assert matcher.observe(7,[event(),terminal],True,True,2,12)==[]
+        assert matcher.failure_code==code
 
 def test_other_spell_or_other_cast_identity_makes_attempt_ambiguous():
     matcher=ReceiptMatcher(); assert matcher.begin(attempt())

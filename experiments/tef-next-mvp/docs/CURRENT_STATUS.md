@@ -1,6 +1,111 @@
 # TEF Next／TEK Next 当前状态
 
-更新时间：2026-12-06
+更新时间：2026-12-07
+
+## 2026-12-07 Qt人工内置 CD 保存修复
+
+- 用户确认本次游戏内派发成功，并报告 Qt 工作台的“人工内置 CD”在保存后被清零。派发成功为用户反馈；本轮没有读取对应审计日志，不补充次数或技能身份。
+- 根因是 `Workbench.commit_cd()` 只有在输入框 `isModified()` 为真时才写入草稿；旋钮箭头可改变数值但不一定设置该标记。同时保存入口未主动收尾该控件，导致界面值与工作区数据不一致。
+- 编辑结束和保存工作区时现均解释控件文本并提交当前数值；新增回归用例模拟“数值已变、文本修改标记为假”，保存并重新加载后断言 `internalCooldown.threshold` 保持为 `45.0`。
+- Qt 构建专项 `75 passed`；独立 `onedir` PyInstaller 构建及 `--smoke-test` 通过。候选路径：`dist/tef-next-internal-cd-save-20261207-r1/TEK-Next-Qt-Workbench/TEK-Next-Qt-Workbench.exe`，SHA-256：`C35AC5674981539A324CD660630EEEF31801A531212E103E7806B56E4B513212`。已确认旧进程工作区显示“已保存”，正常关闭旧实验候选并启动新候选 PID `27712`；正式 TEK 未操作。
+- 用户已反馈人工内置 CD 的非零值保存验证通过。将其主动设为 `0` 后保存并重启的删除语义仍待验收。
+
+实现和验收步骤见[技术路线汇总](TECHNICAL_ROUTES.md)与[验收计划](TEST_PLAN.md)。
+
+## 2026-12-07 TEFN与Qt统一CDM提示框SpellID配置
+
+- 用户 `/reload` 后的截图确认 TEFN 已保存正义之怒条目：提示框 `SpellID 25780` 对应“增益图标／冷却 ID 200289”；行内仍显示“未知 · CDM 状态非公开”。截图证明配置与重载已生效，不证明颜色信号已被 Qt 解码或可用于策略。
+- TEFN 的新增／编辑栏只要求游戏 CDM 提示框里的 `SpellID`，或从公开目录选择；不要求手填类别编号或冷却 ID。解析要求公开、完整且唯一；无匹配、多义或目录不完整时不猜测。已有配置只有在用户显式暂存并保存后才会改变。
+- Qt 条件编辑器现采用相同用户输入：选“CDM 增益”后输入 `25780`，或从当前 AP 的 CDM 项列表选正义之怒。工作台会用 AP 中的 CDM 元数据映射精确类别与冷却 ID，并在策略内部记录关联 SpellID 与精确身份；界面不要求用户知道 `200289`。若当前没有映射，保留提示框 SpellID 并在观察时唯一匹配；多个身份或缺少映射时策略保持 UNKNOWN。
+- 正义之怒属于“增益图标”，Qt 条件应选“CDM 增益”；当图标不存在时选“否／非活动”。对应映射是内部类别 `2`、冷却 ID `200289`。这与该 APL 行派发哪个技能无关。冷却观察另选“CDM 冷却”。
+- 游戏插件 `ObservationPanel.lua` 与 `CDMCatalog.lua` 已部署到 Forever 实验插件目录；源／目标 SHA-256 一致，部署前备份位于 `experiments/tef-next-mvp/dist/deployment-backups/TEF_Format10_Probe/cdm-spellid-editor-20261207/`。部署哈希见本记录上一版本留存的清单。
+- Qt 回归：构建脚本覆盖的 `test_qt_workspace.py`、`test_qt_prototype.py`、软件服务及 WGC矩阵测试共 `74 passed`；另一次工作台专项 `64 passed`，提示框 SpellID 策略映射定向 `2 passed`，Python `compileall` 与 `git diff --check` 通过。`test_maintenance_preview.py` 全文件运行仍有3项既有失败：缺少身份时旧断言、旧光环状态断言，以及未给 CDM 条件指定身份却期待按派发技能猜测；最后一种行为本来就应保持 UNKNOWN。
+- 新 Qt 候选已构建并通过构建脚本内的启动冒烟检查：`experiments/tef-next-mvp/dist/tef-next-cdm-tooltip-spellid-strategy-20261207-r1/TEK-Next-Qt-Workbench/TEK-Next-Qt-Workbench.exe`，SHA-256 `348A6FF07F727EDCB7109B29808C418EDBD3682068C1F9109813BB09DD1E6A65`。已正常关闭旧实验候选并启动新候选，PID `2300`；正式 TEK 未操作。
+- 实机尚未验证 Qt 条件预览能否从当前 AP 收到稳定的 `NATIVE_VISUAL` 正／反状态，也未进行派发测试。Format 10 协议未改变。步骤见[验收计划](TEST_PLAN.md)，实现边界见[技术路线汇总](TECHNICAL_ROUTES.md)。
+
+本节记录本次源码与部署状态；步骤见[验收计划](TEST_PLAN.md)，技术边界见[技术路线汇总](TECHNICAL_ROUTES.md)。
+
+## 2026-12-07 APL派发与AP信号日志核查
+
+- 三份最新优先级审计共记录6次输入调用：APL第2行 `SpellID 20163` 有3次与同一 `castGUID` 精确匹配的 `OBSERVED_SUCCEEDED`，2次 `OBSERVED_FAILED`；另1次回执未知并于12:26:44由用户人工核查解锁。第1行 `SpellID 25780` 没有输入调用。若“没成功”指目标技能25780，日志支持；若指本轮没有任何成功施法，则日志显示20163实际成功3次。
+- 根因已在工作区配置和 AP 信号中闭合：PALADIN第1行动作 `25780` 的 `cdmBuff=false` 条件仍为分类2／冷却 ID `25780`；当前四个 CDM 观察槽均为 UNKNOWN／原因码6。目录中该 SpellID 对应分类2／冷却 ID `200289`，APL条件和TEFN观察槽都需要改用精确目录 ID。AP观察分页本身为 VALID；不是 Qt 把未知读成不存在。详见[派发与AP信号核查](APL派发与AP信号核查_2026-12-07.md)。
+- WGC日志显示目标是正确的 Forever `Wow.exe`，但本会话也有间歇 `INVALID` 和 `STALE`；质量日志事件计数不等同于帧数。有效帧上同样能看到 CDM 原因码6，因此目标行不派发的直接原因仍是身份不匹配。
+- 候选标号说明：先前全局候选 r7 的 EXE 时间为10:29:35；后续工作区的 CDM候选输出目录 r5 于12:20:43重新构建。r5 是独立输出目录系列的后缀，不能当作全局程序版本号；我将新产物标成 r5 是命名错误。当前 PID `28048` 对应该12:20候选，工作台进程仍运行，最后一段优先级会话已按开关停止。
+
+## 2026-12-07 Qt候选启动修复及光环链路核对
+
+- 用户报告候选弹窗 `No module named 'tek'`。根因为 PyInstaller 搜索路径漏了仓库根目录，工作台实际导入 `tek.src.*`；已在构建命令加入根目录路径，并扩展 `--smoke-test` 使其先导入真实 Workbench 依赖。r5候选重新构建，Qt专项70项通过，完整工作台导入与Qt事件循环冒烟通过，进程 PID `28048` 正在运行；SHA-256 `E33F592C05BC7F73343E0E125061BFD0B380121E16B1FB106040C49E2793AC21`。
+- 光环采用与 CDM 不同但已匹配解码器的颜色：存在为绿 `(72,182,85)`，不存在为黄 `(188,204,76)`；AP要求光环容器就绪、槽原因码 `9` 和精确 SpellID，桌面输出 `NATIVE_VISUAL / OBSERVATION_ONLY`，支持 Gamma 1.0／1.2。新增 Lua实发颜色→Gamma→Format 10 AP→桌面解码的双向离线用例；Aura、Observer、策略相关46项测试通过。坏色仍为UNKNOWN。
+- 本段描述此前 r5 候选：当时 `auraPresence` 尚未接入 APL。后续源码已允许验证映射中的自身有益存在条件进入显式 APL 优先级／列表路径，仍保留 `NATIVE_VISUAL / OBSERVATION_ONLY`；新改动尚未构建或实机验证。详见[专项复核记录](CDM原生染色与APL复核_2026-12-07.md)。
+
+## 2026-12-07 CDM 原生染色接入 APL 策略
+
+- 历史成功链路见[配置观察接线记录](CONFIGURED_OBSERVATION_2026-12-04.md)：以精确分类、CDM冷却ID和唯一子控件找到条目，将受限 `isActive` 直接交给原生 `C_CurveUtil.EvaluateColorFromBoolean` 染成绿／红，再由桌面按颜色解布尔并保留 `NATIVE_VISUAL` 来源。已确认样例为分类 `2`、冷却 ID `199349`、SpellID `10157`；它不是其他 CDM 项的替代ID。
+- 本轮修正了两处新链路错误：独立 CDM 槽此前使用绿／黄，而桌面仍解绿／红，现统一为历史验证色；桌面 APL 解码结果标记 `OBSERVATION_ONLY`，而 APL 求值器期待 `NATIVE_VISUAL`，现仅在调用方显式允许且 AP 原因码为 `8`（颜色已写入）时内部识别为 `NATIVE_VISUAL`。AP原始来源质量仍是 `OBSERVATION_ONLY`，不转成 `PUBLIC`。原因码 `6`、不完整分页、身份冲突、未稳定、过期或非布尔值继续为 UNKNOWN。普通公开状态和增益维护不接收本次放开的视觉值。
+- 当前圣骑士角色的旧观察记录把 SpellID 当成了 `cooldownID`，导致 Format 10 返回原因码 `6`。本机公开 CDM 目录给出的对应关系是：SpellID `25780`→分类 `2`／冷却 ID `200289`；`20217`→分类 `2`／`200273`；`19836`→分类 `2`／`200215`；`19850`→分类 `2`／`200299`。配置文件里后两项还误填分类 `0`。请从游戏内 CDM 目录选择精确条目；`25780` 是条目关联 SpellID，不是本项 CDM 冷却 ID。APL 条件按分类和冷却 ID匹配 CDM 状态，与要派发的技能 SpellID 分离。
+- 定向回归 `84 passed`；Qt 构建专项 `70 passed`；候选 EXE 已通过 Qt 启动冒烟检查，SHA-256 为 `4142BE464E3DE0D76C9E6291E60618ECF6FC8C41BC994CA0769972DF4D8DC09C`。更新后的两个 Lua 文件已部署到实验插件目录，源／目标哈希分别一致（详见[专项记录](CDM原生染色与APL复核_2026-12-07.md)）。旧运行日志仍是修复前数据；游戏尚未重载，因而新颜色、AP reason 8、APL条件命中和真实派发都没有本轮实机验收。
+
+## 2026-12-07 10:57 实机连续派发回执核对
+
+- 优先级审计文件：`C:\Users\CZW\AppData\Local\TEKNextQtWorkspace\priority-audit\tef-lab-20261207-105714-a9d57a44.jsonl`。本会话记录8次 `input_sent=true` 的输入尝试，其中4次得到公开精确 `SUCCEEDED`，4次得到公开精确 `FAILED`。
+- 第1行 `SpellID 25780` 有1次成功；之后该行每次出现同 SpellID、无起手的公开类型9失败终态，都被记为 `FAILED`，且 `failed_rows` 指向第1行。每次随后都转到第2行 `SpellID 20163`，并有3次成功回执。
+- 这3次第2行成功分别匹配公开类型3起手与类型8成功终态，`SpellID` 和 `castToken` 一致（令牌7、9、11）；因此日志证明输入不仅被调用，游戏公开事件也确认了施法成功，并证明失败行回落已连续工作多轮。
+- 最后一次第1行失败结清于本地时间10:57:20.182。后续观察先后出现 `manual_input_held`、`manual_wait_freshness`、`window_process_mismatch`；10:57:23.148 的 `priority_stopped` 原因是“从工作台开关停止”。因此本次是窗口／人工输入保护等待后由工作台手动停止，不是 APL 成功后自动停发。未据此宣称长时间持续运行验收通过。
+- 此前请求 `32ee20c02d0545989467928c5020c8e9` 的人工解锁记录在10:57:13.299写入；本会话末次请求 `713801a35c2a4e44984acff26aabb1f9` 已以 `FAILED` 结清，阶段为 `RESOLVED`，没有未确认输入锁。该末次失败不是成功回执，也没有推进成功计数。
+- 候选 r7 仍在运行，PID `29056`，路径为 `dist/tef-next-wgc-ap-20261207-r7/TEK-Next-Qt-Workbench/TEK-Next-Qt-Workbench.exe`，SHA-256 `73F3EAD35DA162866CE2C823E99AE0E9240EEB0BAB10E2906B7ACEB9BDE13105`。
+
+该次日志核对已验证优先级失败行暂时跳过、后续行精确成功回执及再次从高优先级行评估。尚未验证长时间不间断运行或其它 APL 条件组合。详细记录见[WGC/AP接线与APL中断复核记录](TEKN_WGC_AP接线与APL中断复核_2026-12-07.md)和[技术路线汇总](TECHNICAL_ROUTES.md)。
+
+## 2026-12-07 WGC/AP接线与APL中断复核
+
+- 实际运行配置曾为 Pillow 桌面截图，观察日志也记录了 GDI 后端；此前的 WGC 程序只是独立预览，没有把帧送入 AP 解码器。因此遮挡或后台观察失效与“AP主链未使用WGC”相符。
+- 本轮已将 WGC 窗口帧接入 Format 10/AP 既有解码链：按游戏 HWND 捕获，校验帧尺寸和客户区几何，裁切矩阵后交给原 `Format10Observer`。修复了 `windows-capture==2.0.1` 回调必须使用 `on_frame_arrived` 和 `on_closed` 命名函数的问题；不再把匿名回调传给该库。WGC无新帧时返回过期状态，不复用旧帧，也不回退为桌面截图。
+- 新版工作台设置中选择“Windows Graphics Capture（WGC）”并停止后重新开始观察，才能实际使用该后端。WGC只影响只读观察；派发仍要求游戏窗口在前台。窗口最小化时游戏可能不再产生新帧，程序应显示过期／未知，不承诺最小化仍可用。
+- 已对当前运行中的游戏做只读窗口枚举：唯一可见主窗口来自 Forever 安装目录的 `Wow.exe`，标题“魔兽世界”、窗口类 `waApplication Window`、客户区 `1920×1080`。Qt候选置前、游戏在后台时，WGC `capture_target` 记录了对应进程路径、HWND、窗口类和边界；Format 10 会话 `948393332` 的序号从 `2491` 持续增加至 `2977`，状态为 `VALID`。候选继续运行并观察后，日志中的状态快照数量保持不变，心跳约每5秒一次。这是本机短时后台捕获通过，不代表完全遮挡、最小化或长时稳定已通过。
+- 初次后台实测发现逐帧写完整状态导致约两分钟内生成5个约2 MiB分段（约10.3 MiB）。已递归排除帧身份及各层 `observed_at` 后比较状态，只在实际公开值变化时写快照，并每5秒写轻量帧心跳。旧日志保留作证据；修复后约两分钟日志约1.32 MiB，随后10秒只增加约3 KiB心跳记录。
+- 2026-12-07约08:54的优先级日志记录：SpellID `10181` 的输入函数已调用（`input_sent=true`），随后精确回执变为 `AMBIGUOUS`，没有匹配施法终态。程序按现有保护停止且不重发；持久记录仍为 `PENDING / INPUT_CALLING`，必须人工核查。此证据不表示游戏确实接收了按键或完成施法。
+- 修复未知回执后每个界面时钟周期重复写审计日志的问题；未知时停用本地运行标记，但保留持久锁，不能据此再次派发。
+- 本轮最终离线实验回归：`933 passed, 2 skipped`，含25条现有 Pillow 弃用警告。Qt构建专项：`67 passed`；独立 Qt `onedir` 构建及 `--smoke-test` 通过。候选位置为 `dist/tef-next-wgc-ap-20261207-r4/TEK-Next-Qt-Workbench/TEK-Next-Qt-Workbench.exe`，SHA-256：`1054963239B0C186AD2847C46F429DCFB04A3E29A6282BFEDED357BEED046504`。WGC依赖已随包包含。本轮候选仍运行，软件设置当前选用 `wgc`；之前的设置备份为本机 `app-settings.before-wgc-20261207.json`。
+- 实机已验证游戏处于后台时可持续捕获公开 AP 状态；完全遮挡、最小化及长时稳定仍待用户验证。输入结果未知的持久锁未解除，工作台显示“待核查输入已锁定”，本轮没有进行派发或发送按键。
+
+施工及验收细节见[WGC/AP接线与APL中断复核记录](TEKN_WGC_AP接线与APL中断复核_2026-12-07.md)和[技术路线汇总](TECHNICAL_ROUTES.md)。
+
+## 2026-12-07 APL精确回执诊断补全
+
+- 复核 `08:54:43` 的历史审计记录，确认 `SpellID 10181` 输入函数返回已调用，AP施法事件序号从基线25变为26，随后进入 `AMBIGUOUS`。原日志只保存最终状态和匹配结果，没有保存该事件的类型、SpellID和公开身份令牌；对应 Format 10 事件快照也未找到，因此无法追溯该事件是无起手终态、身份不一致还是其他情况。根因仍未确认。
+- `ReceiptMatcher` 现在分别标记 `TERMINAL_WITHOUT_MATCHED_START`、`TERMINAL_CAST_GUID_MISMATCH`、`TERMINAL_SPELL_ID_MISMATCH`、事件环缺失、其他施法起手及输入状态未知等原因。精确回执变化时审计最多记录8条公开事件的序号、类型、SpellID和数值化令牌；不记录原始 `castGUID`、按键内容或受限状态。
+- 输入结果未知时仍立即停止、不重发，仍保留 `PENDING / INPUT_CALLING` 持久锁；工作台中止提示增加具体原因。没有解除当前锁、没有调用真实输入，也没有证明派发已修复。
+- 回归结果：实验全套 `932 passed, 3 skipped`，25条既有 Pillow 弃用警告；新增匹配器、Qt日志和待核查锁入口用例通过。修改的 Python 文件 `compileall` 和 `git diff --check` 通过。Qt构建专项 `69 passed`，独立 `onedir` 候选和 `--smoke-test` 通过。
+- 锁定入口此前只在“文件”菜单中，诊断停靠栏默认收起，因此锁定时不易找到。本轮新增主工作台顶部的醒目锁定提示和“核查并解除旧锁定…”按钮；与“文件”菜单共用既有人工确认、按键恢复检查及审计流程，不会自动清锁或认定旧施法成功。
+- 最新候选位于 `dist/tef-next-wgc-ap-20261207-r6/TEK-Next-Qt-Workbench/TEK-Next-Qt-Workbench.exe`，SHA-256：`F3A46445B53236163A4C07F88B792E4CFABD23585A8C975C027296CDD32C959C`。已启动并核对进程路径：PID `4088`，窗口标题“TEK Next Qt · 迁移候选”。本轮没有修改或部署游戏插件，只更新了桌面 Qt 工作台。
+- 活动持久记录仍为 `PENDING / INPUT_CALLING`，请求号 `5bd4ee922b3e4b21a333e61c7438f0bb`，SpellID `10181`，会话 `567621638`、事件基线25。未清锁、未重发；需先核查游戏和按键状态，再由用户通过工作台人工解除流程处理。
+
+下一次人工验收应使用新候选，在确认旧输入结果并按工作台流程人工解除锁后，单独观察 `priority_receipt_state`／`priority_attempt_unconfirmed` 的 `receipt_failure_code` 与 `receipt_observed_events`。不得把旧尝试直接重放或自动清锁。施工说明见[WGC/AP接线与APL中断复核记录](TEKN_WGC_AP接线与APL中断复核_2026-12-07.md)。
+
+## 2026-12-07 连续派发停在第二次尝试：失败回执与APL回落
+
+- 用户确认已经实际派发一次，随后又停止。日志核对显示，Paladin 会话 `1180061022` 中第1行 `SpellID 20163` 和另一轮第1行 `SpellID 25780` 都先有 `input_sent=true`，再各自收到同 `castToken` 的公开 `SUCCEEDED`；随后工作台再次选择同一第1行，第二次尝试只收到类型9、同 SpellID、带令牌的 `UNIT_SPELLCAST_FAILED`，未观察到起手，旧实现因此转 `AMBIGUOUS` 并保留锁。实际文件分别为 `priority-audit/tef-lab-20261207-101136-667f6ffa.jsonl` 与 `priority-audit/tef-lab-20261207-101154-27e7df53.jsonl`。
+- 已检查本机 `workspace.json`：Paladin `single` 当前只有两行（`25780`、`20163`），两行均无 `strategies` 条件；相邻AP状态快照中两项公开 `usable` 与 `cooldown_ready` 均为真。因此每次成功后第1行仍满足当前APL，重新从首行选中它符合现有优先级语义。若期望成功后转至其它行，需要策略条件使已完成的高优先级条目不再满足；优先级APL不会像固定序列一样自动按行推进。
+- 已修改 `ReceiptMatcher`：唯一、连续、同请求 SpellID 的类型9／11公开失败终态在会话、输入代次及事件连续性检查通过后，可以作为 `FAILED` 结清；它不构成成功、不推进技能组／序列或成功计数。成功和带起手的失败仍要求精确 castGUID 匹配；其他事件组合继续锁定并要求人工核查。
+- 已修改APL回落：确认失败的普通优先级行在本轮暂时跳过，以便检查后续行；后续行均明确不满足后，在150毫秒既有间隔后清除失败行并重新扫描。候选成功后清空本轮失败行，再从第一优先级重评。列表循环仍在同一步重试，未改其语义。
+- 截至该次 r6 日志，真实持久记录请求号 `32ee20c02d0545989467928c5020c8e9`、SpellID `25780`、会话 `1180061022`、事件基线5，状态为 `PENDING / INPUT_CALLING`；其后已在10:57:13.299记录人工核查解锁，当前状态以本文件顶部的10:57实测记录为准。
+- 本轮新增回执及优先级回落测试后，实验全量回归为 `936 passed, 3 skipped`，25条既有 Pillow 弃用警告；`compileall` 与 `git diff --check` 通过。Qt候选构建专项 `70 passed`，PyInstaller `onedir` 构建及 `--smoke-test` 均通过。
+- 按根目录 README 执行的基线契约、TEF Lua模拟 `393` 项、根 pytest `262 passed`／23 个子测试、TEF unittest `2 passed`、TEK unittest `249 passed` 和正式 Python 编译检查均通过；Lupa Lua 5.1 解析了166个受版本控制的 Lua 文件。TEK unittest 曾在和长测试并行时出现一次异步状态断言失败，停止并行负载后单独重跑为全通过，说明该测试对调度时序敏感。
+- 新候选已启动：`dist/tef-next-wgc-ap-20261207-r7/TEK-Next-Qt-Workbench/TEK-Next-Qt-Workbench.exe`，PID `29056`，SHA-256 `73F3EAD35DA162866CE2C823E99AE0E9240EEB0BAB10E2906B7ACEB9BDE13105`。已仅按精确路径关闭旧实验 r6（PID `4088`）；未操作正式 TEK。
+- 截至这段历史施工记录，当时活动记录仍为 `PENDING / INPUT_CALLING`（SpellID `25780`），r7 尚未实机复测；其后人工解除旧记录并完成的实机结果见本文件顶部最新记录。
+
+## 2026-12-07 审计意见首轮施工
+
+- 已从远端快进至 `d2a02e6`，本地 `main` 与 `origin/main` 基线一致；工作区中的本轮改动尚未提交，也未推送。
+- 按审计报告的首轮建议完成普通 APL 次数语义和输入生命周期整改：普通 `always` APL 不再被固定序列 `repeatCount` 耗尽；APL 与增益维护共用完整保护预检、两次发送前复核、窗口目标复核和既有频率限制。输入调用结果未知时不自动重发；持久记录明确区分 `PREPARED`、`INPUT_CALLING`、精确终态和损坏状态。
+- 完成 Qt 软件设置和诊断入口：工作区刷新、截图后端、日志保留、输入保护只读状态、运行状态、资源和 HUD 等设置集中在一个对话框。日志支持滚动和保留期管理；诊断包排除工作区策略、截图、游戏 SavedVariables、宏正文及按键绑定。
+- 新增独立 WGC 游戏窗口只读预览概念验证。它尚未接入 Format 10/AP 链路，未保存截图，也不含策略或输入代码。当前证据仅为依赖导入和 Qt 启停冒烟检查；后台、遮挡及最小化实机行为待验收。
+- 最终实验离线回归：`928 passed, 2 skipped`，25条现有 Pillow 弃用警告；正式项目基线契约通过；原 TEF 模拟回归 `393 passed`；正式 TEK `249 passed`；根目录 pytest `262 passed, 23 subtests passed`；插件验收包装 `2 passed`；346个 Lua 文件经 Lua 5.1 语法编译，0错误。
+- Qt 候选实际构建与 `--smoke-test` 通过；Qt 专项 `62 passed`。候选位置为 `dist/tef-next-audit-remediation-20261207-r2/TEK-Next-Qt-Workbench/TEK-Next-Qt-Workbench.exe`，SHA-256 为 `58A3190C695B448EFF320EC2A874D61C74C7DB0EC6766F7CE85C6457A38F7CBC`。该候选未替换或关闭任何活动程序。
+- 本轮没有进行实机派发、真实 WGC 捕获、职业策略验收或30分钟性能测试。审计报告中“此前曾有一次真实 Format 10 单次派发成功”保留为历史事实；不视为本轮代码或新候选的重新验收。
+- 施工详情见[运行语义与输入恢复记录](TEKN运行语义与输入恢复施工记录_2026-12-07.md)、[软件设置与诊断记录](TEKN软件设置与诊断施工记录_2026-12-07.md)和[WGC只读预览记录](WGC只读窗口预览概念验证_2026-12-07.md)。
+
+本文件是实验项目唯一当前状态入口。Stage41 状态已归档至 [Stage41 历史交接](CURRENT_STATUS_STAGE41_2026-12-05.md)。本轮完成的是首轮整改，不代表审计报告所列全部后续工作或实机验收完成。
 
 本文件是实验项目唯一的当前状态入口。Stage41 状态已归档至 [Stage41 历史交接](CURRENT_STATUS_STAGE41_2026-12-05.md)。本轮产品化实现尚待用户进行职业技能、图标语义和30分钟性能实机验收；没有把离线或构建结果写成实机通过。
 
@@ -9,7 +114,7 @@
 - 施工基线为 `01e5c5c347be35298ed416282ccfe4ff6ef0e3ae`；只修改 `experiments/tef-next-mvp` 下的 Format 10 光环观察、TEK Next 策略预览/Qt 条件编辑和相应测试，没有改正式 TEF、正式 TEK、TEAP v3 或 Format 10 线协议。
 - Format 10 普通光环不再依赖 `SetApplicationBar`；阈值光环才创建应用数状态条。阈值模式用未匹配底色，普通存在模式使用匹配色；同槽切换模式时同步更新阈值和覆盖层。容器固定槽重配 API、初始化时机和真实游戏生命周期仍待实测。
 - 单条策略预览现在和完整优先级预览一样保留公开 CDM 精确 `(分类, CooldownID)` 身份及关联 SpellID。新增同状态差分用例。
-- 原生视觉 `auraPresence` 仍可出现在观察诊断中，但策略求值固定 UNKNOWN，不具备公开派发资格；Qt 不允许新建该条件，旧配置只读保留。未把光环颜色转换为外部自动输入依据。
+- 截至本节记录的 2026-12-06 代码，原生视觉 `auraPresence` 固定 UNKNOWN，Qt 不允许新建；这是当时的状态。2026-12-07 后续源码已开放经验证的自身有益光环存在条件，详见本文件顶部；没有将光环颜色伪装为公开状态。
 - 本轮实验项目全量离线回归：`919 passed, 0 skipped`，含 25 条 Pillow 弃用警告；Qt 构建脚本另运行界面专项 `58 passed`。新增同一 CDM 条件跨单条预览、完整优先级、离线求值、条件编辑及保存读取的差分用例，并覆盖单槽 200 次观察配置修订仍复用同一容器。一次旧诊断测试错误地把原生视觉光环当作可派发条件，已改为验证 `UNKNOWN` 后全量复跑通过。以上不证明插件客户端容器行为、真实输入或施法成功。
 - 2026-12-06 20:12（北京时间）由当前工作区源码构建独立 Qt `onedir` 候选，构建脚本中的 `--smoke-test` 成功。候选为 `dist/tef-next-audit-20261206/qt-candidate/TEK-Next-Qt-Workbench/TEK-Next-Qt-Workbench.exe`，SHA-256：`D283C1B53FA9ADE2EAB8C403233CBCB3D83259DE5E8A86C67BB72145AC4343B5`。未部署或替换正式 TEK；正式 TEK 和游戏进程均保持原样。之后确认正式 TEK 的两个进程记录可能是 PyInstaller 单文件程序的父子进程，不能据进程数认定为两份实例。
 - 随后以独立 `LOCALAPPDATA` 数据目录启动该候选（PID `19232`），从正常 Qt 工作台读取到实时 Format 10 状态：会话 `1419612135`、序号 `30464`、代次 `1`、质量 `VALID`，实时职业为圣骑士，角色身份仍为未提供。游戏客户端为 `wowf 1.60.1.71309`；观察日志为 `dist/tef-next-audit-20261206/candidate-data/TEKNextQtWorkspace/logs/tef-lab-20261206-201547-8c1b7204.jsonl`。当前工作区方案为空，APL 未启动，游戏意图关闭、门禁为 0；未触发任何输入。该结果证明本次观察帧成功，不证明持续稳定或派发成功。隔离数据位于 `dist/tef-next-audit-20261206/candidate-data/`。
@@ -87,12 +192,12 @@
 ### 2026-12-06 Qt 增益维护与光环／CDM条件
 
 - Qt 增益维护改为用户手动启动的持续评估；最多16条已保存条目按列表索引从高到低检查，首条明确满足且公开技能资格通过的技能成为候选。较高优先级条目为未知时会阻断，不跳到后续条目。
-- 历史实现记录（已由本文件顶部的专项审计修订）：当时曾将 `auraPresence` 作为可配置条件读取 AP 原生光环观察，并保留 `NATIVE_VISUAL / OBSERVATION_ONLY` 质量；该条件现已固定返回 UNKNOWN，不参与策略派发，Qt 仅只读保留旧配置。`cdmBuff`／`cdmCooldown` 仍只消费完整公开 CDM 分页。
+- 历史实现记录（已由本文件顶部的专项审计修订）：2026-12-06 时 `auraPresence` 固定返回 UNKNOWN；2026-12-07 后续源码改为仅让验证映射中的自身有益存在条件进入显式 APL 优先级／列表路径，并保留 `NATIVE_VISUAL / OBSERVATION_ONLY`。截至2026-12-06，`cdmBuff`／`cdmCooldown` 仅消费完整公开 CDM 分页；后续源码允许显式 APL 路径读取经过稳定确认且身份匹配的 `NATIVE_VISUAL` CDM，增益维护及普通公开状态路径仍保持原要求。
 - 光环和 CDM 的数据来源与身份继续分开；原记录中的 AND 组合规则仅适用于其有效的策略条件，未知状态不得被视觉“光环不存在”覆盖。
 - 每次输入仍需 `castGUID` 事件基线、持久身份封存、人工输入代次未变、前台和输入保护复核。只有匹配成功／失败终态才重新评估；状态未知、日志失败或回执歧义保留持久锁并停止后续输入。手动停止不删除在途锁。
 - 本次改动及离线回归不证明游戏内实际派发；用户尚未手动验收。工作台和游戏的真实前台、门禁及输入状态仍须在当前客户端逐项检查。
 - 本轮定向回归118项通过（增益求值、来源区分、优先级诊断、Qt持续维护、方案模型及分享码）；Qt 构建脚本中的界面回归54项通过；PyInstaller 独立目录构建及 `--smoke-test` 成功。随后复跑包含最新原生视觉端到端假输入器场景的相关集合101项通过，另17项方案模型／分享码测试通过。新候选为 `dist/tef-next-continuous-maintenance-20261206/qt-candidate/TEK-Next-Qt-Workbench/TEK-Next-Qt-Workbench.exe`，SHA-256：`3A25304FBC87ED1D46ED93634D219E7FDDEF2F8BD05DF764867D2861C5E22883`。以上均为离线证据，不代表游戏实机派发通过。
-- 用户 13:24（北京时间）持续维护日志记录：工作台已启动 1 条增益条目，随后等待原因是 `公开状态未知：cdmBuff`；该日志没有 `maintenance_attempt_sealed` 或 `input_sent`，本次没有进入实际输入调用。尝试选择器会先验证 AP 帧新鲜度、职业／存活和游戏控制门禁，再求值策略，因此该记录显示阻断发生于 CDM 条件求值。旧建议曾提出改用 `auraPresence`，现已由 2026-12-06 专项审计撤回：Format 10 光环状态是 `NATIVE_VISUAL / OBSERVATION_ONLY`，不能作为运行条件；若缺少公开 CDM 状态，必须保留 UNKNOWN。原始观察日志已到 2 MiB 上限，无法复原该次阻断帧的完整字段。修订依据见[专项审计整改记录](TEFN_TEK_NEXT专项审计整改_2026-12-06.md)。
+- 用户 13:24（北京时间）持续维护日志记录：工作台已启动 1 条增益条目，随后等待原因是 `公开状态未知：cdmBuff`；该日志没有 `maintenance_attempt_sealed` 或 `input_sent`，本次没有进入实际输入调用。尝试选择器会先验证 AP 帧新鲜度、职业／存活和游戏控制门禁，再求值策略，因此当时阻断发生于 CDM 条件求值。此处关于不以光环视觉代替公开 CDM 的结论仅描述当时路径；2026-12-07 后续实验 APL 可在显式条件下读取已接入的 `NATIVE_VISUAL / OBSERVATION_ONLY` 光环／CDM，具体映射和质量边界见本文件顶部。原始观察日志已到 2 MiB 上限，无法复原该次阻断帧的完整字段。
 - 同轮修正游戏端手动门禁：手动模式执行“打开门禁”改为立即进入 `gate=1` 并持续放行，直到用户手动关门、撤销意图、关闭许可／AP 信号或切换世界；15 秒等待战斗超时仅保留给自动与半自动模式。门禁 Lua 回归 4 项通过、`git diff --check` 通过。`RuntimeControls.lua` 已单文件部署到 `C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\TEF_Format10_Probe\RuntimeControls.lua`，源文件与目标 SHA-256 均为 `217C88E221A7068D9B0643902AEE9BBD57B68650D5C4C75C557BB595587BDEDB`；旧文件备份于 `dist/deployment-backups/TEF_Format10_Probe/manual-gate-open-continuous-20261206/RuntimeControls.lua`。客户端仍运行，尚未 `/reload`，所以新门禁行为尚未在当前游戏会话加载或实机验证。
 - 2026-12-06 13:47（北京时间）维护审计日志 `C:\Users\CZW\AppData\Local\TEKNextQtWorkspace\maintenance-audit\tef-lab-20261206-133420-fd9ff243.jsonl` 的快照中，出现 `maintenance_armed` 1 次、`maintenance_ready` 1 次及等待记录；没有 `maintenance_attempt_sealed`、`maintenance_attempt` 或 `input_sent`。等待原因主要为 `manual_wait_freshness`、`manual_input_held`、`window_process_mismatch`、`manual_release_delay` 和“前台窗口与采集窗口不一致”，另有“观察帧已过期”及一次“游戏端运行意图未开启”。前台／人工输入类记录标注在“输入保护预检”阶段：代码先执行 `run.choose()`，再执行 `protection.preflight()`（`tek_next/maintenance_dispatch.py:281-285`），说明这些记录对应的候选已通过该次策略求值，但在实际输入前被保护阻断；单次运行意图未开启仍是独立的游戏端门禁原因。日志证明没有实际按键调用，不能据此宣称已派发。
 

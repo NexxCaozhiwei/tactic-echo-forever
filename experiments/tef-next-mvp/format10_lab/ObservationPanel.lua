@@ -5,7 +5,9 @@ local window,fields,rows,db=nil,{aura={},cdm={}}, {},nil
 local class,kind,page,selected=nil,"aura",1,nil
 local draftState,pending,setting,deleted,onClose=nil,false,false,nil,nil
 local viewMode="slots"
-local catalogCategory=0
+local catalogCategory=nil
+local catalogChoice=nil
+local refreshCDMPreview
 local categoryNames={[0]="核心冷却",[1]="功能冷却",[2]="增益图标",[3]="增益条"}
 local pageOrder={"overview","basic","aura","cdm","controls","assets","diagnostics"}
 local pageNames={overview="状态总览",basic="基础观察",aura="光环管理",cdm="CDM 管理",
@@ -83,9 +85,9 @@ end
 local function entryName(row)
  if row.catalog and row.name then
   if kind=="aura" then return row.name.." · 法术 ID "..row.spellID end
-  return row.name.." · "..(categoryNames[row.category] or "分类未知").." · CDM "..row.cooldownID.." · 技能 "..(row.spellID or "未知")
+  return row.name.." · "..(categoryNames[row.category] or "类别未知").." · 提示 SpellID "..(row.spellID or "未知").." · 冷却 ID "..row.cooldownID
  end
- local id=kind=="aura" and row.spellID or row.spellID or row.cooldownID
+ local id=row.spellID
  local name
  if type(id)=="number" and type(C_Spell)=="table" and type(C_Spell.GetSpellName)=="function" then
   local ok,value=pcall(C_Spell.GetSpellName,id)
@@ -95,7 +97,7 @@ local function entryName(row)
   end
  end
  if kind=="aura" then return (name and (name.." · ") or "").."法术 "..row.spellID.." · "..(row.unit or "未知").." · "..(row.filter or "未知")..(row.threshold and (" · ≥"..row.threshold.."层") or " · 存在") end
- return (name and (name.." · ") or "")..(categoryNames[row.category] or "未知分类").." · 冷却 "..row.cooldownID.." · 技能 "..(row.spellID or "未指定")
+ return (name and (name.." · ") or "")..(categoryNames[row.category] or "类别未知").." · CDM SpellID "..(row.spellID or "未解析").." · 冷却 ID "..row.cooldownID
 end
 local function publicValue(value,expected)
  if type(issecretvalue)~="function" then return nil end
@@ -291,7 +293,12 @@ local function catalogEntries()
  else
   local catalog=lab.CDMCatalog and lab.CDMCatalog.discover()
   for _,row in ipairs(catalog and catalog.rows or {}) do
-   if row.category==catalogCategory and queryMatches(query,row.name or "名称未知",row.cooldownID,row.spellID or "",categoryNames[row.category] or "") then
+   local categoryPublic=false
+   for _,state in ipairs(catalog and catalog.categories or {}) do
+    if state.category==row.category and state.quality=="PUBLIC" then categoryPublic=true; break end
+   end
+   if categoryPublic and row.quality=="PUBLIC" and (catalogCategory==nil or row.category==catalogCategory)
+    and queryMatches(query,row.name or "名称未知",row.cooldownID,row.spellID or "",categoryNames[row.category] or "") then
     result[#result+1]={catalog=true,name=row.name or "名称未知",category=row.category,cooldownID=row.cooldownID,spellID=row.spellID}
    end
   end
@@ -322,13 +329,20 @@ local function fieldsFor(row)
   window.auraForm.filter:SetText("类型："..(P.filter=="HELPFUL" and "增益" or P.filter=="HARMFUL" and "减益" or "待定义"))
   window.auraForm.enabled:SetChecked(row==nil or row.enabled==true)
  else
-  put("cooldownID",row and row.cooldownID); put("spellID",row and row.spellID); put("priority",row and row.priority or 50)
-  P.category=row and row.category or 0
-  for index,button in ipairs(window.cdmForm.categories) do
-   local category=index-1; local activeCategory=viewMode=="catalog" and catalogCategory or P.category
-   button:SetText((activeCategory==category and "● " or "○ ")..categoryNames[category])
+  local displaySpell=row and row.spellID
+  if row and not displaySpell and lab.CDMCatalog and type(lab.CDMCatalog.resolveIdentity)=="function" then
+   local resolved=lab.CDMCatalog.resolveIdentity(row.category,row.cooldownID)
+   displaySpell=resolved and resolved.spellID
   end
+  put("spellID",displaySpell); put("priority",row and row.priority or 50)
+  catalogChoice=nil
+  for index,button in ipairs(window.cdmForm.categories) do
+   local category=index-1
+   button:SetText((catalogCategory==category and "● " or "○ ")..categoryNames[category])
+  end
+  if window.cdmForm.categoryAll then window.cdmForm.categoryAll:SetText((catalogCategory==nil and "● " or "○ ").."全部类型") end
   window.cdmForm.enabled:SetChecked(row==nil or row.enabled==true)
+  if refreshCDMPreview then refreshCDMPreview() end
  end
  setting=false; pending=false
  window.editor:SetText(selected and ("编辑第 "..selected.." 项") or "新增观察项")
@@ -337,14 +351,9 @@ local function selectCategory(category)
  if viewMode=="catalog" then
   catalogCategory=category
   for index,button in ipairs(window.cdmForm.categories) do local value=index-1; button:SetText((catalogCategory==value and "● " or "○ ")..categoryNames[value]) end
+  if window.cdmForm.categoryAll then window.cdmForm.categoryAll:SetText((catalogCategory==nil and "● " or "○ ").."全部类型") end
   refresh(); return
  end
- if P.category==category then return end
- P.category=category
- for index,button in ipairs(window.cdmForm.categories) do
-  local value=index-1; button:SetText((P.category==value and "● " or "○ ")..categoryNames[value])
- end
- pending=true; status("CDM 分类有未暂存修改；请暂存条目后再切换。")
 end
 local function navigationAllowed()
  if pending then status("有输入尚未暂存；请先暂存条目或放弃当前输入。") return false end
@@ -352,12 +361,85 @@ local function navigationAllowed()
 end
 local refresh
 local function fieldText(key) return fields[kind][key]:GetText():match("^%s*(.-)%s*$") end
+refreshCDMPreview=function()
+ if not window or not window.cdmForm or not window.cdmForm.identity then return end
+ local text=fields.cdm.spellID and fields.cdm.spellID:GetText():match("^%s*(.-)%s*$") or ""
+ local spellID=tonumber(text)
+ if not spellID or spellID%1~=0 or spellID<1 or spellID>16777215 then
+  local existing=selected and draftState and draftState.profile.cdm[selected]
+  if existing and not existing.spellID then
+   window.cdmForm.identity:SetText("现有目录身份："..(categoryNames[existing.category] or "类别未知")..
+    " · 冷却 ID "..tostring(existing.cooldownID).."；未解析 Tooltip SpellID，原身份会保留。")
+  else
+   window.cdmForm.identity:SetText("填写 CDM 提示框里的 SpellID，或打开目录选择；系统会自动识别类别和冷却 ID。")
+  end
+  return
+ end
+ if not lab.CDMCatalog or type(lab.CDMCatalog.resolveSpellID)~="function" then
+  window.cdmForm.identity:SetText("公开 CDM 目录不可用；不能解析 SpellID。")
+  return
+ end
+ local entry,why
+ if catalogChoice and catalogChoice.spellID==spellID then
+  entry,why=lab.CDMCatalog.resolveIdentity(catalogChoice.category,catalogChoice.cooldownID)
+  if entry and entry.spellID~=spellID then entry=nil; why="所选目录身份已变化，请刷新目录后重新选择" end
+ else
+  local existing=selected and draftState and draftState.profile.cdm[selected]
+  if existing and existing.spellID==spellID then
+   entry=lab.CDMCatalog.resolveIdentity(existing.category,existing.cooldownID)
+   if entry and entry.spellID~=spellID then entry=nil end
+  end
+  if not entry then entry,why=lab.CDMCatalog.resolveSpellID(spellID) end
+ end
+ if entry then
+  window.cdmForm.identity:SetText("识别结果："..(entry.name or "名称未知").." · "..
+   (categoryNames[entry.category] or "类别未知").." · 冷却 ID "..entry.cooldownID..
+   " · CDM SpellID "..entry.spellID)
+ else
+  window.cdmForm.identity:SetText("暂不能识别："..tostring(why or "公开目录未匹配"))
+ end
+end
 local function integerText(key,optional,min,max)
  local text=fieldText(key)
  if optional and text=="" then return nil,true end
  local value=tonumber(text)
  if not value or value%1~=0 or value<min or value>max then return nil,false end
  return value,true
+end
+local function canonicalCDM(row)
+ local catalog=lab.CDMCatalog
+ if not catalog or type(catalog.resolveSpellID)~="function" or type(catalog.resolveIdentity)~="function" then
+  return nil,"当前公开 CDM 目录不可用；不能解析 CDM SpellID"
+ end
+ local entry,why
+ if type(row.spellID)=="number" then
+  if catalogChoice and catalogChoice.spellID==row.spellID then
+   entry,why=catalog.resolveIdentity(catalogChoice.category,catalogChoice.cooldownID)
+   if entry and entry.spellID~=row.spellID then entry=nil; why="所选目录身份已变化，请刷新目录后重新选择" end
+  else
+   local existing=selected and draftState and draftState.profile.cdm[selected]
+   if existing and existing.spellID==row.spellID then
+    entry=catalog.resolveIdentity(existing.category,existing.cooldownID)
+    if entry and entry.spellID~=row.spellID then entry=nil end
+   end
+   if not entry then entry,why=catalog.resolveSpellID(row.spellID) end
+  end
+  if not entry then return nil,why or "不能唯一解析 CDM SpellID；请从公开目录选择" end
+  row.category=entry.category; row.cooldownID=entry.cooldownID; row.spellID=entry.spellID
+  return row,nil,"已识别："..(entry.name or "名称未知").." · "..
+   (categoryNames[entry.category] or "类别未知").." · 冷却 ID "..entry.cooldownID..
+   "（CDM SpellID "..entry.spellID.."）。"
+ end
+
+ -- 旧配置没有关联 SpellID 时，编辑其他字段不抹掉已有的精确身份。
+ if type(row.category)=="number" and type(row.cooldownID)=="number" then
+  entry=catalog.resolveIdentity(row.category,row.cooldownID)
+  if entry then row.spellID=entry.spellID end
+  return row,nil,entry and ("已识别旧条目："..(categoryNames[entry.category] or "类别未知")..
+   " · 冷却 ID "..entry.cooldownID.." · CDM SpellID "..entry.spellID.."。") or
+   "保留现有 CDM 精确身份；当前公开目录未能解析其 SpellID。"
+ end
+ return nil,"请输入 CDM 提示框中的 SpellID，或从公开 CDM 目录选择条目"
 end
 local function rowFromFields()
  local form=kind=="aura" and window.auraForm or window.cdmForm
@@ -375,15 +457,23 @@ local function rowFromFields()
   end
   return {spellID=spell,unit=P.unit or "player",filter=P.filter or "HELPFUL",mode=threshold and "threshold" or "presence",threshold=threshold,priority=priority,enabled=enabled}
  end
- local cooldownID,idOK=integerText("cooldownID",false,1,16777215)
  local spellID,spellOK=integerText("spellID",true,1,16777215)
- if not idOK then return nil,"CDM 冷却 ID 需为有效正整数" end
- if not spellOK then return nil,"技能 ID 需为有效正整数，未知时可留空" end
- return {category=P.category or 0,cooldownID=cooldownID,spellID=spellID,priority=priority,enabled=enabled}
+ if not spellOK then return nil,"CDM 提示中的 SpellID 需为有效正整数" end
+ if spellID then return {spellID=spellID,priority=priority,enabled=enabled} end
+ local d=getDraft(); local old=selected and d and d.profile.cdm[selected]
+ if old and not old.spellID then
+  local row=clone(old); row.priority=priority; row.enabled=enabled; return row
+ end
+ return nil,"请输入 CDM 提示框中的 SpellID，或从公开 CDM 目录选择条目"
 end
 local function stage()
  local d,why=getDraft(); if not d then status(why); return false end
  local row,reason=rowFromFields(); if not row then status("未暂存："..reason); return false end
+ local identityNotice
+ if kind=="cdm" then
+  row,reason,identityNotice=canonicalCDM(row)
+  if not row then status("未暂存："..reason); return false end
+ end
  local profile=clone(d.profile); local list=profile[kind]
  if selected then list[selected]=row
  else
@@ -393,7 +483,7 @@ local function stage()
  local clean,invalid=lab.ObservationValidator.profile(profile)
  if not clean then status("未暂存："..(invalid or "观察配置无效")); return false end
  d.profile=clean; d.dirty=true; selected=nil; fieldsFor(nil); refresh()
- status("条目已暂存；点击“保存当前角色”后才会生效。")
+ status(identityNotice or "条目已暂存；点击“保存当前角色”后才会生效。")
  return true
 end
 local function selectKind(value)
@@ -428,13 +518,13 @@ local function selectCatalog(row)
  if kind=="aura" then
   fields.aura.id:SetText(tostring(row.spellID))
  else
-  P.category=row.category; fields.cdm.cooldownID:SetText(tostring(row.cooldownID))
   fields.cdm.spellID:SetText(row.spellID and tostring(row.spellID) or "")
-  for index,button in ipairs(window.cdmForm.categories) do local value=index-1; button:SetText((P.category==value and "● " or "○ ")..categoryNames[value]) end
+  catalogChoice={category=row.category,cooldownID=row.cooldownID,spellID=row.spellID,name=row.name,quality=row.quality}
+  if refreshCDMPreview then refreshCDMPreview() end
  end
  pending=true; viewMode="slots"; page=selected and math.floor((selected-1)/PAGE_SIZE)+1 or 1
  window.search:SetText(""); refresh()
- status("已带入精确目录身份；尚未修改草稿，点击“暂存条目”后才会加入或替换。")
+ status("已选择 CDM 技能；SpellID 与目录类别、冷却 ID 已带入草稿输入，点击“暂存条目”后生效。")
 end
 refresh=function()
  if not window then return end
@@ -448,9 +538,19 @@ refresh=function()
  end
  kind=activePage
  if window.auraForm then window.auraForm:SetShown(kind=="aura") end
- if window.cdmForm then window.cdmForm:SetShown(kind=="cdm") end
- window.searchLabel:SetText(viewMode=="catalog" and "技能／光环目录搜索" or "当前清单搜索")
- window.catalogToggle:SetText(viewMode=="catalog" and "返回观察槽" or "打开技能目录")
+ if window.cdmForm then
+  window.cdmForm:SetShown(kind=="cdm")
+  local inCatalog=kind=="cdm" and viewMode=="catalog"
+   if window.cdmForm.categoryFilter then window.cdmForm.categoryFilter:SetShown(inCatalog) end
+   if window.cdmForm.categoryAll then window.cdmForm.categoryAll:SetShown(inCatalog) end
+  for _,button in ipairs(window.cdmForm.categories) do button:SetShown(inCatalog) end
+  if window.cdmForm.identity then window.cdmForm.identity:SetShown(kind=="cdm" and not inCatalog) end
+  if window.cdmForm.enabled then window.cdmForm.enabled:SetShown(kind=="cdm" and not inCatalog) end
+  fields.cdm.spellID:SetEnabled(not inCatalog)
+  fields.cdm.priority:SetEnabled(not inCatalog)
+ end
+ window.searchLabel:SetText(viewMode=="catalog" and (kind=="cdm" and "CDM 名称／SpellID 搜索" or "技能／光环目录搜索") or "当前清单搜索")
+ window.catalogToggle:SetText(viewMode=="catalog" and "返回观察槽" or (kind=="cdm" and "选择 CDM 技能" or "打开技能目录"))
  window.catalogRefresh:SetShown(viewMode=="catalog")
  local assets=lab.Format10Assets and lab.Format10Assets.snapshot()
  if assets then
@@ -500,7 +600,7 @@ local function toggleCatalog()
  if not navigationAllowed() then return end
  viewMode=viewMode=="catalog" and "slots" or "catalog"
  if viewMode=="catalog" then
-  if kind=="cdm" and lab.CDMCatalog then catalogCategory=P.category; lab.CDMCatalog.discover(true) end
+  if kind=="cdm" and lab.CDMCatalog then catalogCategory=nil; lab.CDMCatalog.discover(true) end
   if kind=="aura" and lab.ActionCatalog and lab.ActionCatalog.dirty then pcall(lab.ActionCatalog.refresh) end
  end
  page=1; refresh()
@@ -580,13 +680,23 @@ local function build()
  field(auraForm,"aura",24,-12,"法术 ID","id",216); field(auraForm,"aura",264,-12,"层数阈值（空＝只判断存在）","threshold",216); field(auraForm,"aura",504,-12,"优先级（1～100）","priority",216)
  auraForm.unit=makeButton(auraForm,"单位：自身",24,-70,128,28,function() P.unit=P.unit=="player" and "target" or P.unit=="target" and "player" or "player"; auraForm.unit:SetText("单位："..(P.unit=="player" and "自身" or "目标")); pending=true; status("字段有未暂存修改；请暂存条目后再切换。") end)
  auraForm.filter=makeButton(auraForm,"类型：增益",160,-70,128,28,function() P.filter=P.filter=="HELPFUL" and "HARMFUL" or P.filter=="HARMFUL" and "HELPFUL" or "HELPFUL"; auraForm.filter:SetText("类型："..(P.filter=="HELPFUL" and "增益" or "减益")); pending=true; status("字段有未暂存修改；请暂存条目后再切换。") end)
- field(cdmForm,"cdm",24,-12,"CDM 冷却 ID","cooldownID",216); field(cdmForm,"cdm",264,-12,"关联技能 ID（可空）","spellID",216); field(cdmForm,"cdm",504,-12,"优先级（1～100）","priority",216)
+ field(cdmForm,"cdm",24,-12,"CDM 提示框里的 SpellID","spellID",216); field(cdmForm,"cdm",264,-12,"优先级（1～100）","priority",216)
+ cdmForm.identity=makeLabel(cdmForm,"填写 CDM 提示框里的 SpellID，或打开目录选择；系统会自动识别类别和冷却 ID。",24,-64,712)
+ fields.cdm.spellID:SetScript("OnTextChanged",function(_,user)
+  if user and not setting then
+   catalogChoice=nil; pending=true
+   status("SpellID 已修改；待按公开 CDM 目录解析，暂存前不会改变当前配置。")
+   if refreshCDMPreview then refreshCDMPreview() end
+  end
+ end)
  cdmForm.categories={}
+  cdmForm.categoryFilter=makeLabel(cdmForm,"目录筛选：",24,-60,96)
+  cdmForm.categoryAll=makeButton(cdmForm,"全部类型",128,-82,104,28,function() selectCategory(nil) end)
  for index=1,4 do
   local value=index-1
-  cdmForm.categories[index]=makeButton(cdmForm,categoryNames[value],24+(index-1)*112,-70,104,28,function() selectCategory(value) end)
+   cdmForm.categories[index]=makeButton(cdmForm,categoryNames[value],240+(index-1)*112,-82,104,28,function() selectCategory(value) end)
  end
-  cdmForm.enabled=trackEditor(CreateFrame("CheckButton",nil,cdmForm,"InterfaceOptionsCheckButtonTemplate")); cdmForm.enabled:SetPoint("TOPLEFT",cdmForm,"TOPLEFT",472,-68); cdmForm.enabled.Text:SetText("启用此槽")
+ cdmForm.enabled=trackEditor(CreateFrame("CheckButton",nil,cdmForm,"InterfaceOptionsCheckButtonTemplate")); cdmForm.enabled:SetPoint("TOPLEFT",cdmForm,"TOPLEFT",504,-88); cdmForm.enabled.Text:SetText("启用此槽")
  cdmForm.enabled:SetScript("OnClick",function() if not setting then pending=true; status("字段有未暂存修改；请暂存条目后再切换。") end end)
   auraForm.enabled=trackEditor(CreateFrame("CheckButton",nil,auraForm,"InterfaceOptionsCheckButtonTemplate")); auraForm.enabled:SetPoint("TOPLEFT",auraForm,"TOPLEFT",304,-68); auraForm.enabled.Text:SetText("启用此槽")
  auraForm.enabled:SetScript("OnClick",function() if not setting then pending=true; status("字段有未暂存修改；请暂存条目后再切换。") end end)
@@ -603,7 +713,7 @@ local function build()
  end)
  makeButton(actions,"放弃草稿",408,-14,128,32,discard)
  makeButton(actions,"保存当前角色",544,-14,168,32,save)
-  makeLabel(f,"公开状态只采用可公开 API；目标光环、层数和受限 CDM 值会明确显示未知。目录选择保留精确 ID。",24,-638,712)
+   makeLabel(f,"CDM 只需输入提示框中的 SpellID 或从目录选择；系统按公开目录识别类别与冷却 ID。目录不完整或身份多义时不会猜测。",24,-638,712)
   f.assetStatus=makeLabel(f,"",24,-666,712)
  auraForm.inputs=fields.aura; cdmForm.inputs=fields.cdm
   trackingEditor=false

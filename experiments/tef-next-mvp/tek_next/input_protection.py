@@ -4,6 +4,8 @@ import math
 import time
 import ctypes
 import win32gui
+from tek.src.dispatch_rate_limiter import DispatchRateLimiter
+from tek.src.dispatch_failure_tracker import DispatchFailureTracker
 from tek.src.physical_input import PhysicalInputPause, WindowsPhysicalInputMonitor, SemiAutoTrigger
 from tek.src.windows_foreground import WindowsForegroundDetector
 from tek.src.windows_sendinput import WindowsSendInputDispatcher, VIRTUAL_KEYS
@@ -33,6 +35,9 @@ class InputProtection:
         self.physical_query=physical_query or self._async_key_down
         self.window_bounds=window_bounds or self._window_bounds
         self.dispatcher=dispatcher or WindowsSendInputDispatcher(physical_key_checker=self._physical_key_down)
+        self.rate_limiter=DispatchRateLimiter(clock=clock)
+        self.failure_tracker=DispatchFailureTracker(clock=clock)
+        self.error_locked=False
         self.started=False; self.session=None; self.tick=None; self.counter=0; self.last_advance=None; self.source_bounds=None
 
     def _foreground_hwnd(self):
@@ -59,6 +64,7 @@ class InputProtection:
             except Exception: pass
 
     def start(self):
+        if self.error_locked: return False
         if self.started: return self.monitor.health_reason() is None
         if self.dispatcher.recovery_pending(): return False
         if not self.monitor.start(): return False
@@ -117,6 +123,7 @@ class InputProtection:
         except Exception: return None
 
     def _reason(self,binding):
+        if self.error_locked: return '连续输入异常已锁定；需人工核查并恢复'
         if not self.started: return '监控未启动'
         health=self.monitor.health_reason()
         if health: return '物理输入监控异常：'+health
@@ -170,6 +177,44 @@ class InputProtection:
         if not self.started or self.monitor.health_reason() is not None: return False,'监控不可用，等待恢复'
         result=self.dispatcher.release_modifiers()
         return bool(result.sent and not self.dispatcher.recovery_pending()),result.reason
+
+    def reserve_dispatch(self,plan):
+        if self.error_locked: return None,'dispatch_error_locked'
+        return self.rate_limiter.reserve(plan)
+
+    def rollback_dispatch(self,reservation):
+        return self.rate_limiter.rollback(reservation)
+
+    def commit_dispatch(self,reservation):
+        return self.rate_limiter.commit(reservation)
+
+    def record_dispatch_result(self,result):
+        if getattr(result,'sent',False) is True:
+            self.failure_tracker.record_success()
+            return None
+        reason=str(getattr(result,'reason',''))
+        if reason.startswith(('sendinput_exception:','sendinput_partial:')):
+            locked,state=self.failure_tracker.record_failure()
+            if locked: self.error_locked=True
+            return state
+        return self.failure_tracker.snapshot()
+
+    def record_dispatch_exception(self):
+        locked,state=self.failure_tracker.record_failure()
+        if locked: self.error_locked=True
+        return state
+
+    def recover_dispatch_error(self):
+        """仅在用户核查后清除连续输入异常锁和频率历史。"""
+        if self.dispatcher.recovery_pending(): return False,'存在待恢复按键'
+        self.failure_tracker.reset(); self.rate_limiter.reset(); self.error_locked=False
+        return True,'输入异常状态已由用户核查并恢复'
+
+    def diagnostics(self):
+        return {'error_locked':self.error_locked,
+                'dispatch_failures':self.failure_tracker.snapshot(),
+                'rate_limiter':self.rate_limiter.snapshot(),
+                'monitor_health':self.monitor.health_reason() if self.started else '未启动'}
 
     def stop(self):
         ok,reason=self.recover()

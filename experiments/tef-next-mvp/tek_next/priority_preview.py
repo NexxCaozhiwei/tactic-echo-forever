@@ -2,7 +2,7 @@
 import copy
 from binding_codes import binding_from_token
 from offline_priority import check as check_row
-from maintenance_preview import cdm_state, evaluate_row
+from maintenance_preview import evaluate_row
 from plan_model import sequence
 from strategy_preview import action_public_state, public_state
 from trigger_policy import TriggerPolicyState
@@ -31,19 +31,12 @@ def reset_combat_usage_on_entry(rows, counts, previous_combat, current_combat):
 
 
 def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None, observe_triggers=False):
-    """返回优先级首个明确可用技能及每项结果，不包含输入门禁结论。"""
+    """结合公开状态及显式授权的已验证 CDM／光环原生颜色，返回优先级首个候选。"""
     try: rows=sequence(rows,16)
     except ValueError: return {'status':'UNKNOWN','reason':'优先级列表格式未知','candidate':None,'rows':[]}
-    state=public_state(fields,now)
+    state=public_state(fields,now,allow_native_cdm=True,allow_native_aura=True)
     if state is None: return {'status':'UNKNOWN','reason':'等待有效且新鲜的 Format 10 公开帧','candidate':None,'rows':[]}
     if not isinstance(fields,dict): return {'status':'UNKNOWN','reason':'观察字段未知','candidate':None,'rows':[]}
-    # APL 与增益维护复用同一份已分页、带代次的 CDM 观察；不能只在维护链路注入 CDM。
-    metadata=fields.get('配置观察诊断'); records=fields.get('配置观察')
-    if (fields.get('配置观察质量')=='VALID' and isinstance(metadata,dict)
-            and type(metadata.get('total')) is int and type(metadata.get('revision')) is int
-            and isinstance(records,(list,tuple)) and len(records)==metadata['total']
-            and all(isinstance(item,dict) and item.get('revision')==metadata['revision'] for item in records)):
-        state.update(cdm_state(records,now,expected_total=metadata['total'],public_only=True))
     state['read_only']=True; state['engine_available']=False
     if isinstance(runtime_state,dict): state.update(runtime_state)
     trigger_policy = trigger_policy if isinstance(trigger_policy, TriggerPolicyState) else TriggerPolicyState()
@@ -55,21 +48,31 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
         if isinstance(action,dict) and action.get('kind')=='spell' and type(action.get('id')) is int:
             by_spell.setdefault(action['id'],[]).append(action)
     trace=[]; candidate=None; unknown=[]
+    failed_rows=state.get('priority_failed_rows',())
+    if not isinstance(failed_rows,(list,tuple,set,frozenset)):
+        failed_rows=()
+    failed_rows={index for index in failed_rows if type(index) is int and 1<=index<=16}
     for index,row in sorted(rows.items()):
         if not isinstance(row,dict):
             trace.append({'index':index,'result':None,'reason':'条目格式未知'}); unknown.append(index); continue
         if row.get('enabled',True) is False:
             trace.append({'index':index,'spellID':row.get('spellID'),'result':False,'reason':'条目已停用'}); continue
-        limit=row.get('repeatCount',1)
-        counts=state.get('priority_usage_counts',{})
-        used=counts.get(index,0) if isinstance(counts,dict) else None
-        if type(limit) is not int or not 1<=limit<=99 or type(used) is not int or used<0:
-            trace.append({'index':index,'spellID':row.get('spellID'),'result':None,'reason':'使用次数进度未知'}); unknown.append(index); continue
-        if used>=limit:
-            trace.append({'index':index,'spellID':row.get('spellID'),'result':False,'reason':'本方案使用次数已完成'}); continue
+        if index in failed_rows:
+            trace.append({'index':index,'spellID':row.get('spellID'),'result':False,
+                          'reason':'本轮尝试已收到该技能的公开失败终态；继续检查下一优先级条目'}); continue
         usage_policy=row.get('usagePolicy','always')
         if usage_policy not in ('always','target','combat'):
             trace.append({'index':index,'spellID':row.get('spellID'),'result':None,'reason':'使用轮次配置未知'}); unknown.append(index); continue
+        # 普通 APL 每次精确回执后重新求值，不受 Profiles 固定序列的 repeatCount 限制。
+        # 仅显式的 target/combat 轮次策略使用该计数；target 仍因缺少精确目标身份而保持 UNKNOWN。
+        if usage_policy in ('target','combat'):
+            limit=row.get('repeatCount',1)
+            counts=state.get('priority_usage_counts',{})
+            used=counts.get(index,0) if isinstance(counts,dict) else None
+            if type(limit) is not int or not 1<=limit<=99 or type(used) is not int or used<0:
+                trace.append({'index':index,'spellID':row.get('spellID'),'result':None,'reason':'使用次数进度未知'}); unknown.append(index); continue
+            if used>=limit:
+                trace.append({'index':index,'spellID':row.get('spellID'),'result':False,'reason':'本方案使用次数已完成'}); continue
         if usage_policy=='target':
             trace.append({'index':index,'spellID':row.get('spellID'),'result':None,'reason':'每目标一次需要精确目标身份；当前 AP 未提供目标身份信号'}); unknown.append(index); continue
         if usage_policy=='combat':
@@ -113,7 +116,7 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
             from list_loop import ListLoopRun
             group_row=copy.deepcopy(row)
             group_row['repeatCount']=1
-            runner=ListLoopRun()
+            runner=ListLoopRun(allow_native_cdm=True,allow_native_aura=True)
             if not runner.arm({1:group_row}):
                 group_reason=runner.reason
                 group_status='UNKNOWN'
@@ -202,7 +205,10 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
         elif outcome is True and sum(1 for item in actions if isinstance(item,dict) and item.get('key')==action.get('key'))!=1:
             outcome=None; reason='候选按键与其他动作冲突'
         else:
-            if outcome is True: reason='策略、技能资格及公开状态均满足'
+            if outcome is True:
+                reason='策略、技能资格及公开状态均满足'
+                if 'CDM 来源 NATIVE_VISUAL' in strategy_reason:
+                    reason='策略、技能资格及状态均满足；CDM 来源 NATIVE_VISUAL'
             elif strategy_result is True and unavailable: reason='策略满足，但%s；继续检查下一优先级条目' % unavailable
             elif strategy_result is True and normalized.get('cooldown_active') is None: reason='公开冷却状态未知；保留未知诊断并继续检查下一项'
             elif strategy_result is False: reason=strategy_reason
@@ -237,7 +243,7 @@ def observe_priority_edges(rows, fields, now, trigger_policy, runtime_state=None
     """派发等待精确回执期间，只观察明确的条件不满足并重新武装边沿。"""
     if not isinstance(trigger_policy, TriggerPolicyState):
         return
-    state=public_state(fields,now)
+    state=public_state(fields,now,allow_native_cdm=True,allow_native_aura=True)
     if state is None:
         return
     if isinstance(runtime_state,dict): state.update(runtime_state)

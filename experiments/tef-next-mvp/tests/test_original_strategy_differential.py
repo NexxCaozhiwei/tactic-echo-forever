@@ -279,6 +279,22 @@ def test_priority_candidate_selection_matches_original(first_known,second_known,
     assert (candidate['spellID'] if candidate else None)==(actual['spellID'] if actual else None)
     assert [trace[i]['result'] for i in (1,2)]==['TRUE' if v is True else 'FALSE' if v is False else 'UNKNOWN' for _,v in results]
 
+
+def test_ordinary_apl_ignores_fixed_sequence_repeat_count_like_original(original):
+    lua,custom=original
+    row={'name':'奥术智慧','spellID':10157,'enabled':True,'repeatCount':1,
+         'matchIDs':{1:10157},'moving':'any','activity':'any','distanceOp':'any','cdmKind':'none'}
+    action={'spellID':10157,'known':True,'usable':True,'power_ok':True,'in_range':True,
+            'loss_control_clear':True}
+    lua_row=lua.table_from(row,recursive=True)
+    state=lua.table_from({'maintenanceRows':lua.table_from({1:lua_row}),
+        'actions':lua.table_from({'custom_1':lua.table_from(action)}),'combat':lua.table_from({'in_combat':True}),
+        'moving':False,'readOnly':True})
+    candidate,_,trace=custom.Evaluate(custom,state,lua.table_from({'custom':lua.table()}),'MAGE')
+    offline,offline_trace=select({1:row},{1:action},{'combat':True,'moving':False})
+    assert candidate['spellID']==offline['spellID']==10157
+    assert trace[1]['result']=='TRUE' and offline_trace==[(1,True)]
+
 @pytest.mark.parametrize('consumed',[True,False])
 def test_group_priority_admission_matches_original(consumed,original):
     lua,custom=original; tef=lua.globals().tef_test

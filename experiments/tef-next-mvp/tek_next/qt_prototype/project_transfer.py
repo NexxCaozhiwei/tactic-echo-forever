@@ -41,6 +41,10 @@ class ProjectTransferActions:
         except (ValueError,OSError,TypeError) as e: QMessageBox.warning(self,'导入失败',str(e))
     def save(self):
         try:
+            # 保存按钮可能在 QDoubleSpinBox 通过箭头步进后直接触发；
+            # 先收尾人工内置 CD 编辑，避免控件值尚未进入工作区草稿。
+            commit_cd=getattr(self,'commit_cd',None)
+            if callable(commit_cd): commit_cd()
             self.workspace.save(); self.refresh_rows()
             self.statusBar().showMessage('已保存 Qt 独立工作区',5000)
         except (ValueError,OSError,TypeError) as e: QMessageBox.warning(self,'保存失败',str(e))

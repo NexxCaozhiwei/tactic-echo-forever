@@ -1,12 +1,18 @@
 from pathlib import Path
+import sys
 import pytest
 
 lupa=pytest.importorskip('lupa.lua51')
+root=Path(__file__).resolve().parents[1]
+sys.path[:0]=[str(root/'tek_next'),str(root/'tek_lab')]
+from format10_observer import Format10Observer, visual_state
+from format10_palette import GAMMAS, display_color
+from format10_wire import CELLS, encode_frame
 
 def test_native_aura_initialization_and_public_metadata():
     lua=lupa.LuaRuntime(unpack_returned_tuples=True)
     lua.execute('''
-      lab={}; count=0; ranges={}; prints={}; has_application_bar=true; aura_overlay_colors={}
+      lab={}; count=0; ranges={}; prints={}; has_application_bar=true; aura_overlay_colors={}; aura_base_colors={}
       function issecretvalue(v) return false end
       function InCombatLockdown() return false end
       C_AddOns={LoadAddOn=function() return true end}
@@ -25,7 +31,10 @@ def test_native_aura_initialization_and_public_metadata():
        function f:CreateTexture()
         local t={}; function t:SetAllPoints() end; function t:ClearAllPoints() end
         function t:SetPoint() end; function t:SetSize() end; function t:Show() end; function t:Hide() end
-        function t:SetColorTexture(r,g,b,a) self.color={r,g,b,a}; if f.slot_index then aura_overlay_colors[f.slot_index]=self.color end end
+        function t:SetColorTexture(r,g,b,a)
+         self.color={r,g,b,a}
+         if f.slot_index then aura_overlay_colors[f.slot_index]=self.color else aura_base_colors[#aura_base_colors+1]=self.color end
+        end
         return t
        end
        function f:AddAuraSlot(name,filter,options) count=count+1; local index=tonumber(string.match(name,"(%d+)$")); options.initializeFrame(object(index)) end
@@ -43,8 +52,29 @@ def test_native_aura_initialization_and_public_metadata():
     colors=lua.globals().aura_overlay_colors
     assert abs(colors[1][1]-72/255)<1e-6 and abs(colors[1][2]-182/255)<1e-6
     assert abs(colors[11][1]-188/255)<1e-6 and abs(colors[11][2]-204/255)<1e-6
+    base_colors=lua.globals().aura_base_colors
+    assert abs(base_colors[1][1]-188/255)<1e-6 and abs(base_colors[1][2]-204/255)<1e-6
     assert [p[i] for i in range(961,969)]==[1,1,0,0,9,0,39,173]
     assert p[29]==1 and p[960+16*10+12]==3
+
+    # 将游戏端实际底色／覆盖色经 Gamma 后送入 AP 解码器，检查存在与不存在方向。
+    data=bytearray(int(p[i+1] or 0) for i in range(CELLS))
+    data[18:28]=bytes((8,60,1,0,0,0,255,255,0,161))
+    data[28]=1
+    active=tuple(round(colors[1][i]*255) for i in range(1,4))
+    inactive=tuple(round(base_colors[1][i]*255) for i in range(1,4))
+    for expected,color in ((True,active),(False,inactive)):
+        for gamma in GAMMAS:
+            sampled=display_color(color,gamma)
+            assert visual_state(sampled) is expected
+            observer=Format10Observer()
+            pixels={975:sampled}
+            assert observer.read(encode_frame(data,1,1,1,mode=1,visual=pixels,size=1),1,1)[0]=='WAITING'
+            state,_,fields=observer.read(encode_frame(data,1,2,1,mode=1,visual=pixels,size=1),1,1.1)
+            assert state=='OBSERVING'
+            assert fields['光环观察'][0]['value'] is expected
+            assert fields['光环观察'][0]['source']=='NATIVE_VISUAL'
+            assert fields['光环观察'][0]['quality']=='OBSERVATION_ONLY'
 
 def test_missing_native_container_fails_closed():
     lua=lupa.LuaRuntime(unpack_returned_tuples=True)

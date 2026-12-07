@@ -17,7 +17,9 @@ class ListLoopRun:
     GROUP_FIELDS = {"name", "rounds", "steps", "maintain", "adoptCurrentCast", "exit"}
     BEHAVIOR_FIELDS = {"trigger", "scope", "emergency", "after", "preempt", "preemptChannel"}
 
-    def __init__(self):
+    def __init__(self, *, allow_native_cdm=False, allow_native_aura=False):
+        self.allow_native_cdm=allow_native_cdm is True
+        self.allow_native_aura=allow_native_aura is True
         self.rows = None
         self.loop_mode = "none"
         self.index = 1
@@ -238,7 +240,8 @@ class ListLoopRun:
         return {index: used}
 
     def _state(self, fields, now, runtime_state):
-        state = public_state(fields, now)
+        state = public_state(fields, now,allow_native_cdm=self.allow_native_cdm,
+                             allow_native_aura=self.allow_native_aura)
         if state is not None and isinstance(runtime_state, dict):
             state.update(runtime_state)
         return state

@@ -11,48 +11,74 @@ def decision():
 
 def test_sealed_identity_survives_new_instance_and_requires_exact_terminal(tmp_path):
     path=tmp_path/'pending.json'; a=PendingJournal(path)
-    assert a.seal(decision(),'request-1') and a.exists()
+    assert a.seal(decision(),'request-1') and a.state()=='PREPARED' and not a.exists()
+    assert a.mark_input_calling('request-1') and a.exists()
     saved=json.loads(path.read_text(encoding='utf-8'))
     assert saved['version']==2 and saved['active']['source']=='priority'
+    assert saved['active']['stage']=='INPUT_CALLING'
     assert saved['active']['event_baseline']==81 and saved['active']['request_id']=='request-1'
-    b=PendingJournal(path); assert b.exists() and b.seal(decision(),'request-2')
+    b=PendingJournal(path); assert b.exists() and not b.seal(decision(),'request-2')
+    assert b.resolve('request-1','SUCCEEDED',{'status':'OBSERVED_SUCCEEDED'})
+    assert not b.exists() and b.seal(decision(),'request-2')
+    assert b.mark_input_calling('request-2')
     saved=json.loads(path.read_text(encoding='utf-8'))
-    assert saved['history'][-1]['request_id']=='request-1' and saved['history'][-1]['status']=='PENDING'
+    assert saved['history'][-1]['request_id']=='request-1' and saved['history'][-1]['status']=='SUCCEEDED'
     assert saved['active']['request_id']=='request-2' and saved['active']['status']=='PENDING'
     assert not b.resolve('wrong-id','SUCCEEDED',{'status':'OBSERVED_SUCCEEDED'})
     assert not b.resolve('request-1','SUCCEEDED',{'status':'OBSERVED_SUCCEEDED'})
-    assert b.resolve('request-2','SUCCEEDED',{'status':'OBSERVED_SUCCEEDED','sequence':82,'spellID':10157,'castToken':5,'kind':8})
+    assert b.resolve('request-2','FAILED',{'status':'OBSERVED_FAILED','sequence':82,'spellID':10157,'castToken':5,'kind':9,
+                                            'basis':'PUBLIC_FAILED_TERMINAL_WITHOUT_START'})
     assert not b.exists() and path.exists()
     saved=json.loads(path.read_text(encoding='utf-8'))
-    assert saved['active']['status']=='SUCCEEDED' and saved['active']['receipt']['castToken']==5
-    c=PendingJournal(path); assert not c.exists() and c.seal(decision(),'request-2')
-    assert c.exists() and not c.resolve('request-2','AMBIGUOUS',{})
+    assert saved['active']['status']=='FAILED' and saved['active']['receipt']['castToken']==5
+    assert saved['active']['receipt']['basis']=='PUBLIC_FAILED_TERMINAL_WITHOUT_START'
+    c=PendingJournal(path); assert not c.exists() and c.seal(decision(),'request-3')
+    assert not c.exists() and not c.resolve('request-3','AMBIGUOUS',{})
     assert c.clear() and not c.exists()
 
-def test_corrupt_or_legacy_pending_journal_does_not_block_new_record(tmp_path):
+def test_corrupt_or_legacy_pending_journal_requires_manual_review(tmp_path):
     path=tmp_path/'pending.json'; journal=PendingJournal(path)
     path.write_text('{bad json',encoding='utf-8')
-    assert not journal.exists() and journal.seal(decision(),'new') and journal.exists()
-    saved=json.loads(path.read_text(encoding='utf-8'))
-    assert saved['active']['request_id']=='new'
-    assert saved['history']==[{'status':'UNREADABLE_PREVIOUS_RECORD','source':'journal_recovery'}]
-    journal.clear()
+    assert journal.state()=='UNREADABLE' and journal.exists()
+    assert not journal.seal(decision(),'new')
+    assert journal.clear() and not journal.exists()
     path.write_text(json.dumps({'version':1,'spellID':10157}),encoding='utf-8')
-    assert journal.exists() and journal.seal(decision(),'new')
+    assert journal.exists() and journal.state()=='INPUT_UNKNOWN'
+    assert not journal.seal(decision(),'new')
+
+def test_prepared_record_is_known_not_sent_but_calling_stage_blocks(tmp_path):
+    path=tmp_path/'pending.json'; journal=PendingJournal(path)
+    assert journal.seal(decision(),'prepared') and journal.state()=='PREPARED' and not journal.exists()
+    assert journal.seal(decision(),'replacement')
     saved=json.loads(path.read_text(encoding='utf-8'))
-    assert saved['history'][0]['status']=='PENDING' and saved['active']['request_id']=='new'
-    assert journal.resolve('new','SUCCEEDED',{'status':'OBSERVED_SUCCEEDED'})
+    assert saved['history'][0]['status']=='NOT_SENT'
+    assert saved['active']['request_id']=='replacement'
+    assert journal.mark_input_calling('replacement') and journal.exists()
+    assert not journal.seal(decision(),'blocked')
+
+def test_pending_record_with_terminal_stage_fails_closed(tmp_path):
+    path=tmp_path/'pending.json'
+    path.write_text(json.dumps({'version':2,'history':[],'active':{
+        'status':'PENDING','stage':'RESOLVED','request_id':'broken'}}),encoding='utf-8')
+    journal=PendingJournal(path)
+    assert journal.state()=='UNREADABLE'
+    assert journal.exists()
+    assert not journal.seal(decision(),'new')
 
 def test_failed_initial_write_cannot_be_mistaken_for_a_clean_state(tmp_path,monkeypatch):
     import maintenance_journal
     path=tmp_path/'pending.json'; journal=PendingJournal(path)
     def fail(_): raise OSError('模拟落盘失败')
     monkeypatch.setattr(maintenance_journal.os,'fsync',fail)
-    assert not journal.seal(decision(),'request-1') and journal.exists()
+    assert not journal.seal(decision(),'request-1')
     monkeypatch.undo()
     recovered=PendingJournal(path)
-    assert recovered.seal(decision(),'request-2') and recovered.exists()
-    saved=json.loads(path.read_text(encoding='utf-8'))
-    assert saved['history'][0]['request_id']=='request-1'
-    assert saved['history'][0]['status']=='PENDING'
-    assert saved['active']['request_id']=='request-2'
+    assert recovered.state() in ('PREPARED','UNREADABLE')
+    if recovered.state()=='PREPARED':
+        assert recovered.seal(decision(),'request-2') and recovered.state()=='PREPARED'
+        saved=json.loads(path.read_text(encoding='utf-8'))
+        assert saved['history'][0]['request_id']=='request-1'
+        assert saved['history'][0]['status']=='NOT_SENT'
+        assert saved['active']['request_id']=='request-2'
+    else:
+        assert recovered.exists() and not recovered.seal(decision(),'request-2')

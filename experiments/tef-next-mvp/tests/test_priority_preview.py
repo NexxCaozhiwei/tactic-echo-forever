@@ -36,6 +36,15 @@ def test_priority_preview_continues_to_lower_candidate_when_higher_row_is_unknow
     assert result['rows'][0]['result'] is None
     assert result['rows'][0]['reason']
 
+def test_priority_preview_falls_through_a_row_failed_in_this_priority_pass():
+    rows={1:{'spellID':101},2:{'spellID':102},3:{'spellID':103}}
+    result=preview_priority(rows,fields([spell(101,1),spell(102,2),spell(103,3)]),5.1,
+                            runtime_state={'priority_failed_rows':[1]})
+    assert result['status']=='CANDIDATE'
+    assert result['candidate']['index']==2 and result['candidate']['spellID']==102
+    assert result['rows'][0]['result'] is False
+    assert '失败终态' in result['rows'][0]['reason']
+
 def test_priority_preview_uses_cdm_observation_by_exact_identity_not_action_spell():
     condition={'kind':'cdmBuff','value':True,'cooldownID':400647,'cdmCategory':2}
     rows={1:{'spellID':1240047,'strategies':{1:{'mode':'use','conditions':{1:condition}}}},
@@ -48,6 +57,34 @@ def test_priority_preview_uses_cdm_observation_by_exact_identity_not_action_spel
     assert result['status']=='CANDIDATE',result
     assert result['candidate']['index']==1 and result['candidate']['spellID']==1240047
     assert [row['result'] for row in result['rows']]==[True,True]
+
+
+def test_priority_accepts_only_explicitly_native_reason8_cdm_observation():
+    from strategy_preview import public_state
+    condition={'kind':'cdmBuff','value':False,'cooldownID':400647,'cdmCategory':2}
+    rows={1:{'spellID':1240047,'strategies':{1:{'mode':'use','conditions':{1:condition}}}}}
+    observed=fields([spell(1240047,1)])
+    observed.update({'配置观察质量':'VALID','配置观察诊断':{'revision':3,'total':1},
+        '配置观察':[{'kind':'cdm','index':1,'revision':3,'flags':2,'cooldownID':400647,
+                      'spellID':None,'enabled':True,'value':False,'quality':'OBSERVATION_ONLY',
+                      'reason':8,'observed_at':5.0}]})
+
+    # 普通公开状态消费者不接收观察级染色；明确授权的优先级路径保留 NATIVE_VISUAL 来源。
+    assert public_state(observed,5.1)['cdm_identity']=={}
+    native_state=public_state(observed,5.1,allow_native_cdm=True)
+    assert native_state['cdm_identity_quality']=={(2,400647):'NATIVE_VISUAL'}
+    assert observed['配置观察'][0]['quality']=='OBSERVATION_ONLY'
+    result=preview_priority(rows,observed,5.1)
+    assert result['status']=='CANDIDATE',result
+    assert result['rows'][0]['result'] is True
+    assert 'NATIVE_VISUAL' in result['rows'][0]['reason']
+
+    # 身份失败的 reason 6 即使像素数据里残留 False，也必须继续未知。
+    observed['配置观察'][0].update(quality='UNKNOWN',reason=6)
+    result=preview_priority(rows,observed,5.1)
+    assert result['candidate'] is None
+    assert result['rows'][0]['result'] is None
+    assert '原因码 6' in result['rows'][0]['reason']
 
 
 def test_single_and_full_priority_preview_share_public_exact_cdm_identity():
@@ -184,19 +221,24 @@ def test_priority_preview_selects_a_valid_skill_group_and_exposes_first_step():
     assert result['candidate']['group_dispatch']['dispatch_index']==1
     assert result['candidate']['group_dispatch']['event_sequence']==7
 
-def test_priority_preview_consumes_repeat_count_only_from_confirmed_progress():
-    rows={1:{'spellID':101,'repeatCount':2},2:{'spellID':102,'repeatCount':1}}
+def test_priority_preview_ordinary_apl_rechecks_successful_rows_without_sequence_repeat_limit():
+    rows={1:{'spellID':101,'repeatCount':1},2:{'spellID':102,'repeatCount':1}}
     actions=[spell(101,1),spell(102,2)]
     first=preview_priority(rows,fields(actions),5.1)
     assert first['candidate']['index']==1
-    after_one=preview_priority(rows,fields(actions),5.1,runtime_state={'priority_usage_counts':{1:1}})
+    after_success=preview_priority(rows,fields(actions),5.1,runtime_state={'priority_usage_counts':{1:1}})
+    assert after_success['candidate']['index']==1
+    assert after_success['rows'][0]['result'] is True
+
+
+def test_priority_preview_keeps_explicit_combat_repeat_limit():
+    rows={1:{'spellID':101,'repeatCount':2,'usagePolicy':'combat'},2:{'spellID':102}}
+    observed=fields([spell(101,1),spell(102,2)]); observed['战斗']=1
+    after_one=preview_priority(rows,observed,5.1,runtime_state={'priority_usage_counts':{1:1}})
     assert after_one['candidate']['index']==1
-    after_two=preview_priority(rows,fields(actions),5.1,runtime_state={'priority_usage_counts':{1:2}})
+    after_two=preview_priority(rows,observed,5.1,runtime_state={'priority_usage_counts':{1:2}})
     assert after_two['candidate']['index']==2
     assert after_two['rows'][0]['reason']=='本方案使用次数已完成'
-    invalid=preview_priority(rows,fields(actions),5.1,runtime_state={'priority_usage_counts':{1:-1}})
-    assert invalid['candidate']['index']==2 and invalid['status']=='CANDIDATE'
-    assert invalid['rows'][0]['result'] is None
 
 def test_priority_preview_continues_after_known_unavailability_regardless_of_sequence_skip_flag():
     rows={1:{'spellID':101,'skipUnavailable':False},2:{'spellID':102}}

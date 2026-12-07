@@ -264,8 +264,19 @@ def test_background_window_detection_and_ambiguity(monkeypatch):
     monkeypatch.setattr(bridge.win32api,'OpenProcess',lambda *args:Process())
     monkeypatch.setattr(bridge.win32gui,'ClientToScreen',lambda h,xy:(20,30))
     monkeypatch.setattr(bridge.win32gui,'GetClientRect',lambda h:(0,0,800,600))
+    monkeypatch.setattr(bridge.win32gui,'GetWindowRect',lambda h:(10,15,830,650))
+    monkeypatch.setattr(bridge.win32gui,'GetWindowText',lambda h:'魔兽世界')
+    monkeypatch.setattr(bridge.win32gui,'GetClassName',lambda h:'waApplication Window')
     monkeypatch.setattr(bridge.win32gui,'EnumWindows',lambda cb,_:cb(1,None))
     assert bridge.game_window()==(20,30,820,630)
+    monkeypatch.setattr(bridge.win32gui,'IsIconic',lambda h:True)
+    assert bridge.game_window() is None
+    record=bridge.game_window(include_minimized=True,details=True)
+    assert record['hwnd']==1 and record['minimized'] is True
+    assert record['window_title']=='魔兽世界' and record['window_class']=='waApplication Window'
+    assert record['process_path'].endswith('Wow.exe') and record['pid']==2
+    assert record['client_bounds']==(20,30,820,630) and record['window_bounds']==(10,15,830,650)
+    monkeypatch.setattr(bridge.win32gui,'IsIconic',lambda h:False)
     def two(cb,_): cb(1,None); cb(2,None)
     monkeypatch.setattr(bridge.win32gui,'EnumWindows',two)
     with pytest.raises(ValueError,match='多个游戏窗口'): bridge.game_window()

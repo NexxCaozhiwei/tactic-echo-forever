@@ -1,11 +1,14 @@
-"""跨进程尝试记录：保留历史记录，不以旧的未确认尝试阻止新派发。"""
+"""跨进程尝试记录；输入调用结果未知时要求人工核查后才能解除。"""
 import json
 import os
 import tempfile
 import uuid
 from pathlib import Path
 
-TERMINAL={'SUCCEEDED','FAILED'}
+TERMINAL={'SUCCEEDED','FAILED','NOT_SENT'}
+REVIEW_STAGES={'INPUT_CALLING','INPUT_UNKNOWN'}
+ACTIVE_STAGES={'PREPARED',*REVIEW_STAGES}
+KNOWN_STAGES={*ACTIVE_STAGES,'RESOLVED'}
 MAX_HISTORY=512
 
 class PendingJournal:
@@ -19,25 +22,39 @@ class PendingJournal:
         try: data=json.loads(self.path.read_text(encoding='utf-8'))
         except Exception: return None
         if not isinstance(data,dict): return None
-        # 旧版单记录无终态，继续视为待核查，不能由格式升级自动放行。
+        # 旧版单记录无法说明输入函数是否调用，继续视为待核查。
         if data.get('version')==1:
-            return {'version':1,'history':[],'active':dict(data,status='PENDING')}
+            active=dict(data,status='PENDING',stage='INPUT_UNKNOWN')
+            return {'version':2,'history':[],'active':active}
         if data.get('version')!=2 or not isinstance(data.get('history'),list): return None
         active=data.get('active')
-        if active is not None and (not isinstance(active,dict) or active.get('status') not in (*TERMINAL,'PENDING')): return None
+        if active is not None:
+            if not isinstance(active,dict) or active.get('status') not in (*TERMINAL,'PENDING'): return None
+            if active.get('status')=='PENDING':
+                # 旧 v2 记录没有阶段字段，按可能已调用输入器处理。
+                active.setdefault('stage','INPUT_UNKNOWN')
+                if active.get('stage') not in ACTIVE_STAGES: return None
         if any(not isinstance(item,dict) for item in data['history']): return None
         return data
 
-    def exists(self):
-        """仅报告有效的历史待确认记录；它不再是派发门禁。"""
+    def state(self):
+        """返回 CLEAR、PREPARED、INPUT_CALLING 或 UNREADABLE。"""
+        if not self.path.exists(): return 'CLEAR'
         data=self._read()
-        if data is None: return False
+        if data is None: return 'UNREADABLE'
         active=data.get('active')
-        return isinstance(active,dict) and active.get('status')=='PENDING'
+        if not isinstance(active,dict) or active.get('status')!='PENDING': return 'CLEAR'
+        stage=active.get('stage','INPUT_UNKNOWN')
+        return stage if stage in ACTIVE_STAGES else 'UNREADABLE'
+
+    def exists(self):
+        """输入调用可能发生、或记录损坏时，必须先人工核查。"""
+        state=self.state()
+        return state in REVIEW_STAGES or state=='UNREADABLE'
 
     @staticmethod
     def _record(decision,request_id):
-        return {'request_id':request_id,'status':'PENDING','spellID':decision.spell_id,
+        return {'request_id':request_id,'status':'PENDING','stage':'PREPARED','spellID':decision.spell_id,
                 'row_index':decision.row_index,
                 'token':decision.token,'session':decision.session,'tick':decision.tick,
                 'observed_at':decision.observed_at,'control_revision':decision.control_revision,
@@ -61,7 +78,7 @@ class PendingJournal:
     def seal(self,decision,request_id=None):
         identifier=request_id if isinstance(request_id,str) and request_id else uuid.uuid4().hex
         record=self._record(decision,identifier)
-        # 首次创建使用独占创建；若中途写入失败，后续调用会把损坏记录归档为未知并继续。
+        # 首次创建使用独占创建；记录异常时保持阻断，不覆盖未知旧记录。
         if not self.path.exists():
             self.path.parent.mkdir(parents=True,exist_ok=True)
             try: fd=os.open(str(self.path),os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
@@ -73,25 +90,36 @@ class PendingJournal:
             except Exception: return False
             self.last_request_id=identifier; return True
         data=self._read()
-        # 损坏的旧记录不应成为新的派发锁；新记录继续写入独立历史格式。
-        history=list(data.get('history',[])) if data is not None else []
-        # 未获得回执的旧尝试保留在历史中，但不再阻止下一次派发。
-        if data is None:
-            history.append({'status':'UNREADABLE_PREVIOUS_RECORD','source':'journal_recovery'})
-        elif isinstance(data.get('active'),dict):
-            history.append(data['active'])
+        if data is None: return False
+        active=data.get('active')
+        if isinstance(active,dict) and active.get('status')=='PENDING':
+            # PREPARED 阶段保证尚未进入输入调用；其余阶段必须经人工核查。
+            if active.get('stage','INPUT_UNKNOWN')!='PREPARED': return False
+            active=dict(active,status='NOT_SENT',stage='RESOLVED',resolution='上次进程在输入调用前结束')
+        history=list(data.get('history',[]))
+        if isinstance(active,dict): history.append(active)
         updated={'version':2,'history':history[-MAX_HISTORY:],'active':record}
         if not self._replace(updated): return False
         self.last_request_id=identifier; return True
 
+    def mark_input_calling(self,request_id):
+        """在调用系统输入器前持久化可能发生外部操作的阶段。"""
+        if not isinstance(request_id,str) or not request_id: return False
+        data=self._read()
+        if data is None or data.get('version')!=2: return False
+        active=data.get('active')
+        if not isinstance(active,dict) or active.get('status')!='PENDING' or active.get('request_id')!=request_id or active.get('stage')!='PREPARED': return False
+        updated=dict(active,stage='INPUT_CALLING')
+        return self._replace({'version':2,'history':list(data.get('history',[]))[-MAX_HISTORY:],'active':updated})
+
     def resolve(self,request_id,status,receipt):
-        """只接受成功或失败终态；不删除日志，也不结清歧义／超时尝试。"""
-        if not isinstance(request_id,str) or not request_id or status not in TERMINAL or not isinstance(receipt,dict): return False
+        """只接受与当前请求匹配的精确成功或失败终态；保留记录历史。"""
+        if not isinstance(request_id,str) or not request_id or status not in {'SUCCEEDED','FAILED'} or not isinstance(receipt,dict): return False
         data=self._read()
         if data is None or data.get('version')!=2: return False
         active=data.get('active')
         if not isinstance(active,dict) or active.get('status')!='PENDING' or active.get('request_id')!=request_id: return False
-        updated=dict(active); updated['status']=status; updated['receipt']={k:receipt.get(k) for k in ('status','sequence','spellID','castToken','kind')}
+        updated=dict(active); updated['status']=status; updated['stage']='RESOLVED'; updated['receipt']={k:receipt.get(k) for k in ('status','sequence','spellID','castToken','kind','basis')}
         return self._replace({'version':2,'history':list(data.get('history',[]))[-MAX_HISTORY:],'active':updated})
 
     def clear(self):

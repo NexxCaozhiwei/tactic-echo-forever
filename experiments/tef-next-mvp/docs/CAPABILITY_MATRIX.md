@@ -8,7 +8,7 @@
 | 目标关系、类别、距离、可见敌人数 | 公开接口与有界探针；人数是可见姓名板上下界 | 实现、离线、用户有限实机确认；[环境路线](TECHNICAL_ROUTES.md)第三节 | A01；非全场人数，失控、更多目标和边界待验，P1 |
 | 当前生命、当前资源、法力 | 公开查询及原生视觉五档分开；不是公开精确值 | 实现、离线，生命／法力有限实机；[资源](../TEF_State_Lab/ResourceSignal.lua) | 其他资源、边界及 UI 状态区分，P2 |
 | 目标生命 | 原生视觉十档，目标不存在或未知时失效 | 实现、离线、有限实机；[目标生命路线](TARGET_HEALTH_PIPELINE.md) | 临界点、切目标、死亡待验，P2 |
-| 光环存在及热力三层 | Format 10 光环为 `NATIVE_VISUAL / OBSERVATION_ONLY`；桌面仅诊断显示，策略 `auraPresence` 固定 UNKNOWN | 原生显示实现、离线覆盖；历史实机结果仅适用于指定实验；[专项整改记录](TEFN_TEK_NEXT专项审计整改_2026-12-06.md) | 不得用于外部自动派发；固定槽 API 和真实重配待验，P1 |
+| 光环存在及热力三层 | Format 10 为 `NATIVE_VISUAL / OBSERVATION_ONLY`；APL只对 `10157`、`22783` 的玩家 HELPFUL 存在模式开放，并要求三个不同 AP 序号颜色稳定；阈值只表示达到门槛 | Qt 条件选择器回归包含开放这两个条件；Format 10 稳定逻辑未单独回归；Qt 候选已构建但尚未部署 | 未验证光环、减益、目标光环、阈值条件和当前角色重载后的AP双态待实机复验，P1 |
 | 奥冲层数 | Format 10 提供原生阈值视觉观察，不提供策略可用的公开数值层数 | 显示实现、离线；历史显示经验不能证明数值策略已接入 | `arcaneBlastStacks` 当前无公开映射，策略返回 UNKNOWN，P1 |
 | 技能冷却、可用、资源不足、范围 | 独立信号；公开接口与原生视觉分开，不等于整体可施放 | 实现、离线、有限实机；[技能路线](VERIFIED_SKILL_PIPELINE.md) | 公共冷却、无冷却、充能、目标与特殊技能待验，P2 |
 | 玩家／目标读条、引导、打断 | 公开事件加原生时长／布尔视觉区间 | 实现、离线、有限实机；[施法路线](CAST_SIGNAL_PIPELINE.md) | 目标不可打断真值、事件及边界待验，P2 |
@@ -18,13 +18,14 @@
 | 职业／角色配置、草稿、保存／取消 | 观察清单按职业；角色有独立 SavedVariables | 实现、离线，新增路径实机待验；[ProfileManager.lua](../TEF_State_Lab/Config/ProfileManager.lua)、[CharacterProfile.lua](../TEF_State_Lab/Config/CharacterProfile.lua) | A03、A08；保存不改变信号，P1 |
 | 光环公开能力目录／选择 | 固定历史槽及自由配置草稿；无公开能力白名单和双列表 | 有限、未完成；[ObservationValidator.lua](../TEF_State_Lab/Observation/ObservationValidator.lua) | A03，P1 |
 | CDM目录 | 手动发现四分类，保留分类与冷却ID；发现不等于活动状态 | 实现、离线；新路径实机待验；[CDMCatalog.lua](../TEF_State_Lab/Observation/CDMCatalog.lua) | A03、A04；实际观察接线及冲突待验，P1 |
+| CDM 活动状态进入 APL | Format 10 通过公开目录分类／冷却 ID和唯一子控件识别，`NATIVE_VISUAL`需跨三个不同 AP 序号稳定；仅显式 APL 优先级／列表路径接收，来源不冒充 `PUBLIC` | Qt 回归 `70 passed`，但未单独回归 Format 10 稳定逻辑；Qt 候选已构建、未部署。最新日志第1行25780因身份配置不符未进入输入，详见[日志核查](APL派发与AP信号核查_2026-12-07.md) | PALADIN的 `25780` 应配置为分类2／冷却ID200289；身份正确后的颜色方向、APL双态和实际输入仍待实机确认，P0～P1 |
 | 新工作台／旧编辑器 | 七页，列表与预算草稿；单窗切换、中文名称 | 实现、离线；新版样式及切换待实机；[Workspace.lua](../TEF_State_Lab/UI/Workspace.lua) | A08、A10，P2 |
 | AP 显示、位置、隐藏 | 固定16、128及3×3物理像素；显示／隐藏 | 实现、离线、历史有限实机；[PixelGeometry.lua](../TEF_State_Lab/PixelGeometry.lua) | 几何编辑、拖动未实现；新长条未批准，P2 |
 | Format 9 与接收器 | 32×54，共 1728 格；公开字节、局部扩展和视觉格分开校验 | 实现、离线、部分历史实机；[协议规范](AP_PROTOCOL_SPEC.md) | 保留为历史成功基线，不据此认定 Format 10 等价，P1 |
 | Format 10 与接收器 | 160×16；公开字段与原生视觉区域分开解码，配置观察分页有代次与完整性检查 | 实现、离线；历史日志曾有 `INVALID`，当前最新修改未构建或实机复验 | 协议接收、页面完整性和容器重配需在同一候选上验收，P0～P1 |
 | 资源索引与桌面查看 | FileDataID 元数据、有限 Lua 字面量解析，手选 BLP 转换 | 实现、离线、实机待验；[AssetCatalog.lua](../TEF_State_Lab/Observation/AssetCatalog.lua) | A09；CASC及20项对照未完成，P2 |
 | 状态仓库、失效和日志 | 桌面 StateStore／分片仓库，独立帧和字段质量；日志最近5分钟 | 实现、离线、有限实机；[state_store.py](../tek_lab/state_store.py) | A01、A06、A07；游戏端统一仓库缺失，P1～P2 |
-| TEK Next 策略编辑、优先级预览及技能组 | Qt 工作区可编辑实验方案；公开条件由 `strategy_preview.py` 求值，运行模型独立实现 | 实现、离线；不代表原版语义全部迁移 | `auraPresence` 只读；奥冲层数/连击点/CDM层数缺少可用公开映射；抢占、目标方式、宏/物品执行等仍不完整 |
+| TEK Next 策略编辑、优先级预览及技能组 | Qt 工作区可编辑实验方案；公开条件由 `strategy_preview.py` 求值；APL优先级／列表路径可显式读取身份精确且稳定的 CDM，以及映射光环的 `NATIVE_VISUAL` | Qt 回归 `70 passed`，候选构建及启动冒烟成功；未部署／实机复验，不代表原版语义全部迁移 | 未验证光环及阈值光环保持 UNKNOWN；奥冲层数／连击点／CDM层数缺少可用公开映射；抢占、目标方式、宏／物品执行等仍不完整 |
 | TEK Next 受保护派发 | `SingleAttempt`、输入保护、`WindowsSendInputDispatcher` 与精确回执关联 | 源码接线存在，离线保护回归通过；附件审计日志尚无实机发送/回执闭环 | 输入门禁不可放宽；须在同一构建和日志中验证候选、调用、结果，P0 |
 | 原版 TEK 完整运行语义 | 原版 Engine、速率限制、失败跟踪及动作生命周期 | 新版未整体复用；存在独立实现和明确能力差异 | 配置导入或发送器复用不能视为完整迁移；逐项差分验收 |
 

@@ -1,0 +1,73 @@
+"""TEK Next Qt 独立软件设置的安全读写。"""
+import json
+import os
+import tempfile
+from pathlib import Path
+
+
+DEFAULTS = {
+    "schema_version": 1,
+    "poll_interval_ms": 200,
+    "capture_backend": "gdi",
+    "auto_start_observation": True,
+    "log_retention_days": 30,
+    "log_file_size_mb": 2,
+}
+
+
+def normalize_settings(value):
+    source = value if isinstance(value, dict) else {}
+    result = dict(DEFAULTS)
+    poll = source.get("poll_interval_ms", DEFAULTS["poll_interval_ms"])
+    if type(poll) is int and poll in (100, 200, 300, 500):
+        result["poll_interval_ms"] = poll
+    backend = source.get("capture_backend")
+    if backend in ("gdi", "pillow", "wgc"):
+        result["capture_backend"] = backend
+    auto = source.get("auto_start_observation")
+    if type(auto) is bool:
+        result["auto_start_observation"] = auto
+    retention = source.get("log_retention_days")
+    if type(retention) is int and retention in (7, 30, 90):
+        result["log_retention_days"] = retention
+    size = source.get("log_file_size_mb")
+    if type(size) is int and 1 <= size <= 10:
+        result["log_file_size_mb"] = size
+    return result
+
+
+class AppSettingsStore:
+    def __init__(self, path):
+        self.path = Path(path)
+        self.load_error = None
+
+    def load(self):
+        if not self.path.exists():
+            return dict(DEFAULTS)
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("设置文件根节点不是对象")
+            return normalize_settings(data)
+        except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as exc:
+            self.load_error = type(exc).__name__
+            return dict(DEFAULTS)
+
+    def save(self, value):
+        settings = normalize_settings(value)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(prefix=self.path.name + ".", suffix=".tmp", dir=str(self.path.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
+                json.dump(settings, stream, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(name, self.path)
+            self.load_error = None
+            return settings
+        except Exception:
+            try:
+                os.unlink(name)
+            except OSError:
+                pass
+            raise

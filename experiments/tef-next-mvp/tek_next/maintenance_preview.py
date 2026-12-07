@@ -5,11 +5,12 @@ import math
 
 # 此映射仅用于显式的光环存在性实验，不改写原版 CDM 策略语义。
 VERIFIED_AURAS={10157,22783}
-# 仅纳入用户确认及日志身份对应的视觉条件；其他条目仍待逐项验证。
-VERIFIED_CDM_VISUAL={(2,199349,10157)}
 
-def cdm_state(records,now,expected_total=None,*,public_only=False):
-    result={'cdm_buff':{},'cdm_cooldown':{},'cdm_identity':{},'cdm_identity_spell':{}}
+def cdm_state(records,now,expected_total=None,*,public_only=False,allow_native_visual=False):
+    """按精确分类／冷却 ID读取 CDM；原生颜色仅在调用方显式授权时进入策略。"""
+    result={'cdm_buff':{},'cdm_cooldown':{},'cdm_identity':{},'cdm_identity_spell':{},
+            'cdm_buff_quality':{},'cdm_cooldown_quality':{},'cdm_identity_quality':{},
+            'cdm_buff_reason':{},'cdm_cooldown_reason':{},'cdm_identity_reason':{}}
     if not isinstance(records,(list,tuple)) or type(now) not in (int,float) or not math.isfinite(now): return result
     if expected_total is not None:
         if type(expected_total) is not int or not 1<=expected_total<=255 or len(records)!=expected_total: return result
@@ -25,31 +26,42 @@ def cdm_state(records,now,expected_total=None,*,public_only=False):
         if type(sid) is int and sid>0: grouped.setdefault((bucket,sid),[]).append(item)
     def observed_value(item):
         stamp=item.get('observed_at'); value=item.get('value'); quality=item.get('quality')
-        if public_only and quality!='PUBLIC': return None
-        if item.get('enabled') is not True or type(value) is not bool: return None
-        if type(stamp) not in (int,float) or not math.isfinite(stamp) or now<stamp or now-stamp>0.5: return None
-        sid=item.get('spellID'); cat=item.get('flags'); cooldown=item.get('cooldownID')
-        if quality=='NATIVE_VISUAL' and ((cat,cooldown,sid) not in VERIFIED_CDM_VISUAL or value is not True): return None
-        return value if quality in ('PUBLIC','NATIVE_VISUAL') else None
+        # AP 原因码 8 表示游戏端已按精确目录身份写入颜色；桌面观察器还要求
+        # 同一槽位身份与颜色跨三个不同 AP 序号稳定。PUBLIC 消费者拒绝此来源；
+        # 只有显式授权的实验 APL 才能读取 NATIVE_VISUAL，且质量不会改标为 PUBLIC。
+        if quality in ('OBSERVATION_ONLY','NATIVE_VISUAL'):
+            if not allow_native_visual or item.get('reason')!=8: return None,None
+            quality='NATIVE_VISUAL'
+        if public_only and quality!='PUBLIC': return None,None
+        if item.get('enabled') is not True or type(value) is not bool: return None,None
+        if type(stamp) not in (int,float) or not math.isfinite(stamp) or now<stamp or now-stamp>0.5: return None,None
+        return (value,quality) if quality in ('PUBLIC','NATIVE_VISUAL') else (None,None)
     for identity,items in identities.items():
         item=items[0] if len(items)==1 else None
-        value=observed_value(item) if item is not None else None
-        if value is not None: result['cdm_identity'][identity]=value
+        value,quality=observed_value(item) if item is not None else (None,None)
+        if value is not None:
+            result['cdm_identity'][identity]=value
+            result['cdm_identity_quality'][identity]=quality
         result['cdm_identity_spell'][identity]=item.get('spellID') if item is not None else None
+        result['cdm_identity_reason'][identity]=item.get('reason') if item is not None else '重复 CDM 身份'
     for (bucket,sid),items in grouped.items():
         item=items[0] if len(items)==1 else None
-        value=observed_value(item) if item is not None else None
-        if value is not None: result[bucket][sid]=value
+        value,quality=observed_value(item) if item is not None else (None,None)
+        if value is not None:
+            result[bucket][sid]=value
+            quality_key=bucket+'_quality'
+            result[quality_key][sid]=quality
+        result[bucket+'_reason'][sid]=item.get('reason') if item is not None else '重复 CDM 法术身份'
     return result
 
 
 def aura_presence_state(observations,now):
-    """保留原生视觉来源与质量，只输出精确且新鲜的光环身份记录。"""
+    """仅保留已验证的自身有益光环存在状态；原生视觉来源与质量原样保留。"""
     result={}
     if not isinstance(observations,(list,tuple)) or type(now) not in (int,float) or not math.isfinite(now): return result
     grouped={}
     for item in observations:
-        if not isinstance(item,dict) or item.get('condition')!='presence': continue
+        if not isinstance(item,dict) or item.get('enabled') is not True: continue
         sid=item.get('spellID')
         if type(sid) is int and sid>0: grouped.setdefault(sid,[]).append(item)
     for sid,matches in grouped.items():
@@ -60,6 +72,9 @@ def aura_presence_state(observations,now):
         reason=''
         if sid not in VERIFIED_AURAS:
             value=None; reason='光环身份尚未列入验证映射'
+        elif (item.get('condition')!='presence' or item.get('unit')!='player'
+              or item.get('filter')!='HELPFUL' or item.get('reason_code')!=9):
+            value=None; reason='光环槽不是已就绪的自身有益存在观察'
         elif source!='NATIVE_VISUAL' or quality!='OBSERVATION_ONLY' or type(value) is not bool:
             value=None; reason='光环视觉状态未知'
         elif type(stamp) not in (int,float) or not math.isfinite(stamp) or now<stamp or now-stamp>0.5:
@@ -123,7 +138,22 @@ def condition(c, row, state):
     elif kind in ('learned','succeeded'):
         value=_bool(state.get(kind,{}).get(c.get('spellID') or row.get('spellID')))
     elif kind=='auraPresence':
-        return None,'auraPresence 来源为原生视觉，仅供观察，不具备公开派发资格'
+        if state.get('allow_native_aura') is not True:
+            return None,'auraPresence 来源为原生视觉，仅供观察；当前运行路径未获实验策略授权'
+        sid=c.get('spellID')
+        if type(sid) is not int or sid<=0:
+            return None,'光环条件必须指定独立的观察 SpellID；不会用派发技能 ID 推断'
+        record=state.get('aura_presence',{}).get(sid)
+        if not isinstance(record,dict):
+            return None,'光环 NATIVE_VISUAL 状态未知：没有唯一且启用的观察槽'
+        if record.get('source')!='NATIVE_VISUAL' or record.get('quality')!='OBSERVATION_ONLY':
+            return None,'光环 NATIVE_VISUAL 状态未知：来源或质量不符合要求'
+        value=_bool(record.get('value'))
+        if value is None:
+            return None,'光环 NATIVE_VISUAL 状态未知：'+str(record.get('reason') or '颜色不可确认')
+        expected=c.get('value')
+        if type(expected) is not bool: return None,'光环条件值无效'
+        return value==expected,'光环来源 NATIVE_VISUAL'
     elif kind=='targetType':
         target=state.get('target_type')
         if target is None or target is False: return None,'公开状态未知：targetType'
@@ -155,26 +185,72 @@ def condition(c, row, state):
         return (low is None or value>=low) and (high is None or value<=high),''
     elif kind in ('cdmBuff','cdmCooldown'):
         key='cdm_buff' if kind=='cdmBuff' else 'cdm_cooldown'
+        quality=None; unknown_reason=None
         if c.get('cooldownID') is not None:
             category=c.get('cdmCategory'); allowed=(2,3) if kind=='cdmBuff' else (0,1)
-            value=_bool(state.get('cdm_identity',{}).get((category,c.get('cooldownID'))) if category in allowed else None)
+            identity=(category,c.get('cooldownID'))
+            linked_spell=state.get('cdm_identity_spell',{}).get(identity)
+            if category not in allowed:
+                value=None; unknown_reason='CDM 类别与条件类型不匹配'
+            elif c.get('cdmSpellID') is not None and linked_spell!=c.get('cdmSpellID'):
+                value=None; unknown_reason='CDM 观察项与提示框 SpellID 不匹配'
+            else:
+                value=_bool(state.get('cdm_identity',{}).get(identity))
+            quality=state.get('cdm_identity_quality',{}).get(identity)
+            if unknown_reason is None: unknown_reason=state.get('cdm_identity_reason',{}).get(identity)
+        elif c.get('cdmSpellID') is not None:
+            observed_id=c.get('cdmSpellID'); allowed=(2,3) if kind=='cdmBuff' else (0,1)
+            matches=[identity for identity,spell in state.get('cdm_identity_spell',{}).items()
+                     if identity[0] in allowed and spell==observed_id]
+            if len(matches)==1:
+                identity=matches[0]
+                value=_bool(state.get('cdm_identity',{}).get(identity))
+                quality=state.get('cdm_identity_quality',{}).get(identity)
+                unknown_reason=state.get('cdm_identity_reason',{}).get(identity)
+            else:
+                value=None
+                unknown_reason=('CDM 提示框 SpellID 对应多个观察身份' if len(matches)>1 else
+                                '当前 AP 观察中找不到该 CDM 提示框 SpellID')
         else:
             observed_id=c.get('spellID')
-            if observed_id is not None and observed_id not in state.get(key,{}):
+            if observed_id is None:
+                return None,'CDM 条件未指定观察身份；不会用当前派发技能 ID 推断'
+            if observed_id not in state.get(key,{}):
                 allowed=(2,3) if kind=='cdmBuff' else (0,1)
                 matches=[identity for identity in state.get('cdm_identity',{})
                          if identity[1]==observed_id and identity[0] in allowed
                          and state.get('cdm_identity_spell',{}).get(identity) is None]
                 if len(matches)==1:
-                    value=_bool(state.get('cdm_identity',{}).get(matches[0]))
+                    identity=matches[0]
+                    value=_bool(state.get('cdm_identity',{}).get(identity))
+                    quality=state.get('cdm_identity_quality',{}).get(identity)
+                    unknown_reason=state.get('cdm_identity_reason',{}).get(identity)
                 else: value=None
             else:
                 value=_bool(state.get(key,{}).get(observed_id or row.get('spellID')))
+                quality=state.get(key+'_quality',{}).get(observed_id or row.get('spellID'))
+                unknown_reason=state.get(key+'_reason',{}).get(observed_id or row.get('spellID'))
     else: return None, '条件未接入公开观察：'+str(kind)
-    if value is None: return None, '公开状态未知：'+str(kind)
+    if value is None:
+        if kind in ('cdmBuff','cdmCooldown') and type(unknown_reason) is int:
+            if unknown_reason==6 and c.get('cooldownID') is not None:
+                category=c.get('cdmCategory'); typed_id=c.get('cooldownID')
+                aliases=[(identity,spell) for identity,spell in state.get('cdm_identity_spell',{}).items()
+                         if identity[0]==category and spell==typed_id]
+                if len(aliases)==1:
+                    identity,_=aliases[0]
+                    return None,('CDM 条件把 SpellID %s 填进冷却 ID；公开目录身份为分类 %s／冷却 ID %s'
+                                 % (typed_id,identity[0],identity[1]))
+            labels={1:'观察槽未启用',4:'CDM目录或状态API不可用',5:'CDM面板或颜色状态不可确认',
+                    6:'CDM精确身份未能唯一匹配',8:'原生颜色尚未跨三个不同 AP 序号稳定，或当前路径不接受'}
+            return None,'CDM 状态未知：%s（AP原因码 %s）' % (labels.get(unknown_reason,'观察结果不可用'),unknown_reason)
+        if kind in ('cdmBuff','cdmCooldown') and unknown_reason:
+            return None,'CDM 状态未知：'+str(unknown_reason)
+        return None, '公开状态未知：'+str(kind)
     expected=c.get('value')
     if type(expected) is not bool: return None, '条件值无效：'+str(kind)
-    return value==expected, ''
+    source_reason='CDM 来源 NATIVE_VISUAL' if kind in ('cdmBuff','cdmCooldown') and quality=='NATIVE_VISUAL' else ''
+    return value==expected, source_reason
 
 def evaluate_row(row,state):
     if row.get('enabled',True) is False: return False,'条目已停用'
@@ -210,10 +286,14 @@ def evaluate_row(row,state):
             result,reason=condition(c,row,state); results.append(result)
             if reason: reasons.append(reason)
         if results: (use if strategy['mode']=='use' else skip).append(_and(results))
-    if True in skip: return False,'跳过策略满足'
-    if False in use: return False,'使用策略未满足'
-    if None in skip or None in use: return None, next(iter(reasons),'策略状态未知')
-    return True,'策略满足；仍需资格、优先级与运行门禁'
+    source_detail='；'.join(sorted(set(reason for reason in reasons if reason.startswith('CDM 来源 '))))
+    suffix='；'+source_detail if source_detail else ''
+    if True in skip: return False,'跳过策略满足'+suffix
+    if False in use: return False,'使用策略未满足'+suffix
+    if None in skip or None in use:
+        unknown_reason=next((reason for reason in reasons if not reason.startswith('CDM 来源 ')),'策略状态未知')
+        return None,unknown_reason+suffix
+    return True,'策略满足；仍需资格、优先级与运行门禁'+suffix
 
 def preview(rows,state,enabled):
     if enabled is not True: return {'status':'DISABLED' if enabled is False else 'UNKNOWN','reason':'维护未启用或状态未知','rows':[]}

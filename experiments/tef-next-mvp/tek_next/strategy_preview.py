@@ -55,8 +55,8 @@ def action_public_state(actions):
     return result
 
 
-def public_state(fields, now):
-    """仅转换 Format 10 中明确标为 PUBLIC 的字段；原生颜色不进入求值。"""
+def public_state(fields, now, *, allow_native_cdm=False, allow_native_aura=False):
+    """默认只转换 PUBLIC；实验 APL 必须分别显式授权 CDM 与光环原生颜色。"""
     if not isinstance(fields, dict) or type(now) not in (int, float) or not math.isfinite(now):
         return None
     stamp = fields.get('观察帧时间')
@@ -71,7 +71,10 @@ def public_state(fields, now):
         'target_type': None, 'distance': None, 'enemy_count': None,
         'nearby_enemies': {}, 'control_probe': None,
         'cdm_buff': {}, 'cdm_cooldown': {}, 'cdm_identity': {}, 'cdm_identity_spell': {},
+        'cdm_buff_quality': {}, 'cdm_cooldown_quality': {}, 'cdm_identity_quality': {},
+        'cdm_buff_reason': {}, 'cdm_cooldown_reason': {}, 'cdm_identity_reason': {},
         'aura_presence': aura_presence_state(fields.get('光环观察'),now),
+        'allow_native_aura': allow_native_aura is True,
         'observed_at': now,
         'source': 'format10_observed_conditions', 'read_only': True,
     }
@@ -146,12 +149,28 @@ def public_state(fields, now):
                 'kind': 'cdm', 'index': record.get('slot'), 'spellID': record.get('spellID'),
                 'cooldownID': record.get('cooldownID'), 'flags': record.get('category'),
                 'enabled': record.get('enabled'), 'value': record.get('value'),
-                'quality': quality, 'observed_at': stamp,
+                'quality': quality, 'reason': record.get('reason'), 'observed_at': stamp,
             })
         observed = cdm_state(normalized, now, public_only=True)
         # 所有预览入口保留相同的精确分类／CooldownID身份，避免普通策略预览
         # 与完整优先级预览对同一份CDM分页得出不同结果。
         state.update(observed)
+
+    # 独立配置观察分页的 NATIVE_VISUAL 仅由显式授权的策略调用方读取。
+    # 先检查整份分页、代次、顺序和精确槽身份；颜色值还须由桌面端稳定帧确认，
+    # 且 cdm_state 会再次检查启用状态、布尔类型、分类／冷却 ID 唯一性及新鲜度。
+    metadata=fields.get('配置观察诊断'); configured=fields.get('配置观察')
+    if (allow_native_cdm and fields.get('配置观察质量')=='VALID' and isinstance(metadata,dict)
+            and type(metadata.get('total')) is int and type(metadata.get('revision')) is int
+            and isinstance(configured,(list,tuple)) and len(configured)==metadata['total']
+            and all(isinstance(item,dict) and item.get('revision')==metadata['revision'] for item in configured)):
+        observed=cdm_state(configured,now,expected_total=metadata['total'],allow_native_visual=True)
+        # 公开值优先；独立配置颜色只填补尚无公开值的精确身份。
+        for key in ('cdm_buff','cdm_cooldown','cdm_identity','cdm_identity_spell',
+                    'cdm_buff_quality','cdm_cooldown_quality','cdm_identity_quality',
+                    'cdm_buff_reason','cdm_cooldown_reason','cdm_identity_reason'):
+            for identity,value in observed[key].items():
+                state[key].setdefault(identity,value)
     return state
 
 

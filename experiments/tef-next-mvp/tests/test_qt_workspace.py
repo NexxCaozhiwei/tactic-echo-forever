@@ -46,7 +46,9 @@ def test_qt_observation_does_not_create_input_or_overwrite_draft(app,tmp_path):
 
 def test_global_dispatch_toggle_starts_and_stops_the_selected_plan(app,tmp_path):
     import copy
+    from maintenance_journal import PendingJournal
     w=Workbench(tmp_path,observe=False)
+    w.maintenance_journal=PendingJournal(tmp_path/'pending.json')
     rows={1:{'spellID':10157,'enabled':True}}
     saved={'apl':{'custom':{'MAGE':{'single':rows}}},'selectedPlans':{'apl':'single'},'enabledPlans':{'apl':{'single':True}}}
     w.workspace.data=copy.deepcopy(saved); w.workspace.saved=copy.deepcopy(saved); w.current_class='MAGE'
@@ -102,6 +104,108 @@ def test_priority_single_attempt_observes_exact_cast_identity_but_keeps_lock(app
     assert any(event[0]=='priority_receipt_state' for event in w.priority_audit.events)
     w.protection=None; w.workspace.saved=w.workspace.data; w.close()
 
+def test_priority_ambiguous_receipt_logs_public_event_identity_without_resending(app,tmp_path):
+    from types import SimpleNamespace
+    from maintenance_dispatch import SingleAttempt
+    from receipt_matcher import Attempt, ReceiptMatcher
+    class Audit:
+        error=None; stopped=False
+        def __init__(self): self.events=[]
+        def write(self,name,**data): self.events.append((name,data)); return True
+    class Journal:
+        def exists(self): return True
+    w=Workbench(tmp_path,observe=False)
+    w.dispatch_kind='priority'; w.priority_active=True; w.priority_input_sent=True
+    w.priority_run=SingleAttempt(); w.priority_run.phase='LOCKED'; w.priority_run.attempted=True
+    w.priority_run.attempted_spell_id=10157; w.priority_run.attempted_row_index=1
+    w.priority_run.external_call_started=True
+    w.priority_request_id='request-1'; w.priority_receipt_epoch=4
+    w.priority_receipt=ReceiptMatcher(); assert w.priority_receipt.begin(Attempt('request-1',7,10,10157,100.0))
+    w.priority_audit=Audit(); w.maintenance_journal=Journal()
+    w.protection=SimpleNamespace(guard=SimpleNamespace(epoch=lambda:4))
+    terminal={'序号':11,'类型':8,'技能ID':10157,'施法身份':9}
+    fields={'采集帧身份':{'session':7},'施法事件观察':{'身份版本':2,'序号':11,'事件':[terminal]}}
+    w.tick_priority(fields,[])
+    assert w.priority_receipt.state=='AMBIGUOUS'
+    assert w.priority_run.phase=='LOCKED' and w.priority_run.external_call_started
+    state=next(data for name,data in w.priority_audit.events if name=='priority_receipt_state')
+    assert state['receipt_failure_code']=='TERMINAL_WITHOUT_MATCHED_START'
+    assert state['receipt_observed_events']==[{'sequence':11,'kind':8,'spellID':10157,'castToken':9}]
+    assert any(name=='priority_attempt_unconfirmed' for name,_ in w.priority_audit.events)
+    count=len(w.priority_audit.events); w.tick_priority(fields,[])
+    assert len(w.priority_audit.events)==count
+    w.protection=None; w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
+
+def test_priority_failed_terminal_without_start_clears_lock_and_falls_through(app,tmp_path,monkeypatch):
+    import time
+    from types import SimpleNamespace
+    import qt_prototype.workbench as module
+    from maintenance_dispatch import SingleAttempt
+    from receipt_matcher import Attempt, ReceiptMatcher
+    class Audit:
+        error=None; stopped=False
+        def __init__(self): self.events=[]
+        def write(self,name,**data): self.events.append((name,data)); return True
+    class Journal:
+        def __init__(self): self.resolutions=[]
+        def resolve(self,request_id,status,receipt):
+            self.resolutions.append((request_id,status,receipt)); return True
+    rows={1:{'spellID':101,'enabled':True},2:{'spellID':102,'enabled':True}}
+    w=Workbench(tmp_path,observe=False)
+    w.dispatch_kind='priority'; w.priority_active=True; w.priority_input_sent=True
+    w.priority_config=('PALADIN','single',rows); w.selected=('优先级推荐','PALADIN:base','single',rows)
+    w.priority_run=SingleAttempt(); w.priority_run.phase='LOCKED'; w.priority_run.attempted=True
+    w.priority_run.attempted_spell_id=101; w.priority_run.attempted_row_index=1; w.priority_run.external_call_started=True
+    w.priority_row_index=1; w.priority_request_id='request-1'; w.priority_receipt_epoch=4
+    receipt=ReceiptMatcher(); w.priority_receipt=receipt
+    assert w.priority_receipt.begin(Attempt('request-1',7,10,101,100.0))
+    w.priority_audit=Audit(); w.maintenance_journal=Journal()
+    w.protection=SimpleNamespace(guard=SimpleNamespace(epoch=lambda:4),started=True)
+    failed={'序号':11,'类型':9,'技能ID':101,'施法身份':9}
+    fields={'采集帧身份':{'session':7,'tick':12},'战斗':0,
+            '施法事件观察':{'身份版本':2,'序号':11,'事件':[failed]}}
+    w.tick_priority(fields,[])
+    assert receipt.state=='FAILED'
+    assert w.maintenance_journal.resolutions[0][0:2]==('request-1','FAILED')
+    assert w.maintenance_journal.resolutions[0][2]['basis']=='PUBLIC_FAILED_TERMINAL_WITHOUT_START'
+    assert w.priority_active and w.priority_run.phase=='ARMED'
+    assert w.priority_failed_rows=={1}
+    assert w.priority_retry_at is not None
+    assert not any(name=='priority_attempt_unconfirmed' for name,_ in w.priority_audit.events)
+    stamp=time.monotonic()
+    actions=[{'kind':'spell','id':101,'key':1,'learned':True,
+              'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}},
+             {'kind':'spell','id':102,'key':2,'learned':True,
+              'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}]
+    fields.update({'观察帧时间':stamp,'移动':0,'环境观察原始页':{0:0,10:0},'动作目录':actions,
+                   '采集帧身份':{'session':7,'tick':13,'observed_at':stamp,'bounds':(0,0,100,100)}})
+    w.priority_retry_at=None
+    attempted=[]
+    def fake_attempt(run,fields,actions,*args,runtime_state=None,**kwargs):
+        from priority_preview import preview_priority
+        report=preview_priority(run.rows,fields,time.monotonic(),runtime_state=runtime_state)
+        attempted.append(report['candidate']['index'] if report.get('candidate') else None)
+        return None,'离线回退候选检查'
+    monkeypatch.setattr(module,'attempt_once',fake_attempt)
+    w.tick_priority(fields,actions)
+    assert attempted==[2]
+    w.priority_active=False; w.priority_run.stop(); w.priority_failed_rows.clear(); w.protection=None
+    w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
+
+def test_pending_input_lock_shows_visible_review_action(app,tmp_path):
+    from maintenance_journal import PendingJournal
+    w=Workbench(tmp_path,observe=False)
+    journal=PendingJournal(tmp_path/'pending.json')
+    journal.path.write_text(json.dumps({'version':2,'history':[],'active':{
+        'request_id':'old-request','status':'PENDING','stage':'INPUT_CALLING','spellID':10181}}),encoding='utf8')
+    w.maintenance_journal=journal; w.sync_dispatch_toggle()
+    assert not w.pending_lock_banner.isHidden()
+    assert not w.pending_lock_action.isHidden() and w.pending_lock_action.isEnabled()
+    assert '输入函数可能已调用' in w.pending_lock_label.text()
+    assert w.pending_lock_action.text()=='核查并解除旧锁定…'
+    assert journal.exists()
+    w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
+
 def test_row_edit_undo_and_empty_plan_insertion(app,tmp_path):
     w=Workbench(tmp_path,observe=False)
     w.browse='全部'; w.workspace.data={'classProfiles':{'MAGE:base':{'single':{1:{'spellID':10157,'name':'奥术智慧','unknown':42}}}}}
@@ -112,6 +216,24 @@ def test_row_edit_undo_and_empty_plan_insertion(app,tmp_path):
     assert w.workspace.data['classProfiles']['MAGE:base']['single'][1]['enabled'] is False
     w.undo(); assert 'enabled' not in w.workspace.data['classProfiles']['MAGE:base']['single'][1]
     w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
+
+def test_internal_cooldown_spin_value_survives_save_and_reload(app,tmp_path):
+    import copy
+    w=Workbench(tmp_path,observe=False); w.browse='全部'
+    data={'apl':{'custom':{'MAGE':{'single':{1:{'spellID':10157}}}}},
+          'selectedPlans':{'apl':'single'},'enabledPlans':{'apl':{'single':True}}}
+    w.workspace.data=copy.deepcopy(data); w.workspace.saved=copy.deepcopy(data); w.refresh_plans()
+    plan_index=next(i for i,plan in enumerate(w.plans) if plan[0]=='优先级推荐' and plan[2]=='single')
+    w.plan_tree.setCurrentIndex(w.plan_model.index(plan_index,0))
+    w.rows.setCurrentIndex(w._row_index_for_path((1,)))
+    # 模拟点击 QDoubleSpinBox 上下箭头：value 已变化，但文本修改标记仍为 false。
+    w.cd.setValue(45.0); w.cd.lineEdit().setModified(False)
+    assert not w.cd.lineEdit().isModified()
+    w.save()
+    reloaded=Workspace(tmp_path/'workspace.json')
+    row=reloaded.data['apl']['custom']['MAGE']['single'][1]
+    assert row['strategies'][1]['conditions'][1]=={'kind':'internalCooldown','threshold':45.0}
+    w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
 
 def test_unavailable_skip_option_is_disabled_for_apl_priority_rows(app,tmp_path):
     import copy
@@ -166,6 +288,41 @@ def test_condition_dialog_preserves_skill_identity_when_hidden(app):
     dialog=ConditionDialog(None,{'kind':'cdmBuff','value':False,'spellID':400588})
     dialog.accept_checked(); assert dialog.result_condition['spellID']==400588
 
+def test_new_cdm_condition_takes_tooltip_spellid_and_autofills_internal_identity(app):
+    dialog=ConditionDialog(None,cdm_entries=[{'spellID':25780,'category':2,'cooldownID':200289,'name':'正义之怒'}])
+    dialog.kind.setCurrentIndex(dialog.kind.findData('cdmBuff'))
+    dialog.value.setCurrentIndex(dialog.value.findData(False))
+    dialog.identity.setText('25780')
+    dialog.accept_checked()
+    assert dialog.result_condition=={'kind':'cdmBuff','value':False,'cdmSpellID':25780,
+                                     'cdmCategory':2,'cooldownID':200289}
+
+def test_new_cdm_condition_can_select_current_ap_entry(app):
+    dialog=ConditionDialog(None,cdm_entries=[{'spellID':25780,'category':2,'cooldownID':200289,'name':'正义之怒'}])
+    dialog.kind.setCurrentIndex(dialog.kind.findData('cdmBuff'))
+    dialog.value.setCurrentIndex(dialog.value.findData(False))
+    dialog.select_cdm_entry(1)
+    dialog.accept_checked()
+    assert dialog.result_condition['cdmSpellID']==25780
+    assert (dialog.result_condition['cdmCategory'],dialog.result_condition['cooldownID'])==(2,200289)
+
+def test_inline_cdm_condition_uses_tooltip_spellid_not_internal_ids(app):
+    from qt_prototype.inline_condition import InlineCondition
+    saved=[]
+    editor=InlineCondition({'kind':'cdmBuff','value':False},saved.append,
+        cdm_entries=[{'spellID':25780,'category':2,'cooldownID':200289,'name':'正义之怒'}])
+    editor.cdm_identity.setText('25780'); editor.apply()
+    assert saved==[{'kind':'cdmBuff','value':False,'cdmSpellID':25780,'cdmCategory':2,'cooldownID':200289}]
+
+def test_workbench_resolves_cdm_tooltip_spellid_from_current_ap_entries(app,tmp_path):
+    w=Workbench(tmp_path,observe=False)
+    w.latest_fields={'配置观察质量':'VALID','配置观察诊断':{'revision':2,'total':1},
+        '配置观察':[{'kind':'cdm','flags':2,'cooldownID':200289,'spellID':25780,'enabled':True}],
+        'CDM观察':[]}
+    w.spellbook_rows=[{'spellID':25780,'name':'正义之怒'}]
+    assert w.cdm_condition_entries()==[{'category':2,'cooldownID':200289,'spellID':25780,'name':'正义之怒'}]
+    w.latest_fields=None; w.close()
+
 def test_inline_condition_can_change_known_type_without_carrying_old_values(app):
     from qt_prototype.inline_condition import InlineCondition
     saved=[]; editor=InlineCondition({'kind':'cdmBuff','value':False,'spellID':400588},saved.append)
@@ -203,24 +360,29 @@ def test_qt_maintenance_diagnostic_explains_format10_blockers(app,tmp_path):
 
 def test_condition_picker_search_groups_cover_every_supported_condition():
     from qt_prototype.condition_dialog import KINDS, GROUPS
-    assert set(KINDS)-{'auraPresence'}=={kind for kinds in GROUPS.values() for kind in kinds}
+    assert set(KINDS)=={kind for kinds in GROUPS.values() for kind in kinds}
     dialog=ConditionDialog(None)
     assert dialog.kind.isEditable()
-    assert all(dialog.kind.findData(kind)>=0 for kind in set(KINDS)-{'auraPresence'})
-    assert dialog.kind.findData('auraPresence')<0
+    assert all(dialog.kind.findData(kind)>=0 for kind in KINDS)
+    assert dialog.kind.findData('auraPresence')>=0
     dialog.kind.setCurrentIndex(dialog.kind.findData('usable'))
     assert '公开' in dialog.description.text()
 
 
-def test_native_visual_aura_condition_is_readonly_and_not_selectable_for_new_rules(app):
+def test_verified_native_visual_aura_condition_is_selectable_and_editable(app):
     from PySide6.QtWidgets import QLabel
     from qt_prototype.condition_dialog import ConditionDialog
     from qt_prototype.inline_condition import InlineCondition
+    new_dialog=ConditionDialog(None)
+    assert new_dialog.kind.findData('auraPresence')>=0
+    new_dialog.kind.setCurrentIndex(new_dialog.kind.findData('auraPresence'))
+    assert '10157' in new_dialog.description.text() and '22783' in new_dialog.description.text()
     dialog=ConditionDialog(None,{'kind':'auraPresence','value':False,'spellID':10157})
     assert dialog.kind.currentData()=='auraPresence'
-    assert not dialog.kind.isEnabled() and '仅供观察' in dialog.description.text()
+    assert not dialog.kind.isEnabled() and 'NATIVE_VISUAL' in dialog.description.text()
     saved=[]; editor=InlineCondition({'kind':'auraPresence','value':False,'spellID':10157},saved.append)
-    assert any('不参与策略求值或派发' in label.text() for label in editor.findChildren(QLabel))
+    assert hasattr(editor,'kind')
+    assert not any('不参与策略求值或派发' in label.text() for label in editor.findChildren(QLabel))
     assert not saved
 
 
@@ -616,6 +778,7 @@ def test_qt_maintenance_remains_armed_until_exact_cast_receipt(app,tmp_path,monk
         def __init__(self): self.active=None
         def exists(self): return self.active is not None
         def seal(self,decision,request_id=None): self.active=request_id or 'maintenance'; return True
+        def mark_input_calling(self,request_id): return self.active==request_id
         def resolve(self,request_id,status,receipt):
             if self.active!=request_id: return False
             self.active=None; return True
@@ -705,6 +868,7 @@ def test_qt_priority_continues_only_after_exact_cast_terminal(app,tmp_path,monke
         def __init__(self): self.active=None; self.resolved=[]
         def exists(self): return self.active is not None
         def seal(self,decision,request_id=None): self.active=request_id or 'maintenance'; return True
+        def mark_input_calling(self,request_id): return self.active==request_id
         def resolve(self,request_id,status,receipt):
             if self.active!=request_id: return False
             self.resolved.append(status); self.active=None; return True
@@ -739,7 +903,7 @@ def test_qt_priority_continues_only_after_exact_cast_terminal(app,tmp_path,monke
         assert w.priority_active and w.priority_run.phase=='ARMED'
         assert w.maintenance_journal.active is None and w.priority_retry_at is not None
         assert w.maintenance_journal.resolved==(['SUCCEEDED'] if terminal_kind==8 else ['FAILED'])
-        assert w.priority_usage_counts==({1:1} if terminal_kind==8 else {})
+        assert w.priority_usage_counts=={}
         if trigger=='edge':
             assert (('priority',1) in w.priority_trigger_policy.consumed) is (terminal_kind==8)
         else:
@@ -750,6 +914,34 @@ def test_qt_priority_continues_only_after_exact_cast_terminal(app,tmp_path,monke
         assert ('priority',1) not in w.priority_trigger_policy.consumed
         assert ('priority',1) not in w.priority_trigger_policy.combat_consumed
     w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
+
+
+def test_qt_priority_unknown_input_result_stops_without_resend(app,tmp_path):
+    from types import SimpleNamespace
+    from maintenance_dispatch import SingleAttempt
+    class Journal:
+        def exists(self): return True
+    class Audit:
+        def __init__(self): self.events=[]
+        def write(self,name,**data): self.events.append((name,data)); return True
+    w=Workbench(tmp_path,observe=False)
+    w.maintenance_journal=Journal(); w.priority_active=True
+    w.priority_audit=Audit()
+    w.priority_run=SingleAttempt(); w.priority_run.phase='LOCKED'; w.priority_run.attempted=True
+    w.priority_run.attempted_spell_id=10157; w.priority_run.attempted_row_index=1
+    w.priority_run.external_call_started=True
+    w.priority_input_sent=True
+    w.priority_retry_at=0.0
+    result=w.retry_unconfirmed_dispatch('超时无回执')
+    assert result is False and not w.priority_active
+    assert w.priority_run.phase=='LOCKED' and w.priority_run.external_call_started
+    assert w.priority_retry_at is None
+    assert not w.priority_input_sent
+    assert '不重发' in w.priority_status.text()
+    event_count=len(w.priority_audit.events)
+    w.tick_priority({},[])
+    assert len(w.priority_audit.events)==event_count
+    w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
 
 
 def test_qt_priority_executes_skill_group_steps_under_exact_receipts(app,tmp_path,monkeypatch):
@@ -775,6 +967,7 @@ def test_qt_priority_executes_skill_group_steps_under_exact_receipts(app,tmp_pat
         def __init__(self): self.active=None
         def exists(self): return self.active is not None
         def seal(self,decision,request_id=None): self.active=request_id or 'maintenance'; return True
+        def mark_input_calling(self,request_id): return self.active==request_id
         def resolve(self,request_id,status,receipt):
             if self.active!=request_id: return False
             self.active=None; return True
@@ -821,7 +1014,7 @@ def test_qt_priority_executes_skill_group_steps_under_exact_receipts(app,tmp_pat
     fields['施法事件观察']={'序号':8,'事件':[started,terminal,started_second,terminal_second],'身份版本':2}
     w.tick_priority(fields,actions)
     assert w.priority_group_run is None
-    assert w.priority_usage_counts=={1:1}
+    assert w.priority_usage_counts=={}
     w.stop_priority('测试完成'); w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
 
 def test_qt_priority_group_adopts_matching_cast_and_consumes_parent_trigger(app,tmp_path,monkeypatch):
@@ -847,6 +1040,7 @@ def test_qt_priority_group_adopts_matching_cast_and_consumes_parent_trigger(app,
         def __init__(self): self.active=None
         def exists(self): return self.active is not None
         def seal(self,decision,request_id=None): self.active=request_id or 'maintenance'; return True
+        def mark_input_calling(self,request_id): return self.active==request_id
         def resolve(self,request_id,status,receipt):
             if self.active!=request_id: return False
             self.active=None; return True

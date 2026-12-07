@@ -68,3 +68,53 @@ function C.discover(force)
  C.signature=nextSignature; C.result=result; C.dirty=false
  return result
 end
+
+local function directoryComplete(result)
+ if type(result)~="table" or type(result.categories)~="table" then return false end
+ for category=0,3 do
+  local state=result.categories[category+1]
+  if type(state)~="table" or state.category~=category or state.quality~="PUBLIC" then return false end
+ end
+ return true
+end
+
+local function copyEntry(row)
+ return {category=row.category,cooldownID=row.cooldownID,spellID=row.spellID,name=row.name,quality=row.quality}
+end
+
+-- 用户输入 CDM 提示框显示的 SpellID 时，只有四类目录都完整且唯一匹配才返回内部身份。
+function C.resolveSpellID(spellID)
+ local wanted=id(spellID)
+ if not wanted then return nil,"CDM 提示中的 SpellID 必须是有效正整数" end
+ local result=C.discover()
+ if not directoryComplete(result) then return nil,"当前公开 CDM 目录不完整，无法唯一解析 SpellID" end
+ local matches={}
+ for _,row in ipairs(result.rows or {}) do
+  if row.quality=="PUBLIC" and row.spellID==wanted then matches[#matches+1]=row end
+ end
+ if #matches==1 then return copyEntry(matches[1]) end
+ if #matches>1 then return nil,"该 SpellID 对应多个 CDM 条目；请从目录中选择具体类别" end
+ return nil,"当前公开 CDM 目录中找不到该 SpellID"
+end
+
+-- 编辑旧配置时按已保存的精确类别／冷却 ID 回查 Tooltip SpellID，不改写不完整身份。
+function C.resolveIdentity(category,cooldownID)
+ local value=public(category,"number")
+ if not value or value%1~=0 or value<0 or value>3 then
+  return nil,"CDM 类别无效"
+ end
+ local wanted=id(cooldownID)
+ if not wanted then return nil,"CDM 冷却 ID 无效" end
+ local result=C.discover()
+ local state=type(result.categories)=="table" and result.categories[value+1] or nil
+ if type(state)~="table" or state.category~=value or state.quality~="PUBLIC" then
+  return nil,"该 CDM 类别的公开目录不完整，无法校验该身份"
+ end
+ local matches={}
+ for _,row in ipairs(result.rows or {}) do
+  if row.quality=="PUBLIC" and row.category==value and row.cooldownID==wanted then matches[#matches+1]=row end
+ end
+ if #matches==1 then return copyEntry(matches[1]) end
+ if #matches>1 then return nil,"该类别下的 CDM 冷却身份重复" end
+ return nil,"当前公开 CDM 目录中找不到该类别／冷却 ID"
+end

@@ -87,7 +87,9 @@ local function activeCDM(row,publicOnly,slot)
  end
  local value
  if not secret then value=rawValue end
- if publicOnly and secret and shown==true and slot and lab.Native and lab.Native.paintIndependentBoolean and lab.Native.paintIndependentBoolean(slot,rawValue) then return 0,8 end
+ -- 配置槽身份已由分类目录、唯一冷却 ID、唯一子控件及可选 SpellID 逐项确认。
+ -- 原生布尔可直接送入颜色接口；子控件隐藏本身不代表不活动，也不应阻止染色。
+ if publicOnly and secret and slot and lab.Native and lab.Native.paintIndependentBoolean and lab.Native.paintIndependentBoolean(slot,rawValue) then return 0,8 end
  if shown==true and value~=nil then return value and 1 or 2,0 end
  if shown==false and row.category>=2 and value==false then
   local fOK,hide,allow=pcall(function() return match.hideWhenInactive,match.allowHideWhenInactive end)

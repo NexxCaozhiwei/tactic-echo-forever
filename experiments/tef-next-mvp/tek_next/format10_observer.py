@@ -58,21 +58,41 @@ def runtime_controls(payload):
             'shortcut_state':'UNCONFIGURED'}
 
 class Format10Observer:
-    def __init__(self): self.freshness=FrameFreshness(); self.names={}; self.parts={}; self.name_identity=None
-    def reset(self): self.freshness.reset(); self.parts.clear(); self.name_identity=None
+    def __init__(self):
+        self.freshness=FrameFreshness(); self.names={}; self.parts={}; self.name_identity=None
+        self.native_candidates={}; self.native_context=None
+    def reset(self):
+        self.freshness.reset(); self.parts.clear(); self.name_identity=None
+        self.native_candidates.clear(); self.native_context=None
+    def _stable_native(self,key,value,sequence,seen):
+        seen.add(key)
+        if type(value) is not bool:
+            self.native_candidates.pop(key,None); return None
+        previous=self.native_candidates.get(key)
+        if previous is None or previous[0]!=value or sequence<previous[1]: count=1
+        elif sequence==previous[1]: count=previous[2]
+        else: count=previous[2]+1
+        self.native_candidates[key]=(value,sequence,count)
+        return value if count>=3 else None
     def read(self,image,size,now,source_bounds=None):
         try: frame=decode_frame(image,size)
         except (ValueError,TypeError,IndexError) as exc:
             self.reset(); return 'INVALID','Format 10 读取失败：'+str(exc),None
         quality=self.freshness.accept(frame,now)
         description='Format 10 · 会话 %s · 序号 %s · 代次 %s · %s' % (frame.session,frame.sequence,frame.revision,quality)
-        if quality!='VALID': return quality,description,None
-        if frame.mode==0: return 'SIMULATED',description+' · 模拟帧，仅观察',None
+        if quality!='VALID': self.native_candidates.clear(); return quality,description,None
+        # 同一 AP 序号重复截图不会延长字段有效期。
+        now=self.freshness.advanced if self.freshness.advanced is not None else now
+        if frame.mode==0: self.native_candidates.clear(); return 'SIMULATED',description+' · 模拟帧，仅观察',None
         p=frame.public
+        context=(frame.session,frame.revision,p[30])
+        if self.native_context!=context:
+            self.native_candidates.clear(); self.native_context=context
         if p[27]!=161 or p[18] not in (*range(1,14),255) or p[19]==0 or any(p[i] not in (0,1,255) for i in range(20,26)) or p[26] not in (0,1,2,255):
             self.reset(); return 'INVALID',description+' · 公开状态字段无效',None
         names=('职业','等级','玩家存活','战斗','移动','目标存在','目标敌对','目标存活','施法')
         fields={name:p[18+i] for i,name in enumerate(names) if p[18+i]!=255}
+        seen_native=set()
         fields['观察帧时间']=now
         fields['游戏派发控制']=runtime_controls(p)
         if isinstance(source_bounds,tuple) and len(source_bounds)==4 and all(type(v) is int for v in source_bounds) and source_bounds[2]>source_bounds[0] and source_bounds[3]>source_bounds[1]:
@@ -158,14 +178,28 @@ class Format10Observer:
             visual=dict(frame.visual); auras=[]
             for i in range(16):
                 offset=960+16*i
-                if p[offset]!=1 or p[offset+1]!=1 or p[offset+4]!=9: continue
+                if p[offset]!=1: continue
+                enabled=p[offset+1]; flags=p[offset+3]; reason=p[offset+4]
+                if enabled not in (0,1) or flags not in (0,2,4,6) or reason not in (1,2,4,9):
+                    self.reset(); return 'INVALID',description+' · 光环槽字段无效',None
+                if (reason==1 and enabled!=0) or (reason in (2,4,9) and enabled!=1):
+                    self.reset(); return 'INVALID',description+' · 光环槽状态与启用标志冲突',None
                 identity=p[offset+5]*65536+p[offset+6]*256+p[offset+7]
                 if not identity: continue
-                value=visual_state(visual[offset+15])
                 threshold=p[offset+11]
+                threshold_mode=bool(flags&4)
+                if (threshold_mode and not 1<=threshold<=255) or (not threshold_mode and threshold!=0):
+                    self.reset(); return 'INVALID',description+' · 光环阈值字段无效',None
+                value=visual_state(visual[offset+15]) if enabled==1 and reason==9 else None
+                if enabled==1 and reason==9:
+                    key=('aura',i+1,identity,flags,threshold)
+                    value=self._stable_native(key,value,frame.sequence,seen_native)
                 auras.append({'slot':i+1,'spellID':identity,'threshold':threshold,
-                              'condition':'presence' if threshold==0 else 'threshold',
-                              'value':value,'source':'NATIVE_VISUAL',
+                              'condition':'threshold' if threshold_mode else 'presence',
+                              'unit':'player' if reason==9 else None,
+                              'filter':'HARMFUL' if flags&2 else 'HELPFUL',
+                              'enabled':enabled==1,'reason_code':reason,
+                              'value':value,'source':'NATIVE_VISUAL' if reason==9 else 'UNKNOWN',
                               'quality':'OBSERVATION_ONLY' if value is not None else 'UNKNOWN',
                               'observed_at':now})
             fields['光环观察']=auras
@@ -181,6 +215,9 @@ class Format10Observer:
                     self.reset(); return 'INVALID',description+' · CDM 槽字段无效',None
                 source='PUBLIC' if status in (1,2) else 'NATIVE_VISUAL' if reason==8 else 'UNKNOWN'
                 value=(status==1) if status in (1,2) else visual_state(visual[offset+15]) if reason==8 else None
+                if enabled==1 and status==0 and reason==8:
+                    key=('cdm',i+1,p[offset+3],cooldown,spell or None)
+                    value=self._stable_native(key,value,frame.sequence,seen_native)
                 records.append({'slot':i+1,'enabled':bool(enabled),'category':p[offset+3],
                                 'spellID':spell or None,'cooldownID':cooldown,'value':value,
                                 'source':source,'reason':reason,
@@ -238,4 +275,5 @@ class Format10Observer:
             fields['目标代次']=target_generation
         else:
             fields['目标代次']=None
+        self.native_candidates={key:value for key,value in self.native_candidates.items() if key in seen_native}
         return 'OBSERVING',description+' · 公开观察有效；输入仍须通过技能资格和输入保护门禁',fields

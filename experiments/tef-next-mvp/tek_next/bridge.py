@@ -14,6 +14,7 @@ from name_catalog import NameCatalog
 from diagnostics import SessionLog
 from spell_event import SpellEventTracker
 from matrix_capture import GDIMatrixCapture
+from wgc_matrix_capture import WgcMatrixCapture, WgcFrameTimeout, WgcCaptureError
 import win32api
 import win32con
 import win32gui
@@ -22,7 +23,7 @@ from PIL import ImageGrab
 
 
 
-WOW_EXECUTABLES = frozenset(('wow.exe','wowb.exe','wowclassic.exe','wowclassicb.exe'))
+WOW_EXECUTABLES = frozenset(('wow.exe','wowb.exe','wowclassic.exe','wowclassicb.exe','world of warcraft.exe'))
 SAMPLE_INTERVAL_SECONDS=0.020
 from binding_codes import KEY_CODES, binding_from_token
 from public_skill_state import public_skill_state
@@ -33,27 +34,43 @@ def key_label(token):
     base=KEY_CODES.get(token%64)
     return ('','ALT-','CTRL-','SHIFT-')[token//64]+base if base else None
 
-def game_window():
-    """查找唯一可见游戏窗口；屏幕采样仍需通过完整校验及心跳确认。"""
+
+def format10_log_signature(fields):
+    """递归忽略逐帧变化的时间戳与身份，避免把同一状态重复写入日志。"""
+    if isinstance(fields,dict):
+        return {key:format10_log_signature(value) for key,value in fields.items()
+                if key not in ('采集帧身份','观察帧时间','observed_at')}
+    if isinstance(fields,list): return [format10_log_signature(value) for value in fields]
+    return fields
+
+def game_window(include_minimized=False, details=False):
+    """查找唯一游戏窗口；普通桌面截图排除最小化窗口，WGC可保留其句柄。"""
     matches=[]
     query=ctypes.windll.kernel32.QueryFullProcessImageNameW
     query.argtypes=(wintypes.HANDLE,wintypes.DWORD,wintypes.LPWSTR,ctypes.POINTER(wintypes.DWORD))
     query.restype=wintypes.BOOL
     def visit(hwnd,_):
-        if not win32gui.IsWindowVisible(hwnd) or win32gui.IsIconic(hwnd): return
+        if not win32gui.IsWindowVisible(hwnd) or (not include_minimized and win32gui.IsIconic(hwnd)): return
         try:
             _,pid=win32process.GetWindowThreadProcessId(hwnd)
             process=win32api.OpenProcess(win32con.PROCESS_QUERY_LIMITED_INFORMATION,False,pid)
             try:
                 buf=ctypes.create_unicode_buffer(32768); length=wintypes.DWORD(len(buf))
                 if not query(int(process),0,buf,ctypes.byref(length)) or Path(buf.value).name.lower() not in WOW_EXECUTABLES: return
+                process_path=buf.value
             finally: process.Close()
             left,top=win32gui.ClientToScreen(hwnd,(0,0)); rect=win32gui.GetClientRect(hwnd)
-            if rect[2]>0 and rect[3]>0: matches.append((left,top,left+rect[2],top+rect[3]))
+            window_rect=tuple(int(v) for v in win32gui.GetWindowRect(hwnd))
+            if rect[2]>0 and rect[3]>0:
+                matches.append({'hwnd':int(hwnd),'pid':int(pid),'process_path':process_path,
+                                'window_title':win32gui.GetWindowText(hwnd),'window_class':win32gui.GetClassName(hwnd),
+                                'client_bounds':(left,top,left+rect[2],top+rect[3]),
+                                'window_bounds':window_rect,'minimized':bool(win32gui.IsIconic(hwnd))})
         except Exception: return
     win32gui.EnumWindows(visit,None)
     if len(matches)>1: raise ValueError('发现多个游戏窗口，无法确定观察对象')
-    return matches[0] if matches else None
+    record=matches[0] if matches else None
+    return record if details else (record['client_bounds'] if record else None)
 
 def read_tef_db(path):
     path=Path(path)
@@ -120,10 +137,13 @@ def library(plans):
 
 
 class Observer:
-    def __init__(self,log_directory=None,protocol=9,performance=None):
+    def __init__(self,log_directory=None,protocol=9,performance=None,*,capture_backend='gdi',log_max_bytes=2*1024*1024,log_retention_days=30):
         self.protocol=protocol
         self.events=queue.Queue(maxsize=1); self.stop_event=threading.Event(); self.thread=None; self.visual_observations=(); self.latest=None; self.log_directory=log_directory; self.log=None
         self.performance=performance
+        self.capture_backend=capture_backend if capture_backend in ('gdi','pillow','wgc') else 'gdi'
+        self.log_max_bytes=max(1,min(int(log_max_bytes),10*1024*1024))
+        self.log_retention_days=max(1,min(int(log_retention_days),365))
     def post(self,value):
         self.latest=value
         try: self.events.get_nowait()
@@ -138,18 +158,23 @@ class Observer:
         while not self.events.empty():
             try: self.events.get_nowait()
             except queue.Empty: break
-        self.log=SessionLog(self.log_directory,max_bytes=2*1024*1024) if self.log_directory else None
+        self.log=SessionLog(self.log_directory,max_bytes=self.log_max_bytes,retention_days=self.log_retention_days) if self.log_directory else None
         self.latest=None
         self.stop_event.clear(); self.thread=threading.Thread(target=self.run,daemon=True); self.thread.start()
     def stop(self): self.stop_event.set(); self.visual_observations=(); self.latest=None
     def run(self):
         return self.run_format10() if self.protocol==10 else self.run_format9_archived()
     def run_format10(self):
-        reader=Format10Observer(); previous=None; previous_fields=None
-        try: capture=GDIMatrixCapture(); backend='gdi'
-        except Exception: capture=None; backend='pillow'
+        reader=Format10Observer(); previous=None; previous_fields=None; previous_target=Ellipsis; heartbeat_at=None
+        if self.capture_backend=='wgc': capture=WgcMatrixCapture(); backend='wgc'
+        elif self.capture_backend=='pillow': capture=None; backend='pillow'
+        else:
+            try: capture=GDIMatrixCapture(); backend='gdi'
+            except Exception: capture=None; backend='pillow'
         if self.performance: self.performance.set_environment(**{"截图后端":backend})
-        if self.log: self.log.write('observe_start',note='Format 10 观察；模拟帧不授权输入',target_interval_ms=20,protocol=10)
+        if self.log:
+            self.log.write('observe_start',note='Format 10 观察；模拟帧不授权输入',target_interval_ms=20,protocol=10)
+            self.log.write('capture_backend',backend=backend,reason=None if backend!='pillow' or self.capture_backend=='pillow' else 'GDI初始化失败')
         previous_loop_started=None
         try:
             while not self.stop_event.is_set():
@@ -158,36 +183,67 @@ class Observer:
                     self.performance.record('TEK桌面观察间隔毫秒',(loop_started-previous_loop_started)*1000)
                 previous_loop_started=loop_started
                 try:
-                    rect=game_window()
-                    if not rect: reader.reset(); result=('DISCONNECTED','未发现可见游戏窗口',None)
+                    window=game_window(include_minimized=True,details=True) if backend=='wgc' else None
+                    rect=window['client_bounds'] if window else (None if backend=='wgc' else game_window())
+                    if backend=='wgc':
+                        target_signature=None if window is None else tuple(window[key] for key in
+                            ('hwnd','pid','process_path','window_title','window_class','client_bounds','window_bounds','minimized'))
+                        if target_signature!=previous_target:
+                            if self.log:
+                                self.log.write('capture_target',target=window)
+                            previous_target=target_signature
+                    if not rect:
+                        if backend=='wgc': capture.set_target(None)
+                        reader.reset(); result=('DISCONNECTED','未发现可见游戏窗口',None)
                     else:
+                        if backend=='wgc':
+                            if capture.target_hwnd!=window['hwnd']:
+                                capture.set_target(window['hwnd']); reader.reset()
                         x=rect[0]+MATRIX_X; y=rect[1]+MATRIX_Y; s=MATRIX_CELL
                         if x+160*s>rect[2] or y+16*s>rect[3]: raise ValueError('游戏客户区小于 Format 10 矩阵')
                         bounds=(x,y,x+160*s,y+16*s)
                         capture_started=time.perf_counter()
-                        if capture is not None:
+                        if backend=='wgc':
+                            try:
+                                sample=capture.capture(bounds,rect,window['window_bounds'],timeout_seconds=0.30)
+                                image=sample.image; captured=sample.captured_at
+                            except WgcFrameTimeout as exc:
+                                reader.reset(); image=None; result=('STALE',str(exc),None)
+                        elif capture is not None:
                             try: image=capture.capture(bounds)
                             except Exception:
                                 capture=None; backend='pillow'; image=ImageGrab.grab(bbox=bounds,all_screens=True)
                                 if self.performance: self.performance.set_environment(**{"截图后端":backend})
                         else: image=ImageGrab.grab(bbox=bounds,all_screens=True)
-                        captured=time.perf_counter()
+                        if backend!='wgc': captured=time.monotonic()
+                        capture_finished=time.perf_counter()
                         if self.performance:
-                            self.performance.count('桌面截图次数')
-                            self.performance.record('TEK屏幕采集毫秒',(captured-capture_started)*1000)
-                        parse_started=time.perf_counter()
-                        # 观察帧身份保存完整游戏客户区；bounds 只是矩阵截图裁切区域。
-                        result=reader.read(image,s,time.monotonic(),rect)
-                        parsed=time.perf_counter()
-                        if self.performance: self.performance.record('Format10解析毫秒',(parsed-parse_started)*1000)
+                            self.performance.record('TEK屏幕采集毫秒',(capture_finished-capture_started)*1000)
+                            if image is not None: self.performance.count('桌面截图次数')
+                        if image is not None:
+                            parse_started=time.perf_counter()
+                            # 观察帧身份保存完整游戏客户区；bounds 只是矩阵截图裁切区域。
+                            result=reader.read(image,s,captured if backend=='wgc' else time.monotonic(),rect)
+                            parsed=time.perf_counter()
+                            if self.performance: self.performance.record('Format10解析毫秒',(parsed-parse_started)*1000)
                     self.visual_observations=(); self.post(result)
                     fields=result[2] if isinstance(result,tuple) and len(result)>2 and isinstance(result[2],dict) else {}
                     frame=fields.get('采集帧身份',{}) if isinstance(fields,dict) else {}
                     if self.performance:
                         self.performance.observe_frame(result[0],frame.get('session'),frame.get('tick'),time.monotonic())
                         self.performance.record('TEK观察单轮处理毫秒',(time.perf_counter()-loop_started)*1000)
-                    if self.log and result[0]=='OBSERVING' and result[2]!=previous_fields:
-                        previous_fields=dict(result[2]); self.log.write('format10_public_state',fields=previous_fields)
+                    if self.log and result[0]=='OBSERVING' and isinstance(result[2],dict):
+                        log_fields=dict(result[2])
+                        signature=format10_log_signature(log_fields)
+                        if signature!=previous_fields:
+                            previous_fields=signature
+                            self.log.write('format10_public_state',fields=log_fields)
+                        heartbeat_now=time.monotonic()
+                        if heartbeat_at is None or heartbeat_now-heartbeat_at>=5.0:
+                            frame=log_fields.get('采集帧身份',{})
+                            self.log.write('format10_heartbeat',backend=backend,frame=frame,
+                                           field_count=len(log_fields))
+                            heartbeat_at=heartbeat_now
                     elif result[0]!='OBSERVING': previous_fields=None
                     signature=result[0]
                     if self.log and signature!=previous:

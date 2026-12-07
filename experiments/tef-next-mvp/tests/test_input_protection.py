@@ -98,6 +98,33 @@ def test_semi_auto_trigger_follows_frame_session_and_cancels_on_invalid_frame():
     assert trigger.cancelled==1
     assert p.configure_semi_auto('CTRL-E') is None
 
+
+def test_dispatch_rate_limit_reserves_rolls_back_and_caps_bursts():
+    from tek.src.input_planner import plan_binding
+    p,_,_,_,_=setup(); plan=plan_binding('1')
+    reservation,reason=p.reserve_dispatch(plan)
+    assert reservation is not None and reason=='dispatch_rate_ok'
+    assert p.rollback_dispatch(reservation)
+    snapshot=p.rate_limiter.snapshot()
+    assert snapshot['used_global']==0
+    for _ in range(10):
+        reservation,reason=p.reserve_dispatch(plan)
+        assert reservation is not None and p.commit_dispatch(reservation)
+    reservation,reason=p.reserve_dispatch(plan)
+    assert reservation is None and reason=='dispatch_rate_limited:global:10'
+
+
+def test_repeated_sendinput_failures_require_explicit_recovery():
+    p,_,_,_,_=setup()
+    for _ in range(2):
+        state=p.record_dispatch_result(SimpleNamespace(sent=False,reason='sendinput_partial:1:2'))
+        assert not p.error_locked and state['recent_failures']<3
+    state=p.record_dispatch_result(SimpleNamespace(sent=False,reason='sendinput_exception:OSError'))
+    assert p.error_locked and state['recent_failures']==3
+    assert not p.preflight('1')[0] and '异常已锁定' in p.preflight('1')[1]
+    assert p.stop()[0] and p.error_locked
+    assert p.recover_dispatch_error()[0] and not p.error_locked
+
 @pytest.mark.skipif(os.name!='nt',reason='需要 Windows 键盘钩子')
 def test_real_hook_can_start_and_stop_without_input():
     protection=InputProtection()

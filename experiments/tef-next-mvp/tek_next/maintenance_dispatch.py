@@ -104,7 +104,7 @@ def decision_difference(expected,actual):
 class SingleAttempt:
     """保存当前候选；精确成功才推进，未确认结果可重试当前候选。"""
     def __init__(self):
-        self.rows=None; self.phase='STOPPED'; self.reason='未启用'; self.attempted=False; self.attempted_spell_id=None; self.attempted_row_index=None; self.diagnostic=None; self.source='maintenance'; self.class_token='MAGE'; self.sequence_index=None; self.sequence_context_rows=[]; self.sequence_target_generation=None; self.sequence_event_sequence=None
+        self.rows=None; self.phase='STOPPED'; self.reason='未启用'; self.attempted=False; self.attempted_spell_id=None; self.attempted_row_index=None; self.external_call_started=False; self.diagnostic=None; self.source='maintenance'; self.class_token='MAGE'; self.sequence_index=None; self.sequence_context_rows=[]; self.sequence_target_generation=None; self.sequence_event_sequence=None
     def arm(self,config,class_token):
         if self.attempted: self.reason='本次进程已有在途尝试，缺少精确回执'; return False
         if class_token!='MAGE' or not isinstance(config,dict) or config.get('enabled') is not True:
@@ -198,13 +198,22 @@ class SingleAttempt:
             records=fields.get('配置观察',())
             if not isinstance(records,(list,tuple)) or len(records)!=metadata.get('total') or any(not isinstance(r,dict) or r.get('revision')!=metadata['revision'] for r in records):
                 self.reason='观察配置尚未完整接收'; return None
-        state=format10_public_state(fields,now)
+        allow_native_cdm=self.source in ('priority','sequence')
+        allow_native_aura=self.source in ('priority','sequence')
+        state=format10_public_state(fields,now,allow_native_cdm=allow_native_cdm,
+                                    allow_native_aura=allow_native_aura)
         if state is None:
             self.reason='Format 10 公开状态帧无效或过期'; return None
         state.update(action_public_state(actions))
         if isinstance(runtime_state,dict): state.update(runtime_state)
         # 使用当前配置分页重新确认 CDM 身份与完整性；公开环境条件复用同一份格式化结果。
-        if needs_cdm: state.update(cdm_state(records,now,expected_total=metadata.get('total'),public_only=True))
+        if needs_cdm:
+            observed=cdm_state(records,now,expected_total=metadata.get('total'),
+                               public_only=not allow_native_cdm,allow_native_visual=allow_native_cdm)
+            for key in ('cdm_buff','cdm_cooldown','cdm_identity','cdm_identity_spell',
+                        'cdm_buff_quality','cdm_cooldown_quality','cdm_identity_quality',
+                        'cdm_buff_reason','cdm_cooldown_reason','cdm_identity_reason'):
+                for identity,value in observed[key].items(): state[key].setdefault(identity,value)
         if self.source=='sequence':
             for context_row in self.sequence_context_rows:
                 context_result,context_reason=evaluate_row(context_row,state)
@@ -289,39 +298,32 @@ class SingleAttempt:
         if self.phase!='ARMED' or self.attempted or not isinstance(decision,Decision): return False
         self.attempted=True; self.attempted_spell_id=decision.spell_id; self.attempted_row_index=decision.row_index; self.phase='LOCKED'; self.reason='已封存尝试；等待可关联的精确回执'; return True
 
-    def retry_unconfirmed(self):
-        """保留原行及组内游标，清除单次尝试标记，不推进任何序列。"""
-        if self.phase!='LOCKED' or not self.attempted: return False
+    def rearm_if_input_not_called(self):
+        """仅在已确认尚未调用输入器时重建尝试；调用过输入器的未知结果不可重试。"""
+        if self.phase!='LOCKED' or not self.attempted or self.external_call_started: return False
         self.attempted=False; self.attempted_spell_id=None; self.attempted_row_index=None
-        self.phase='ARMED'; self.reason='上次输入结果未确认；重试当前候选'; self.diagnostic=None
+        self.phase='ARMED'; self.reason='上次末次复核已阻断；输入器未调用，可重新评估'; self.diagnostic=None
         return True
 
 
-def attempt_once(run,fields,actions,now,protection,latest,clock,audit,runtime_state=None):
+def attempt_once(run,fields,actions,now,protection,latest,clock,audit,runtime_state=None,before_send=None):
     """封存一次身份后才调用独立输入实例；失败与未知均锁定，不推测成功。"""
     run.diagnostic=None
     initial=run.choose(fields,actions,now,runtime_state=runtime_state)
     if initial is None: return None,run.reason
     initial_control=fields.get('游戏派发控制') if isinstance(fields,dict) else None
     semi_mode=isinstance(initial_control,dict) and initial_control.get('mode')=='semi'
-    permit=None; destination_permit=None
-    if semi_mode:
-        permit,reason=protection.preflight(initial.binding)
-        if permit is None:
-            run.diagnostic={'stage':'半自动触发保护','category':'保护检查失败','detail':reason,'spellID':initial.spell_id,'row_index':initial.row_index}; return None,reason
-    else:
-        frame=fields.get('采集帧身份') if isinstance(fields,dict) else None
-        destination_preflight=getattr(protection,'destination_preflight',None)
-        destination_recheck=getattr(protection,'destination_recheck',None)
-        if callable(destination_preflight) and callable(destination_recheck):
-            destination_permit,reason=destination_preflight(frame.get('bounds') if isinstance(frame,dict) else None)
-            if destination_permit is None:
-                run.diagnostic={'stage':'游戏前台目标检查','category':'派发目标未确认','detail':reason,'spellID':initial.spell_id,'row_index':initial.row_index}; return None,reason
-        else:
-            # 旧版保护适配器没有前台目标专用接口时，回退到更严格的完整预检。
-            permit,reason=protection.preflight(initial.binding)
-            if permit is None:
-                run.diagnostic={'stage':'兼容输入保护预检','category':'保护检查失败','detail':reason,'spellID':initial.spell_id,'row_index':initial.row_index}; return None,reason
+    permit,reason=protection.preflight(initial.binding)
+    if permit is None:
+        run.diagnostic={'stage':'输入保护预检','category':'保护检查失败','detail':reason,'spellID':initial.spell_id,'row_index':initial.row_index}; return None,reason
+    destination_permit=None
+    frame=fields.get('采集帧身份') if isinstance(fields,dict) else None
+    destination_preflight=getattr(protection,'destination_preflight',None)
+    destination_recheck=getattr(protection,'destination_recheck',None)
+    if callable(destination_preflight) and callable(destination_recheck):
+        destination_permit,reason=destination_preflight(frame.get('bounds') if isinstance(frame,dict) else None)
+        if destination_permit is None:
+            run.diagnostic={'stage':'游戏前台目标检查','category':'派发目标未确认','detail':reason,'spellID':initial.spell_id,'row_index':initial.row_index}; return None,reason
     semi_trigger=None; semi_ticket=None
     if semi_mode:
         semi_trigger=getattr(getattr(protection,'monitor',None),'semi_auto_trigger',None)
@@ -341,12 +343,11 @@ def attempt_once(run,fields,actions,now,protection,latest,clock,audit,runtime_st
         return None,'复核阻断：'+run.diagnostic['detail']
     frame=fresh.get('采集帧身份')
     if not isinstance(frame,dict): return None,'复核帧身份未知'
-    if permit is not None:
-        protection.observe_frame(frame.get('session'),frame.get('tick'),True,observed_at=frame.get('observed_at'),source_bounds=frame.get('bounds'))
-        valid,reason=protection.recheck(permit)
-        if not valid:
-            run.diagnostic={'stage':'半自动触发复核','category':'保护检查失败','detail':reason}; return None,reason
-    elif destination_permit is not None:
+    protection.observe_frame(frame.get('session'),frame.get('tick'),True,observed_at=frame.get('observed_at'),source_bounds=frame.get('bounds'))
+    valid,reason=protection.recheck(permit)
+    if not valid:
+        run.diagnostic={'stage':'输入保护复核','category':'保护检查失败','detail':reason}; return None,reason
+    if destination_permit is not None:
         valid,reason=protection.destination_recheck(destination_permit,frame.get('bounds'))
         if not valid:
             run.diagnostic={'stage':'游戏前台目标复核','category':'派发目标已变化','detail':reason}; return None,reason
@@ -370,22 +371,48 @@ def attempt_once(run,fields,actions,now,protection,latest,clock,audit,runtime_st
         run.reason='末次复核阻断：'+run.diagnostic['detail']+'；已锁定且未发送'; return False,run.reason
     frame=final.get('采集帧身份')
     if not isinstance(frame,dict): run.reason='末次帧身份未知，已锁定且未发送'; return False,run.reason
-    if permit is not None:
-        protection.observe_frame(frame.get('session'),frame.get('tick'),True,observed_at=frame.get('observed_at'),source_bounds=frame.get('bounds'))
-        valid,reason=protection.recheck(permit)
-        if not valid:
-            run.diagnostic={'stage':'末次半自动触发复核','category':'保护检查失败','detail':reason}
-            run.reason='末次触发复核失败，已锁定且未发送：'+reason; return False,run.reason
-    elif destination_permit is not None:
+    protection.observe_frame(frame.get('session'),frame.get('tick'),True,observed_at=frame.get('observed_at'),source_bounds=frame.get('bounds'))
+    valid,reason=protection.recheck(permit)
+    if not valid:
+        run.diagnostic={'stage':'末次输入保护复核','category':'保护检查失败','detail':reason}
+        run.reason='末次输入保护复核失败，已锁定且未发送：'+reason; return False,run.reason
+    if destination_permit is not None:
         valid,reason=protection.destination_recheck(destination_permit,frame.get('bounds'))
         if not valid:
             run.diagnostic={'stage':'末次游戏前台目标复核','category':'派发目标已变化','detail':reason}
             run.reason='末次目标复核失败，已锁定且未发送：'+reason; return False,run.reason
+    reservation=None
+    reserve_dispatch=getattr(protection,'reserve_dispatch',None)
+    if callable(reserve_dispatch):
+        try: reservation,rate_reason=reserve_dispatch(plan)
+        except Exception: reservation,rate_reason=None,'dispatch_rate_limiter_error'
+        if reservation is None:
+            run.diagnostic={'stage':'输入频率保护','category':'保护检查失败','detail':rate_reason}
+            run.reason='输入频率保护阻断：'+str(rate_reason); return False,run.reason
     if semi_trigger and not semi_trigger.consume(semi_ticket,permit.foreground.hwnd):
+        rollback=getattr(protection,'rollback_dispatch',None)
+        if callable(rollback): rollback(reservation)
         run.reason='半自动按键已抬起、前台已变化或授权过期，已锁定且未发送'; return False,run.reason
+    if callable(before_send):
+        try: ready=before_send(refreshed) is True
+        except Exception: ready=False
+        if not ready:
+            rollback=getattr(protection,'rollback_dispatch',None)
+            if callable(rollback): rollback(reservation)
+            run.reason='输入调用前的持久记录失败，已锁定且未发送'; return False,run.reason
+    commit=getattr(protection,'commit_dispatch',None)
+    if callable(commit) and reservation is not None and commit(reservation) is not True:
+        rollback=getattr(protection,'rollback_dispatch',None)
+        if callable(rollback): rollback(reservation)
+        run.reason='输入频率额度已失效，已锁定且未发送'; return False,run.reason
+    run.external_call_started=True
     try:
         result=protection.dispatcher.dispatch(plan)
     except Exception as exc:
+        record_failure=getattr(protection,'record_dispatch_exception',None)
+        if callable(record_failure): record_failure()
         run.reason='输入异常，已锁定：'+type(exc).__name__; return False,run.reason
+    record_result=getattr(protection,'record_dispatch_result',None)
+    if callable(record_result): record_result(result)
     run.reason='输入尝试已发送，结果未关联' if result.sent else '输入未完整发送，已锁定：'+str(result.reason)
     return bool(result.sent),run.reason

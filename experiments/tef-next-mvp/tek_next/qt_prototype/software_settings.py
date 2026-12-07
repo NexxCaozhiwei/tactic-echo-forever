@@ -1,0 +1,172 @@
+"""TEK Next Qt 软件设置对话框。"""
+import json
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
+    QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
+
+
+class SoftwareSettingsDialog(QDialog):
+    def __init__(self, settings, runtime, *, game_root="", manifest_path="", hud=None,
+                 open_logs=None, export_diagnostics=None, clear_logs=None, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("TEK Next 软件设置")
+        self.resize(820, 610)
+        self.tabs = QTabWidget(self)
+        self._build_general(settings)
+        self._build_capture(settings)
+        self._build_protection(runtime)
+        self._build_runtime(runtime)
+        self._build_logs(settings, open_logs, export_diagnostics, clear_logs)
+        self._build_resources(game_root, manifest_path)
+        self._build_hud(hud)
+        self._build_about(runtime)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.tabs, 1)
+        layout.addWidget(buttons)
+
+    @staticmethod
+    def _page(title, description):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(16, 14, 16, 14)
+        text = QLabel(description)
+        text.setWordWrap(True)
+        text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(text)
+        return page, layout
+
+    def _build_general(self, settings):
+        page, layout = self._page("常规", "调整Qt界面读取工作频率和启动时是否连接Format 10观察。界面刷新间隔不会改变游戏端AP采样频率。")
+        form = QFormLayout()
+        self.poll_interval = QComboBox()
+        for value in (100, 200, 300, 500):
+            self.poll_interval.addItem(f"{value} 毫秒", value)
+        index = self.poll_interval.findData(settings.get("poll_interval_ms", 200))
+        self.poll_interval.setCurrentIndex(max(0, index))
+        self.auto_observe = QCheckBox("启动工作台后自动开始只读观察")
+        self.auto_observe.setChecked(settings.get("auto_start_observation", True) is True)
+        form.addRow("工作台界面刷新", self.poll_interval)
+        form.addRow("启动行为", self.auto_observe)
+        layout.addLayout(form)
+        layout.addStretch(1)
+        self.tabs.addTab(page, "常规")
+
+    def _build_capture(self, settings):
+        page, layout = self._page("连接与采集", "选择 AP 矩阵采集后端。GDI和Pillow读取可见桌面；WGC直接捕获指定游戏窗口，可避开其他窗口遮挡。窗口最小化时客户端可能停止更新；无新帧会转为未知，绝不沿用旧信号。")
+        form = QFormLayout()
+        self.capture_backend = QComboBox()
+        self.capture_backend.addItem("GDI BitBlt（默认，失败回退）", "gdi")
+        self.capture_backend.addItem("Pillow桌面截图", "pillow")
+        self.capture_backend.addItem("Windows Graphics Capture（WGC）", "wgc")
+        index = self.capture_backend.findData(settings.get("capture_backend", "gdi"))
+        self.capture_backend.setCurrentIndex(max(0, index))
+        form.addRow("AP矩阵截图后端", self.capture_backend)
+        layout.addLayout(form)
+        note = QLabel("设置在停止并重新启动观察后生效。WGC只改变只读画面来源，不放宽派发前台、新鲜度、人工输入或身份门禁；实机需分别测试后台、遮挡和最小化。")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        layout.addStretch(1)
+        self.tabs.addTab(page, "连接与采集")
+
+    def _build_protection(self, runtime):
+        page, layout = self._page("输入保护", "保护规则只读展示。此页不提供降低新鲜度、前台、人工输入或频率门禁的控件。")
+        text = QPlainTextEdit()
+        text.setReadOnly(True)
+        protection = runtime.get("输入保护", {}) if isinstance(runtime, dict) else {}
+        text.setPlainText("所有模式：新鲜观察帧、游戏前台及采集窗口一致、实体输入监控健康、人工按键释放、派发按键无冲突、发送前复核。\n"
+                          "输入上限：全局不超过 10 次/秒；超过 5 秒内连续 3 次原生输入异常时锁定。\n"
+                          "未知回执：输入函数开始后没有精确回执时停止并要求人工核查，不自动重发。\n\n当前诊断：\n" +
+                          json.dumps(protection, ensure_ascii=False, indent=2, default=str))
+        layout.addWidget(text, 1)
+        self.tabs.addTab(page, "输入保护")
+
+    def _build_runtime(self, runtime):
+        page, layout = self._page("运行状态", "当前状态来自本机观察和运行时快照。它不证明实机派发成功，也不将NATIVE_VISUAL转为PUBLIC。")
+        text = QPlainTextEdit()
+        text.setReadOnly(True)
+        text.setPlainText(json.dumps(runtime, ensure_ascii=False, indent=2, default=str))
+        layout.addWidget(text, 1)
+        self.tabs.addTab(page, "运行状态")
+
+    def _build_logs(self, settings, open_logs, export_diagnostics, clear_logs):
+        page, layout = self._page("日志与诊断", "诊断包只收集TEK Next本地状态摘要及实验日志；不包含策略工作区、原始截图、宏正文或游戏SavedVariables。日志按大小滚动，默认保留30天。")
+        form = QFormLayout()
+        self.retention = QComboBox()
+        for days in (7, 30, 90):
+            self.retention.addItem(f"{days} 天", days)
+        index = self.retention.findData(settings.get("log_retention_days", 30))
+        self.retention.setCurrentIndex(max(0, index))
+        self.log_size = QSpinBox()
+        self.log_size.setRange(1, 10)
+        self.log_size.setSuffix(" MiB／日志段")
+        self.log_size.setValue(settings.get("log_file_size_mb", 2))
+        form.addRow("日志保留期", self.retention)
+        form.addRow("单段上限", self.log_size)
+        layout.addLayout(form)
+        actions = QHBoxLayout()
+        self.open_logs_button = QPushButton("打开日志目录")
+        self.export_button = QPushButton("导出诊断包…")
+        self.clear_logs_button = QPushButton("清理过期日志…")
+        for button, callback in ((self.open_logs_button, open_logs),
+                                 (self.export_button, export_diagnostics),
+                                 (self.clear_logs_button, clear_logs)):
+            button.setEnabled(callable(callback))
+            if callable(callback): button.clicked.connect(callback)
+            actions.addWidget(button)
+        layout.addLayout(actions)
+        layout.addStretch(1)
+        self.tabs.addTab(page, "日志与诊断")
+
+    def _build_resources(self, game_root, manifest_path):
+        page, layout = self._page("资源管理", "游戏资源仅在本地读取。该页显示当前路径，不写入游戏目录，也不将美术资源放入诊断包。")
+        form = QFormLayout()
+        self.game_root_label = QLabel(str(game_root or "未设置"))
+        self.manifest_label = QLabel(str(manifest_path or "未加载"))
+        for label in (self.game_root_label, self.manifest_label):
+            label.setWordWrap(True)
+            label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        form.addRow("游戏目录", self.game_root_label)
+        form.addRow("资源清单", self.manifest_label)
+        layout.addLayout(form)
+        layout.addStretch(1)
+        self.tabs.addTab(page, "资源管理")
+
+    def _build_hud(self, hud):
+        page, layout = self._page("HUD", "HUD设置立即应用，并保存在TEK Next自己的窗口设置中。锁定与鼠标穿透状态不改变观察或派发权限。")
+        form = QFormLayout()
+        self.hud_mini = QCheckBox("使用迷你HUD")
+        self.hud_locked = QCheckBox("锁定并启用鼠标穿透")
+        self.hud_scale = QComboBox()
+        for value in (50, 75, 100, 125, 150, 175, 200):
+            self.hud_scale.addItem(f"{value}%", value)
+        if hud is not None:
+            self.hud_mini.setChecked(bool(hud.mini))
+            self.hud_locked.setChecked(bool(hud.locked))
+            index = self.hud_scale.findData(round(hud.scale * 100))
+            self.hud_scale.setCurrentIndex(max(0, index))
+        form.addRow("尺寸", self.hud_mini)
+        form.addRow("交互", self.hud_locked)
+        form.addRow("缩放", self.hud_scale)
+        layout.addLayout(form)
+        layout.addStretch(1)
+        self.tabs.addTab(page, "HUD")
+
+    def _build_about(self, runtime):
+        page, layout = self._page("关于", "TEK Next Qt独立实验工作台。Format 10只读观察和实验派发保持与正式TEF、TEK及TEAP v3隔离。")
+        text = QPlainTextEdit()
+        text.setReadOnly(True)
+        text.setPlainText(json.dumps({"组件": "TEK Next Qt", "协议": "Format 10", "构建": runtime.get("构建", {}),
+                                     "运行环境": runtime.get("运行环境", {})},
+                                    ensure_ascii=False, indent=2, default=str))
+        layout.addWidget(text, 1)
+        self.tabs.addTab(page, "关于")
+
+    def values(self):
+        return {"poll_interval_ms": int(self.poll_interval.currentData()),
+                "capture_backend": self.capture_backend.currentData(),
+                "auto_start_observation": self.auto_observe.isChecked(),
+                "log_retention_days": int(self.retention.currentData()),
+                "log_file_size_mb": self.log_size.value()}

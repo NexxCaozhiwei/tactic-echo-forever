@@ -13,7 +13,23 @@ class Attempt:
 class ReceiptMatcher:
     def __init__(self):
         self.pending=None; self.state='IDLE'; self.reason='无在途请求'
-        self.last_sequence=None; self.cast_token=None
+        self.last_sequence=None; self.cast_token=None; self.failure_code=None; self.last_events=[]
+
+    def _ambiguous(self,code,reason):
+        self.state='AMBIGUOUS'; self.failure_code=code; self.reason=reason
+        return []
+
+    def diagnostic_fields(self):
+        """返回有限的公开事件诊断，不包含原始 castGUID 或桌面输入数据。"""
+        attempt=self.pending
+        return {
+            'receipt_failure_code':self.failure_code,
+            'receipt_event_baseline':attempt.event_baseline if attempt else None,
+            'receipt_event_last_sequence':self.last_sequence,
+            'receipt_expected_spell_id':attempt.spell_id if attempt else None,
+            'receipt_start_cast_token':self.cast_token,
+            'receipt_observed_events':list(self.last_events[-8:]),
+        }
 
     def begin(self,attempt):
         if self.state!='IDLE' or not isinstance(attempt,Attempt): return False
@@ -23,58 +39,81 @@ class ReceiptMatcher:
 
     def observe(self,session,events,continuity,manual_clear,identity_version=2,latest_sequence=None):
         if self.state!='PENDING': return []
+        self.failure_code=None; self.last_events=[]
         if (session!=self.pending.session or continuity is not True or manual_clear is not True
                 or identity_version!=2):
-            self.state='AMBIGUOUS'; self.reason='会话、事件连续性、castGUID 格式或人工输入状态不明'; return []
+            return self._ambiguous('SESSION_CONTINUITY_OR_INPUT_STATE_UNKNOWN','会话、事件连续性、castGUID 格式或人工输入状态不明')
         if not isinstance(events,(list,tuple)):
-            self.state='AMBIGUOUS'; self.reason='施法事件记录格式无效'; return []
+            return self._ambiguous('INVALID_EVENT_CONTAINER','施法事件记录格式无效')
         ordered=[]
         for event in events:
             if not isinstance(event,dict) or event.get('status','EVENT')!='EVENT':
-                self.state='AMBIGUOUS'; self.reason='施法事件记录无效'; return []
+                return self._ambiguous('INVALID_EVENT_RECORD','施法事件记录无效')
             serial=event.get('sequence',event.get('序号'))
             kind=event.get('kind',event.get('类型'))
             spell_id=event.get('spellID',event.get('技能ID'))
             token=event.get('castToken',event.get('施法身份'))
             if type(serial) is not int or serial<1 or serial>0xffffffff or type(kind) is not int or kind not in (0,3,4,5,6,7,8,9,10,11):
-                self.state='AMBIGUOUS'; self.reason='施法事件序号或类型无效'; return []
+                return self._ambiguous('INVALID_EVENT_SEQUENCE_OR_KIND','施法事件序号或类型无效')
             if serial<=self.last_sequence: continue
+            snapshot={'sequence':serial,'kind':kind,
+                      'spellID':spell_id if type(spell_id) is int and spell_id>0 else None,
+                      'castToken':token if type(token) is int and token>0 else None}
+            self.last_events.append(snapshot)
             if kind==0:
-                self.state='AMBIGUOUS'; self.reason='事件技能身份不可公开读取'; return []
+                return self._ambiguous('PUBLIC_SPELL_ID_UNAVAILABLE','事件技能身份不可公开读取')
             if type(spell_id) is not int or spell_id<=0 or type(token) is not int or token<=0:
-                self.state='AMBIGUOUS'; self.reason='事件缺少公开技能 ID 或 castGUID 身份'; return []
+                return self._ambiguous('PUBLIC_CAST_IDENTITY_INCOMPLETE','事件缺少公开技能 ID 或 castGUID 身份')
             ordered.append((serial,kind,spell_id,token))
         ordered.sort(key=lambda item:item[0])
         if latest_sequence is None:
             latest_sequence=max((item[0] for item in ordered),default=self.last_sequence)
         if type(latest_sequence) is not int or latest_sequence<self.last_sequence or latest_sequence>0xffffffff:
-            self.state='AMBIGUOUS'; self.reason='施法事件序号倒退或无效'; return []
+            return self._ambiguous('EVENT_SEQUENCE_REGRESSION','施法事件序号倒退或无效')
         fresh=[item for item in ordered if item[0]>self.last_sequence]
         expected=self.last_sequence+1
         if latest_sequence>self.last_sequence:
             if not fresh or fresh[0][0]!=expected or fresh[-1][0]!=latest_sequence or any(b[0]!=a[0]+1 for a,b in zip(fresh,fresh[1:])):
-                self.state='AMBIGUOUS'; self.reason='施法事件环丢失了在途期间的记录'; return []
+                return self._ambiguous('EVENT_RING_GAP','施法事件环丢失了在途期间的记录')
         self.last_sequence=latest_sequence
         result=[]
         for serial,kind,spell_id,token in fresh:
             if kind in (3,4,6):
                 if spell_id!=self.pending.spell_id:
-                    self.state='AMBIGUOUS'; self.reason='在途期间观察到其他施法起手'; return []
+                    return self._ambiguous('OTHER_CAST_START_SPELL','在途期间观察到其他施法起手')
                 if self.cast_token is None:
                     self.cast_token=token
                 elif self.cast_token!=token:
-                    self.state='AMBIGUOUS'; self.reason='同一尝试出现多个 castGUID 身份'; return []
+                    return self._ambiguous('MULTIPLE_CAST_GUID_IDENTITIES','同一尝试出现多个 castGUID 身份')
                 continue
             if kind in (8,9,10,11):
-                if self.cast_token is None or token!=self.cast_token or spell_id!=self.pending.spell_id:
-                    self.state='AMBIGUOUS'; self.reason='终态事件未匹配已确认的起手身份'; return []
+                if self.cast_token is None:
+                    if kind in (9,11):
+                        if spell_id!=self.pending.spell_id:
+                            return self._ambiguous('TERMINAL_SPELL_ID_MISMATCH','没有起手身份的公开失败事件与本次请求技能 ID 不一致')
+                        if len(fresh)!=1:
+                            return self._ambiguous('TERMINAL_WITHOUT_MATCHED_START','没有起手身份的公开失败事件与其他新事件同时到达，无法唯一关联')
+                        self.state='FAILED'; self.failure_code=None
+                        self.reason='只观察到与请求技能 ID 一致的公开失败终态；没有起手身份，不推进 APL'
+                        result.append({'request_id':self.pending.request_id,'sequence':serial,'spellID':spell_id,
+                                       'castToken':token,'kind':kind,'status':'OBSERVED_FAILED',
+                                       'basis':'PUBLIC_FAILED_TERMINAL_WITHOUT_START'})
+                        break
+                    return self._ambiguous('TERMINAL_WITHOUT_MATCHED_START','终态事件到达前没有观察到本次尝试的起手身份')
+                if token!=self.cast_token:
+                    return self._ambiguous('TERMINAL_CAST_GUID_MISMATCH','终态事件的 castGUID 与已确认起手不一致')
+                if spell_id!=self.pending.spell_id:
+                    return self._ambiguous('TERMINAL_SPELL_ID_MISMATCH','终态事件技能 ID 与本次尝试不一致')
                 success=kind==8
                 self.state='SUCCEEDED' if success else 'FAILED'
+                self.failure_code=None
                 self.reason='观察到同一 castGUID 的施法成功' if success else '观察到同一 castGUID 的施法失败或中断'
                 result.append({'request_id':self.pending.request_id,'sequence':serial,'spellID':spell_id,
-                               'castToken':token,'kind':kind,'status':'OBSERVED_SUCCEEDED' if success else 'OBSERVED_FAILED'})
+                               'castToken':token,'kind':kind,'status':'OBSERVED_SUCCEEDED' if success else 'OBSERVED_FAILED',
+                               'basis':'MATCHED_CASTGUID_TERMINAL'})
                 break
         return result
 
     def reset(self):
         self.pending=None; self.state='IDLE'; self.reason='已清除'; self.last_sequence=None; self.cast_token=None
+        self.failure_code=None; self.last_events=[]

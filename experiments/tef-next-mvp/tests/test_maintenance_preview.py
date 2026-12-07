@@ -65,6 +65,31 @@ def test_cdm_cooldown_identity_is_independent_from_dispatched_spell():
     assert evaluate_row(first,state)[0] is True
     assert evaluate_row(second,state)[0] is True
 
+def test_tooltip_spellid_resolves_to_exact_cdm_pair_for_strategy():
+    from maintenance_preview import cdm_state
+    record={'kind':'cdm','index':1,'flags':2,'cooldownID':200289,'spellID':25780,'enabled':True,
+            'value':False,'quality':'NATIVE_VISUAL','reason':8,'observed_at':10.0}
+    state=cdm_state([record],10.2,expected_total=1,allow_native_visual=True)
+    condition={'kind':'cdmBuff','value':False,'cdmSpellID':25780,'cdmCategory':2,'cooldownID':200289}
+    first={'spellID':20163,'strategies':{1:{'mode':'use','conditions':{1:condition}}}}
+    second={'spellID':20164,'strategies':{1:{'mode':'use','conditions':{1:condition}}}}
+    assert state['cdm_identity_spell'][(2,200289)]==25780
+    assert evaluate_row(first,state)[0] is True
+    assert evaluate_row(second,state)[0] is True
+    wrong_pair={**condition,'cooldownID':200273}
+    assert evaluate_row({'spellID':20163,'strategies':{1:{'mode':'use','conditions':{1:wrong_pair}}}},state)[0] is None
+
+def test_tooltip_spellid_only_is_resolved_only_when_unique_in_current_cdm_page():
+    from maintenance_preview import cdm_state
+    one={'kind':'cdm','index':1,'flags':2,'cooldownID':200289,'spellID':25780,'enabled':True,
+         'value':False,'quality':'PUBLIC','observed_at':10.0}
+    condition={'kind':'cdmBuff','value':False,'cdmSpellID':25780}
+    action={'spellID':20163,'strategies':{1:{'mode':'use','conditions':{1:condition}}}}
+    assert evaluate_row(action,cdm_state([one],10.2))[0] is True
+    duplicate=dict(one,index=2,cooldownID=200300)
+    result,reason=evaluate_row(action,cdm_state([one,duplicate],10.2))
+    assert result is None and '多个' in reason
+
 def test_legacy_cdm_condition_can_resolve_unlinked_exact_cooldown_id():
     from maintenance_preview import cdm_state
     record={'kind':'cdm','index':1,'flags':2,'cooldownID':400647,'spellID':None,'enabled':True,

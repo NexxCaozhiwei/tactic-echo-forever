@@ -128,6 +128,22 @@ def test_priority_single_attempt_uses_selected_class_and_public_candidate():
     blocked=SingleAttempt(); assert blocked.arm_priority({1:row},'PALADIN')
     assert blocked.choose(no_events,[action],10.2) is None and '事件基线' in blocked.reason
 
+def test_priority_attempt_accepts_reason8_native_cdm_without_binding_it_to_action_spell():
+    _,fields,_=data(); fields['职业']=2
+    fields['当前精确技能资格']={20271:True}
+    fields['配置观察']=[{'index':1,'revision':1,'kind':'cdm','flags':2,'cooldownID':400647,
+        'spellID':None,'enabled':True,'value':False,'quality':'OBSERVATION_ONLY','reason':8,'observed_at':10.0}]
+    fields['配置观察质量']='VALID'; fields['配置观察诊断']={'total':1,'revision':1}
+    action={'kind':'spell','id':20271,'key':6,'learned':True,
+            'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}
+    fields['动作目录']=[action]
+    row={'spellID':20271,'enabled':True,'strategies':{1:{'mode':'use','conditions':{1:{
+        'kind':'cdmBuff','value':False,'cooldownID':400647,'cdmCategory':2}}}}}
+    run=SingleAttempt(); assert run.arm_priority({1:row},'PALADIN:base')
+    decision=run.choose(fields,[action],10.2)
+    assert decision is not None and decision.spell_id==20271
+    assert decision.source=='priority'
+
 def test_priority_dispatch_consumes_manual_success_for_internal_cooldown():
     from cast_history import CastHistory
     from priority_preview import preview_priority
@@ -176,8 +192,48 @@ def test_priority_single_attempt_reuses_protected_attempt_and_locks_unknown_rece
         def recheck(self,permit): return True,'fake_recheck'
     protection=Protection()
     result,reason=attempt_once(run,fields,[action],10.2,protection,lambda:('OBSERVING','',fields),lambda:10.2,lambda _:True)
-    assert result is True and protection.dispatcher.calls==1 and run.phase=='LOCKED'
+    assert result is True and protection.dispatcher.calls==1 and run.phase=='LOCKED' and run.external_call_started
     assert '未关联' in reason
+
+
+def test_ordinary_priority_dispatch_requires_full_input_preflight_and_recheck():
+    from maintenance_dispatch import attempt_once
+    from types import SimpleNamespace
+    config,fields,actions=data(); fields['采集帧身份']['bounds']=(0,0,100,100); fields['动作目录']=actions
+    run=SingleAttempt(); assert run.arm_priority(config['rows'],'MAGE')
+    class Dispatcher:
+        def __init__(self): self.calls=0
+        def dispatch(self,plan): self.calls+=1; return SimpleNamespace(sent=True,reason='fake_sent')
+    class Protection:
+        def __init__(self,allow_preflight):
+            self.dispatcher=Dispatcher(); self.allow_preflight=allow_preflight; self.rechecks=0
+            self.permit=SimpleNamespace(foreground=SimpleNamespace(hwnd=7))
+        def preflight(self,binding):
+            return (self.permit,'ok') if self.allow_preflight else (None,'人工按键占用')
+        def destination_preflight(self,bounds): return object(),'destination_ok'
+        def destination_recheck(self,permit,bounds): return True,'destination_ok'
+        def observe_frame(self,*args,**kwargs): return True
+        def recheck(self,permit): self.rechecks+=1; return False,'人工按键状态已变化'
+    blocked=Protection(False)
+    result,reason=attempt_once(run,fields,actions,10.2,blocked,
+        lambda:('OBSERVING','ok',fields),lambda:10.2,lambda _:True)
+    assert result is None and '人工按键占用' in reason
+    assert blocked.dispatcher.calls==0 and blocked.rechecks==0 and run.phase=='ARMED'
+
+    run=SingleAttempt(); assert run.arm_priority(config['rows'],'MAGE')
+    changed=Protection(True)
+    result,reason=attempt_once(run,fields,actions,10.2,changed,
+        lambda:('OBSERVING','ok',fields),lambda:10.2,lambda _:True)
+    assert result is None and '人工按键状态已变化' in reason
+    assert changed.dispatcher.calls==0 and changed.rechecks==1
+
+
+def test_single_attempt_can_rearm_only_before_input_call():
+    run=SingleAttempt(); run.phase='LOCKED'; run.attempted=True
+    run.attempted_spell_id=10157; run.attempted_row_index=1
+    assert run.rearm_if_input_not_called() and run.phase=='ARMED' and not run.attempted
+    run.phase='LOCKED'; run.attempted=True; run.external_call_started=True
+    assert not run.rearm_if_input_not_called() and run.phase=='LOCKED' and run.attempted
 
 def test_live_dispatch_policy_does_not_guess_conflicting_action_qualification():
     config,fields,actions=data()

@@ -3,7 +3,7 @@ import math
 import copy
 
 KINDS={'arcaneBlastStacks','comboPoints','lossOfControl','usable','range','distance','moving','enemies','cdmCooldown','cdmBuff','auraPresence','cooldown','combat','targetType','learned','succeeded','cdmStacks','rangedEnemies','nearbyEnemies','internalCooldown'}
-FIELDS={'kind','value','min','max','spellID','cooldownID','cdmCategory','op','threshold','target','radius','control'}
+FIELDS={'kind','value','min','max','spellID','cdmSpellID','cooldownID','cdmCategory','op','threshold','target','radius','control'}
 RANGES={'arcaneBlastStacks':4,'comboPoints':10,'distance':2000,'enemies':40,'rangedEnemies':40,'cdmStacks':255,'nearbyEnemies':40}
 
 def _number(v): return type(v) in (int,float) and math.isfinite(v)
@@ -42,6 +42,10 @@ def clean_condition(raw):
         out['control']=raw['control']
     if kind in ('cdmCooldown','cdmBuff'):
         cooldown=raw.get('cooldownID'); category=raw.get('cdmCategory')
+        cdm_spell=raw.get('cdmSpellID')
+        if cdm_spell is not None:
+            if not _number(cdm_spell) or cdm_spell%1!=0 or not 1<=cdm_spell<=2147483647: raise ValueError('CDM 提示框 SpellID 无效')
+            out['cdmSpellID']=int(cdm_spell)
         if cooldown is not None or category is not None:
             if not _number(cooldown) or cooldown%1!=0 or not 1<=cooldown<=2147483647: raise ValueError('CDM 冷却 ID 无效')
             if type(category) is not int or category not in range(4): raise ValueError('CDM 分类无效')

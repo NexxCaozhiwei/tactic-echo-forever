@@ -10,9 +10,40 @@ GROUPS={
     '自身状态':('moving','combat','lossOfControl'),
     '目标与环境':('distance','targetType','enemies','nearbyEnemies'),
     'CDM 状态':('cdmCooldown','cdmBuff'),
+    '光环状态':('auraPresence',),
     '职业专属':('comboPoints','arcaneBlastStacks'),
 }
 CDM_CATEGORIES=(('核心冷却',0),('功能冷却',1),('增益图标',2),('增益条',3))
+CDM_CATEGORY_NAMES=dict((value,text) for text,value in CDM_CATEGORIES)
+
+def normalize_cdm_entries(entries):
+    result=[]
+    if not isinstance(entries,(list,tuple)): return result
+    seen=set()
+    for row in entries:
+        if not isinstance(row,dict): continue
+        category=row.get('category',row.get('flags'))
+        cooldown_id=row.get('cooldownID')
+        spell_id=row.get('spellID')
+        if (type(category) is not int or category not in range(4) or
+                type(cooldown_id) is not int or cooldown_id<=0 or
+                type(spell_id) is not int or spell_id<=0): continue
+        identity=(category,cooldown_id,spell_id)
+        if identity in seen: continue
+        seen.add(identity)
+        result.append({'category':category,'cooldownID':cooldown_id,'spellID':spell_id,
+                       'name':row.get('name') if isinstance(row.get('name'),str) else None})
+    return result
+
+def cdm_identity_candidates(spell_id,entries,kind):
+    allowed=(2,3) if kind=='cdmBuff' else (0,1)
+    normalized=normalize_cdm_entries(entries); linked={}
+    for row in normalized:
+        linked.setdefault((row['category'],row['cooldownID']),set()).add(row['spellID'])
+    return [row for row in normalized
+            if row['spellID']==spell_id and row['category'] in allowed
+            and linked[(row['category'],row['cooldownID'])]=={spell_id}]
+
 DESCRIPTIONS={
     'usable':'按公开技能状态判断可用性；未知状态不会按可用处理。',
     'range':'读取技能公开的范围状态。',
@@ -20,9 +51,9 @@ DESCRIPTIONS={
     'moving':'判断玩家当前是否移动。',
     'enemies':'按可见敌人数范围判断。',
     'nearbyEnemies':'按指定码数内可见敌人数范围判断。',
-    'cdmCooldown':'读取指定 CDM 观察项的冷却状态；按分类和冷却 ID 定位，与本条派发技能无关。',
-    'cdmBuff':'读取指定 CDM 观察项的增益状态；按分类和冷却 ID 定位，与本条派发技能无关。',
-    'auraPresence':'历史兼容条件。原生视觉光环仅供观察，不参与运行求值或派发；此条件只读保留。',
+    'cdmCooldown':'填写 CDM 提示框里的 SpellID，工作台会从 AP 观察项解析冷却类别和精确身份；与本条派发技能无关。原生视觉必须匹配完整分页并跨三个不同 AP 序号稳定。',
+    'cdmBuff':'填写 CDM 提示框里的 SpellID，工作台会从 AP 观察项解析增益类别和精确身份；与本条派发技能无关。原生视觉必须匹配完整分页并跨三个不同 AP 序号稳定。',
+    'auraPresence':'只读取已验证的自身有益光环存在观察（当前映射为 SpellID 10157、22783）；来源保持 NATIVE_VISUAL／OBSERVATION_ONLY，未知、过期、重复或非存在模式均阻断。观察 SpellID 与派发技能 ID 分开。',
     'cooldown':'判断当前技能是否处于冷却中。',
     'combat':'判断玩家是否处于战斗中。',
     'targetType':'按当前目标公开类型判断。',
@@ -34,21 +65,25 @@ DESCRIPTIONS={
 }
 
 class ConditionDialog(QDialog):
-    def __init__(self,parent,condition=None):
+    def __init__(self,parent,condition=None,cdm_entries=None):
         super().__init__(parent); self.setWindowTitle('策略条件'); self.original=condition; self.result_condition=None
+        self.cdm_entries=normalize_cdm_entries(cdm_entries); self.selected_cdm_entry=None; self.identity_edited=False
         form=QFormLayout(self); self.kind=QComboBox(); self.kind.addItem('搜索或选择条件…',None); self.kind.setEditable(True); self.kind.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         for category,kinds in GROUPS.items():
             for key in kinds:
                 self.kind.addItem(category+' · '+KINDS[key],key)
                 index=self.kind.count()-1; self.kind.setItemData(index,DESCRIPTIONS[key],Qt.ItemDataRole.ToolTipRole)
-        if isinstance(condition,dict) and condition.get('kind')=='auraPresence':
-            self.kind.addItem('历史兼容 · 光环存在（只读观察）','auraPresence')
         completer=QCompleter([self.kind.itemText(i) for i in range(1,self.kind.count())],self); completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive); completer.setFilterMode(Qt.MatchFlag.MatchContains); self.kind.setCompleter(completer)
         self.description=QLabel('条件按类别整理；输入名称可搜索。未知条件会原样保留，但不能在此新建。'); self.description.setWordWrap(True)
         self.value=QComboBox(); self.value.addItem('是 / 活动',True); self.value.addItem('否 / 非活动',False)
         self.minimum=QLineEdit(); self.maximum=QLineEdit(); self.radius=QComboBox()
         for n in (5,10,20,25,30,35,40): self.radius.addItem(str(n)+' 码',n)
-        self.identity=QLineEdit(); self.identity.setPlaceholderText('旧条件：观察 SpellID；不是派发技能ID')
+        self.identity=QLineEdit(); self.identity.setPlaceholderText('输入游戏 CDM 提示框中的 SpellID')
+        self.cdm_choice=QComboBox(); self.cdm_choice.addItem('从当前 AP 的 CDM 观察项选择…',None)
+        for row in self.cdm_entries:
+            name=(row.get('name')+' · ') if row.get('name') else ''
+            label='%sSpellID %s · %s' % (name,row['spellID'],CDM_CATEGORY_NAMES[row['category']])
+            self.cdm_choice.addItem(label,row)
         self.cooldown_id=QLineEdit(); self.cooldown_id.setPlaceholderText('精确 CDM 冷却 ID')
         self.cdm_category=QComboBox(); self.cdm_category.addItem('选择 CDM 分类…',None)
         for text,value in CDM_CATEGORIES: self.cdm_category.addItem(text,value)
@@ -56,32 +91,72 @@ class ConditionDialog(QDialog):
         for text,value in (('敌对','enemy'),('友方','friendly'),('自身','self'),('无目标','none'),('中立','neutral')): self.target.addItem(text,value)
         self.control=QComboBox()
         for text,value in (('任意','any'),('昏迷','stun'),('恐惧','fear'),('迷惑','confuse')): self.control.addItem(text,value)
-        for name,widget in (('条件类型',self.kind),('说明',self.description),('状态',self.value),('最小值',self.minimum),('最大值',self.maximum),('范围',self.radius),('旧式观察 SpellID',self.identity),('CDM 冷却 ID',self.cooldown_id),('CDM 分类',self.cdm_category),('目标类型',self.target),('失控类型',self.control)): form.addRow(name,widget)
+        for name,widget in (('条件类型',self.kind),('说明',self.description),('状态',self.value),('最小值',self.minimum),('最大值',self.maximum),('范围',self.radius)): form.addRow(name,widget)
+        form.addRow('观察 SpellID（非派发技能）',self.identity)
+        self.identity_label=form.labelForField(self.identity)
+        form.addRow('选择当前 CDM 项',self.cdm_choice)
+        for name,widget in (('CDM 冷却 ID（内部）',self.cooldown_id),('CDM 分类（内部）',self.cdm_category),('目标类型',self.target),('失控类型',self.control)): form.addRow(name,widget)
         buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel); buttons.accepted.connect(self.accept_checked); buttons.rejected.connect(self.reject); form.addRow(buttons)
         self.kind.currentIndexChanged.connect(self.update_fields)
+        self.cdm_choice.activated.connect(self.select_cdm_entry)
+        self.identity.textEdited.connect(self.clear_cdm_selection)
         if condition and condition.get('kind') in KINDS:
             self.kind.setCurrentIndex(self.kind.findData(condition['kind'])); self.kind.setEnabled(False)
-            for key,widget in (('min',self.minimum),('max',self.maximum),('spellID',self.identity),('cooldownID',self.cooldown_id)):
+            input_spell=condition.get('cdmSpellID') if condition.get('kind') in ('cdmCooldown','cdmBuff') else condition.get('spellID')
+            if condition.get('kind') in ('cdmCooldown','cdmBuff') and input_spell is None:
+                input_spell=condition.get('spellID')
+            for key,widget in (('min',self.minimum),('max',self.maximum),('cooldownID',self.cooldown_id)):
                 if condition.get(key) is not None: widget.setText(str(condition[key]))
+            if input_spell is not None: self.identity.setText(str(input_spell))
             for key,widget in (('value',self.value),('target',self.target),('control',self.control),('radius',self.radius),('cdmCategory',self.cdm_category)):
                 if condition.get(key) is not None:
                     i=widget.findData(condition[key]); widget.setCurrentIndex(i if i>=0 else -1)
+            for i in range(1,self.cdm_choice.count()):
+                entry=self.cdm_choice.itemData(i)
+                if entry and entry['spellID']==input_spell and entry['category']==condition.get('cdmCategory') and entry['cooldownID']==condition.get('cooldownID'):
+                    self.cdm_choice.setCurrentIndex(i); self.selected_cdm_entry=entry; break
         self.update_fields()
+    def select_cdm_entry(self,index):
+        entry=self.cdm_choice.itemData(index)
+        if not isinstance(entry,dict): return
+        self.selected_cdm_entry=entry
+        self.identity_edited=True
+        self.identity.setText(str(entry['spellID']))
+    def clear_cdm_selection(self,text):
+        self.identity_edited=True
+        entry=self.selected_cdm_entry
+        if entry and text.strip()!=str(entry.get('spellID')): self.selected_cdm_entry=None
+    def refresh_cdm_choices(self,kind):
+        allowed=(2,3) if kind=='cdmBuff' else (0,1)
+        selected=self.selected_cdm_entry
+        self.cdm_choice.blockSignals(True)
+        self.cdm_choice.clear(); self.cdm_choice.addItem('从当前 AP 的 CDM 观察项选择…',None)
+        selected_index=0
+        for row in self.cdm_entries:
+            if row['category'] not in allowed: continue
+            name=(row.get('name')+' · ') if row.get('name') else ''
+            label='%sSpellID %s · %s' % (name,row['spellID'],CDM_CATEGORY_NAMES[row['category']])
+            self.cdm_choice.addItem(label,row)
+            if selected and row==selected: selected_index=self.cdm_choice.count()-1
+        self.cdm_choice.setCurrentIndex(selected_index)
+        self.selected_cdm_entry=self.cdm_choice.itemData(selected_index) if selected_index else None
+        self.cdm_choice.blockSignals(False)
     def update_fields(self):
         kind=self.kind.currentData(); form=self.layout()
         self.description.setText(DESCRIPTIONS.get(kind,'请选择一个条件类型。') if kind is not None else '条件按类别整理；输入名称可搜索。未知条件会原样保留，但不能在此新建。')
         is_cdm=kind in ('cdmCooldown','cdmBuff')
-        legacy_id=(kind in ('auraPresence','learned','succeeded') or
-                   is_cdm and isinstance(self.original,dict) and self.original.get('spellID') is not None)
+        legacy_id=kind in ('auraPresence','learned','succeeded')
         # isVisible() 返回 false 时也可能只是父对话框尚未显示；保留字段语义用显式条件状态判断。
         self.identity_active=legacy_id
-        for widget,visible in ((self.value,kind is not None and kind not in NUMERIC and kind!='targetType'),(self.minimum,kind in NUMERIC),(self.maximum,kind in NUMERIC),(self.radius,kind=='nearbyEnemies'),(self.identity,legacy_id),(self.cooldown_id,is_cdm),(self.cdm_category,is_cdm),(self.target,kind=='targetType'),(self.control,kind=='lossOfControl')):
+        if is_cdm: self.refresh_cdm_choices(kind)
+        identity_visible=legacy_id or is_cdm
+        label=self.layout().labelForField(self.identity)
+        if label: label.setText('CDM 提示框里的 SpellID' if is_cdm else '观察 SpellID（非派发技能）')
+        for widget,visible in ((self.value,kind is not None and kind not in NUMERIC and kind!='targetType'),(self.minimum,kind in NUMERIC),(self.maximum,kind in NUMERIC),(self.radius,kind=='nearbyEnemies'),(self.identity,identity_visible),(self.cdm_choice,is_cdm),(self.cooldown_id,False),(self.cdm_category,False),(self.target,kind=='targetType'),(self.control,kind=='lossOfControl')):
             widget.setVisible(visible); form.labelForField(widget).setVisible(visible)
     def accept_checked(self):
         kind=self.kind.currentData()
         if kind is None: QMessageBox.warning(self,'条件无效','请选择条件类型。'); return
-        if kind=='auraPresence':
-            QMessageBox.warning(self,'只读观察条件','原生视觉光环仅供观察，不参与策略派发。该历史条件保持不变；请取消编辑。'); return
         try:
             result={'kind':kind}
             if kind in NUMERIC:
@@ -93,16 +168,37 @@ class ConditionDialog(QDialog):
             else:
                 result['value']=self.value.currentData()
                 if kind=='lossOfControl': result['control']=self.control.currentData()
-            if kind in ('auraPresence','learned','succeeded') or kind in ('cdmCooldown','cdmBuff') and self.identity_active:
-                if self.identity.text().strip(): result['spellID']=int(self.identity.text())
             if kind in ('cdmCooldown','cdmBuff'):
-                if self.cooldown_id.text().strip(): result['cooldownID']=int(self.cooldown_id.text())
-                if self.cdm_category.currentData() is not None: result['cdmCategory']=self.cdm_category.currentData()
-                if not any(key in result for key in ('spellID','cooldownID')):
-                    raise ValueError('请选择 CDM 观察项；冷却 ID 与派发技能 ID 相互独立。')
+                text=self.identity.text().strip()
+                if text and (self.original is None or self.identity_edited):
+                    sid=int(text); result['cdmSpellID']=sid
+                    selected=self.selected_cdm_entry
+                    matches=cdm_identity_candidates(sid,self.cdm_entries,kind)
+                    if selected and selected.get('spellID')==sid and selected.get('category') in ((2,3) if kind=='cdmBuff' else (0,1)):
+                        entry=selected
+                    elif len(matches)==1:
+                        entry=matches[0]
+                    elif len(matches)>1:
+                        raise ValueError('该 SpellID 对应多个当前 CDM 项，请从列表中选择具体项目。')
+                    else: entry=None
+                    if entry:
+                        result['cdmCategory']=entry['category']; result['cooldownID']=entry['cooldownID']
+                elif isinstance(self.original,dict):
+                    # 编辑旧条件时保留已有精确身份；只有用户输入提示框 SpellID 才转换身份。
+                    for key in ('cdmCategory','cooldownID','cdmSpellID','spellID'):
+                        if self.original.get(key) is not None: result[key]=self.original[key]
+                else:
+                    raise ValueError('请输入 CDM 提示框里的 SpellID，或从当前 AP 目录选择条目。')
+            elif kind in ('auraPresence','learned','succeeded'):
+                if self.identity.text().strip(): result['spellID']=int(self.identity.text())
+            if kind=='auraPresence' and 'spellID' not in result:
+                raise ValueError('光环条件需要明确的观察 SpellID；不会按当前派发技能推断。')
+            if kind in ('cdmCooldown','cdmBuff'):
+                if not any(key in result for key in ('cdmSpellID','spellID','cooldownID')):
+                    raise ValueError('请选择 CDM 观察项；CDM 身份与派发技能身份相互独立。')
             clean_condition(result)
             if self.original:
-                extra=set(self.original)-set(result)-{'value','min','max','spellID','cooldownID','cdmCategory','target','radius','control'}
+                extra=set(self.original)-set(result)-{'value','min','max','spellID','cdmSpellID','cooldownID','cdmCategory','target','radius','control'}
                 if extra: raise ValueError('条件包含旧版或未知字段，请在原工作台编辑。')
             self.result_condition=result; self.accept()
         except (ValueError,TypeError) as exc: QMessageBox.warning(self,'条件无效',str(exc))
