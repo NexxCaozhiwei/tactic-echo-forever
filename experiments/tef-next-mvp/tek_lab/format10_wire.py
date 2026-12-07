@@ -1,4 +1,4 @@
-"""格式10独立实验帧；暂不连接游戏采集、策略或输入。"""
+"""Format 10 矩阵帧编解码；桌面只读观察使用解码器，不处理策略或输入。"""
 from dataclasses import dataclass
 from PIL import Image
 from format10_palette import HEADER, base_color, decode_pixels, VISUAL

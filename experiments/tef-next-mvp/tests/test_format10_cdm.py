@@ -1,7 +1,20 @@
 from pathlib import Path
+import sys
 import pytest
 
 lupa=pytest.importorskip('lupa.lua51')
+root=Path(__file__).resolve().parents[1]
+sys.path[:0]=[str(root/'tek_next'),str(root/'tek_lab')]
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+from format10_observer import Format10Observer
+from format10_wire import CELLS
+from format10_palette import CDM_VISUAL, GAMMAS
+from format10_lua_e2e import lua_codec_image
+
+def frame_payload(lua_payload):
+    data=bytearray(int(lua_payload[i+1] or 0) for i in range(CELLS))
+    data[18:28]=bytes((8,60,1,0,0,0,255,255,0,161))
+    return data
 
 def test_character_configuration_and_public_cdm_identity():
     lua=lupa.LuaRuntime(unpack_returned_tuples=True)
@@ -29,24 +42,34 @@ def test_character_configuration_and_public_cdm_identity():
     p=lua.globals().payload
     assert [p[i] for i in range(1217,1228)]==[2,1,1,0,0,0,39,173,0,0,123]
     assert p[30]==1 and lua.globals().TEF10CharacterDB['class']=='MAGE'
+    observer=Format10Observer(); data=frame_payload(p)
+    assert observer.read(lua_codec_image(lua,data,1,1,1,size=1),1,1)[0]=='WAITING'
+    state,_,fields=observer.read(lua_codec_image(lua,data,1,2,1,size=1),1,1.1)
+    assert state=='OBSERVING' and fields['CDM观察'][0]['value'] is True
+    assert fields['CDM观察'][0]['source']=='PUBLIC' and fields['CDM观察'][0]['quality']=='PUBLIC'
     lua.execute('child.isActive=false; lab.Format10CDM.write(payload,0.21)')
     assert p[1219]==2
+    data=frame_payload(p)
+    state,_,fields=observer.read(lua_codec_image(lua,data,1,3,1,size=1),1,1.2)
+    assert state=='OBSERVING' and fields['CDM观察'][0]['value'] is False
+    assert fields['CDM观察'][0]['source']=='PUBLIC' and fields['CDM观察'][0]['quality']=='PUBLIC'
     lua.execute('EssentialCooldownViewer.GetChildren=function() return child,child end; lab.Format10CDM.write(payload,0.21)')
     assert p[1219]==0 and p[1221]==6
     lua.execute('lab.Format10CDM.command("del 1"); lab.Format10CDM.write(payload,0.05)')
     assert p[1217]==0
 
-def test_independent_cdm_uses_decoder_palette_and_colors_hidden_secret_child():
+@pytest.mark.parametrize('gamma',GAMMAS)
+def test_independent_cdm_uses_decoder_palette_and_colors_hidden_secret_child(gamma):
     lua=lupa.LuaRuntime(unpack_returned_tuples=True)
     lua.execute('''
-      lab={}; TEF10DB={}; TEF10CharacterDB=nil; secret={}; painted={}; observed={}
+      lab={}; TEF10DB={}; TEF10CharacterDB=nil; secret={}; painted={}; observed={}; api_state=true
       function issecretvalue(v) return v==secret end
       function UnitClass() return "法师","MAGE" end
       function CreateColor(r,g,b,a)
        return {r=r,g=g,b=b,a=a,GetRGBA=function(self) return self.r,self.g,self.b,self.a end}
       end
       C_CurveUtil={EvaluateColorFromBoolean=function(value,yes,no)
-       observed[#observed+1]=value; return value==true and yes or no
+       observed[#observed+1]=value; return api_state and yes or no
       end}
       function object()
        local f={}; function f:SetAllPoints() end; function f:EnableMouse() end
@@ -69,6 +92,7 @@ def test_independent_cdm_uses_decoder_palette_and_colors_hidden_secret_child():
       lab.Format10CDM.layout(object(),3,true)
       assert(lab.Native.paintIndependentBoolean(16,true))
       green_color=painted[#painted]
+      api_state=false
       assert(lab.Native.paintIndependentBoolean(16,false))
       red_color=painted[#painted]
       local p=lab.Config.defaultProfile("MAGE"); p.aura={}
@@ -82,6 +106,25 @@ def test_independent_cdm_uses_decoder_palette_and_colors_hidden_secret_child():
     red_color=lua.globals().red_color
     assert tuple(green_color[i] for i in range(1,5))==pytest.approx((40/255,1,40/255,1))
     assert tuple(red_color[i] for i in range(1,5))==pytest.approx((1,40/255,40/255,1))
+    for expected,_ in ((True,green_color),(False,red_color)):
+        lua.globals().api_state=expected
+        lua.execute('lab.Format10CDM.layout(object(),3,true); payload={}; lab.Format10CDM.write(payload,0.05)')
+        data=frame_payload(lua.globals().payload)
+        color=lua.globals().painted[int(lua.eval('#painted'))]
+        rgb=tuple(round(color[i]*255) for i in range(1,4))
+        assert rgb==CDM_VISUAL['matched' if expected else 'unmatched']
+        observer=Format10Observer()
+        for sequence in range(1,5):
+            image=lua_codec_image(lua,data,1,sequence,1,visual={1231:rgb},gamma=gamma,size=1)
+            state,_,fields=observer.read(image,1,1+sequence*0.1)
+            if sequence==1: assert state=='WAITING' and fields is None
+            elif sequence<4:
+                assert state=='OBSERVING' and fields['CDM观察'][0]['value'] is None
+                assert fields['CDM观察'][0]['quality']=='UNKNOWN'
+            else:
+                record=fields['CDM观察'][0]
+                assert record['value'] is expected and record['source']=='NATIVE_VISUAL'
+                assert record['quality']=='OBSERVATION_ONLY'
 
 
 def cdm_catalog_runtime():

@@ -25,7 +25,7 @@ function N.paintIndependentBoolean(slot,value)
  local t=cells[slot-15]
  if not t or type(C_CurveUtil)~="table" or type(C_CurveUtil.EvaluateColorFromBoolean)~="function" or type(CreateColor)~="function" then return false end
  local ok=pcall(function()
-  -- 与桌面端 decode_arcane_probe 及已验证颜色链路共用同一组绿／红编码。
+  -- 与桌面端 Format10Observer.cdm_visual_state 共用已验证的绿／红编码；光环使用另一组绿／黄编码。
   local color=C_CurveUtil.EvaluateColorFromBoolean(value,CreateColor(40/255,1,40/255,1),CreateColor(1,40/255,40/255,1))
   t:SetColorTexture(color:GetRGBA())
  end)

@@ -1,4 +1,4 @@
-"""格式10和谐色离线原型；不接入现有格式9或派发链。"""
+"""Format 10 矩阵像素调色与颜色解码；供实验只读观察使用，不接入 Format 9。"""
 from functools import lru_cache
 from math import floor
 
@@ -36,3 +36,5 @@ def decode_pixels(pixels):
 
 # 状态视觉调色仅为候选；不改变 Format 9 的现有语义和容差。
 VISUAL={'matched':(72,182,85),'unmatched':(188,204,76),'unknown':(121,147,119),'channel':(68,125,91)}
+# CDM 原生布尔沿用已验证的绿／红曲线输出；不能套用光环等状态的绿／黄调色。
+CDM_VISUAL={'matched':(40,255,40),'unmatched':(255,40,40)}

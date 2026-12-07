@@ -1,5 +1,19 @@
 # 单矩阵实验验收
 
+## 2026-12-07 Format 10 AP观察契约只读验收
+
+本节验证 CDM 公开状态、CDM 原生视觉和光环原生视觉三条状态链路。开始时关闭派发，不使用策略结果作为实机输入。当前桌面解码入口为 `bridge.Observer.run_format10 → Format10Observer.read → format10_wire.decode_frame`；`decode_arcane_probe` 历史用例不属于当前桌面观察器验收。
+
+1. 确认运行的是本实验 Format 10 插件，其他 AP 信号源已停用。以 AP 诊断页和 Qt 状态为入口，记录游戏 Build、Gamma、窗口模式、采集后端、会话和 AP 序号。
+2. 选公开 CDM 项，对比游戏端 `status/reason` 与 Qt 状态。只有启用且 `reason=0`、`status=1/2` 的记录应显示 `PUBLIC / PUBLIC` 真／假；其他原因不得显示为公开不存在。
+3. 选一个身份唯一的原生 CDM 项，让其活动／不活动各保持数帧。确认 `reason=8`；跨三个不同 AP 序号颜色一致后才显示状态，来源应为 `NATIVE_VISUAL`、质量应为 `OBSERVATION_ONLY`。分别确认绿和红都可识别。重复截图同一个序号不能达到确认数。
+4. 配置一个普通光环存在观察，在无光环和有光环时核对黄／绿输出、`reason=9`、精确 SpellID、稳定序号、来源与质量。
+5. 对阈值光环分别测试低于门槛、达到门槛、离开门槛。确认结果只表示未达到／达到，不显示精确层数；关注 3×3 像素内是否受到状态条部分填充影响。
+6. 改变观察身份、移动槽位、停用后重启或切换角色，确认旧视觉值不会继承，新身份必须重新经过三个不同 AP 序号。破坏颜色或遮挡后状态应未知；停止采集超过 1.5 秒后字段应过期／未知。
+7. 保存游戏端和 Qt 诊断截图或日志，记录各帧原因码、序号、状态来源与质量。若游戏输出与 Qt 不符，先定位在游戏原生绘制、采集像素、Gamma 解码或桌面状态质量哪一层，不把 UNKNOWN 改读为不存在。
+
+**离线证据：**`tests/test_format10*.py` 与 `tests/test_active_observation_plan.py` 共 `88 passed`，包括 Lua `Format10Codec.encode` 到当前 `Format10Observer` 的颜色矩阵往返。它由 Lua API 桩和模拟截图生成，不替代本节游戏实机步骤。当前尚未部署或重载新插件。
+
 ## 2026-12-07 Qt人工内置 CD 保存复验
 
 1. 启动新候选 `dist/tef-next-internal-cd-save-20261207-r1/TEK-Next-Qt-Workbench/TEK-Next-Qt-Workbench.exe`，选择优先级 APL 或列表循环中的一项技能。

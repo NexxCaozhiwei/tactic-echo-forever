@@ -5,14 +5,16 @@ import pytest
 lupa=pytest.importorskip('lupa.lua51')
 root=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(root/'tek_next'),str(root/'tek_lab')]
+sys.path.insert(0,str(Path(__file__).resolve().parent))
 from format10_observer import Format10Observer, visual_state
 from format10_palette import GAMMAS, display_color
-from format10_wire import CELLS, encode_frame
+from format10_wire import CELLS
+from format10_lua_e2e import lua_codec_image
 
 def test_native_aura_initialization_and_public_metadata():
     lua=lupa.LuaRuntime(unpack_returned_tuples=True)
     lua.execute('''
-      lab={}; count=0; ranges={}; prints={}; has_application_bar=true; aura_overlay_colors={}; aura_base_colors={}
+      lab={}; count=0; ranges={}; prints={}; has_application_bar=true; aura_overlay_colors={}; aura_base_colors={}; aura_statusbar_colors={}
       function issecretvalue(v) return false end
       function InCombatLockdown() return false end
       C_AddOns={LoadAddOn=function() return true end}
@@ -26,7 +28,7 @@ def test_native_aura_initialization_and_public_metadata():
        function f:SetColorTexture() end; function f:SetUnit() end; function f:SetEnabled() end
        function f:SetAuraSlotEnabled() end; function f:SetAuraSlotFilterString() end; function f:SetAuraSlotCandidateFilters() end
        function f:UpdateAllAuras() end; function f:GetIcon() return nil end
-       function f:SetStatusBarTexture() end; function f:SetStatusBarColor() end; function f:SetFillStyle() end
+       function f:SetStatusBarTexture() end; function f:SetStatusBarColor(r,g,b,a) if f.slot_index then aura_statusbar_colors[f.slot_index]={r,g,b,a} end end; function f:SetFillStyle() end
        if has_application_bar then function f:SetApplicationBar(bar,options) ranges[#ranges+1]=options.minApplications end end
        function f:CreateTexture()
         local t={}; function t:SetAllPoints() end; function t:ClearAllPoints() end
@@ -40,7 +42,7 @@ def test_native_aura_initialization_and_public_metadata():
        function f:AddAuraSlot(name,filter,options) count=count+1; local index=tonumber(string.match(name,"(%d+)$")); options.initializeFrame(object(index)) end
        return f
       end
-      function CreateFrame() return object() end
+      function CreateFrame(_,_,parent) return object(parent and parent.slot_index) end
     ''')
     source=Path(__file__).resolve().parents[1]/'format10_lab'/'Format10Aura.lua'
     lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',source.read_text(encoding='utf-8'))
@@ -57,7 +59,7 @@ def test_native_aura_initialization_and_public_metadata():
     assert [p[i] for i in range(961,969)]==[1,1,0,0,9,0,39,173]
     assert p[29]==1 and p[960+16*10+12]==3
 
-    # 将游戏端实际底色／覆盖色经 Gamma 后送入 AP 解码器，检查存在与不存在方向。
+    # 将游戏端原生按钮的底色／覆盖色经 Gamma 和 AP 线帧送入实际 Format10Observer。
     data=bytearray(int(p[i+1] or 0) for i in range(CELLS))
     data[18:28]=bytes((8,60,1,0,0,0,255,255,0,161))
     data[28]=1
@@ -68,13 +70,37 @@ def test_native_aura_initialization_and_public_metadata():
             sampled=display_color(color,gamma)
             assert visual_state(sampled) is expected
             observer=Format10Observer()
-            pixels={975:sampled}
-            assert observer.read(encode_frame(data,1,1,1,mode=1,visual=pixels,size=1),1,1)[0]=='WAITING'
-            state,_,fields=observer.read(encode_frame(data,1,2,1,mode=1,visual=pixels,size=1),1,1.1)
+            pixels={975:color}
+            assert observer.read(lua_codec_image(lua,data,1,1,1,visual=pixels,gamma=gamma,size=1),1,1)[0]=='WAITING'
+            for sequence in (2,3):
+                state,_,fields=observer.read(lua_codec_image(lua,data,1,sequence,1,visual=pixels,gamma=gamma,size=1),1,1+sequence*0.1)
+                assert state=='OBSERVING' and fields['光环观察'][0]['value'] is None
+                assert fields['光环观察'][0]['quality']=='UNKNOWN'
+            state,_,fields=observer.read(lua_codec_image(lua,data,1,4,1,visual=pixels,gamma=gamma,size=1),1,1.4)
             assert state=='OBSERVING'
-            assert fields['光环观察'][0]['value'] is expected
+            assert fields['光环观察'][0]['value'] is expected, fields['光环观察'][0]
             assert fields['光环观察'][0]['source']=='NATIVE_VISUAL'
             assert fields['光环观察'][0]['quality']=='OBSERVATION_ONLY'
+
+    # 阈值光环使用相同绿／黄解码，但携带 threshold=3，语义是“是否达到三层”。
+    statusbar_colors=lua.globals().aura_statusbar_colors
+    threshold_green=tuple(round(statusbar_colors[11][i]*255) for i in range(1,4))
+    threshold_yellow=tuple(round(base_colors[11][i]*255) for i in range(1,4))
+    assert threshold_green==(72,182,85) and ranges[2]==3
+    threshold_index=960+16*10+15
+    for expected,color in ((True,threshold_green),(False,threshold_yellow)):
+        for gamma in GAMMAS:
+            observer=Format10Observer()
+            pixels={threshold_index:color}
+            observer.read(lua_codec_image(lua,data,1,1,1,visual=pixels,gamma=gamma,size=1),1,1)
+            for sequence in (2,3):
+                _,_,fields=observer.read(lua_codec_image(lua,data,1,sequence,1,visual=pixels,gamma=gamma,size=1),1,1+sequence*0.1)
+                assert fields['光环观察'][-1]['value'] is None
+            _,_,fields=observer.read(lua_codec_image(lua,data,1,4,1,visual=pixels,gamma=gamma,size=1),1,1.4)
+            threshold_record=next(row for row in fields['光环观察'] if row['slot']==11)
+            assert threshold_record['condition']=='threshold' and threshold_record['threshold']==3
+            assert threshold_record['value'] is expected
+            assert threshold_record['source']=='NATIVE_VISUAL' and threshold_record['quality']=='OBSERVATION_ONLY'
 
 def test_missing_native_container_fails_closed():
     lua=lupa.LuaRuntime(unpack_returned_tuples=True)

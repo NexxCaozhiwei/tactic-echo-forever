@@ -33,12 +33,14 @@ def test_invalid_identities_or_wrong_format_rejected():
     with pytest.raises(ValueError): decode_frame(img,1)
 
 def test_lua_sender_matches_python_frame():
-    import shutil, subprocess
-    lua=shutil.which('lua')
-    if not lua: pytest.skip('未安装 Lua')
-    source=Path(__file__).resolve().parents[1]/'format10_lab'/'Format10Codec.lua'
-    code='local m=dofile(arg[1]); local p={}; for i=1,2560 do p[i]=(i-1)%256 end; local a=assert(m.encode(p,123,456,7,1,1)); print(table.concat(a,","))'
-    result=subprocess.run([lua,'-',str(source)],input=code,capture_output=True,text=True,check=True)
-    lua_bytes=bytes(int(x) for x in result.stdout.strip().split(','))
+    lupa=pytest.importorskip('lupa.lua51')
+    runtime=lupa.LuaRuntime(unpack_returned_tuples=True)
+    runtime.execute('namespace={}; assert(loadstring(...))("TEF_Format10_Probe",namespace)',
+                    (Path(__file__).resolve().parents[1]/'format10_lab'/'Format10Codec.lua').read_text(encoding='utf-8'))
+    codec=runtime.globals().namespace.Format10Codec
+    payload=runtime.table()
+    for index in range(CELLS): payload[index+1]=index%256
+    lua_bytes=codec.encode(payload,123,456,7,1,1)
+    lua_bytes=bytes(int(lua_bytes[index+1]) for index in range(CELLS))
     frame=decode_frame(encode_frame(bytes(i%256 for i in range(CELLS)),123,456,7,size=1),1)
     assert lua_bytes==frame.public

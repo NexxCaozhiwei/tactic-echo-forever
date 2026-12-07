@@ -1,7 +1,7 @@
 """Format 10 只读字段识别；不能授权输入。"""
 from format10_wire import decode_frame
 from format10_freshness import FrameFreshness
-from format10_palette import VISUAL, GAMMAS, display_color, TOLERANCE, base_color
+from format10_palette import VISUAL, CDM_VISUAL, GAMMAS, display_color, TOLERANCE, base_color
 from environment_state import EnvironmentState
 
 def visual_state(pixel):
@@ -13,6 +13,12 @@ def visual_label(pixel):
     matches={name for name in ('matched','unmatched','channel') for gamma in GAMMAS
              if max(abs(a-b) for a,b in zip(pixel,display_color(VISUAL[name],gamma)))<=TOLERANCE}
     return next(iter(matches)) if len(matches)==1 else None
+
+def cdm_visual_state(pixel):
+    """CDM C_CurveUtil 绿／红编码；与光环及其他绿／黄状态分开解码。"""
+    matches={name for name in ('matched','unmatched') for gamma in GAMMAS
+             if max(abs(a-b) for a,b in zip(pixel,display_color(CDM_VISUAL[name],gamma)))<=TOLERANCE}
+    return (next(iter(matches))=='matched') if len(matches)==1 else None
 
 def time_range(visual,start,thresholds):
     bits=[visual_state(visual[start+i]) for i in range(len(thresholds))]
@@ -211,10 +217,16 @@ class Format10Observer:
                 enabled=p[offset+1]; status=p[offset+2]; reason=p[offset+4]
                 spell=int.from_bytes(p[offset+5:offset+8],'big')
                 cooldown=int.from_bytes(p[offset+8:offset+11],'big')
-                if enabled not in (0,1) or status not in (0,1,2) or not cooldown or p[offset+3]>3:
+                if enabled not in (0,1) or status not in (0,1,2) or not cooldown or p[offset+3]>3 or reason not in range(9):
                     self.reset(); return 'INVALID',description+' · CDM 槽字段无效',None
-                source='PUBLIC' if status in (1,2) else 'NATIVE_VISUAL' if reason==8 else 'UNKNOWN'
-                value=(status==1) if status in (1,2) else visual_state(visual[offset+15]) if reason==8 else None
+                valid_public=enabled==1 and status in (1,2) and reason==0
+                valid_native=enabled==1 and status==0 and reason==8
+                valid_disabled=enabled==0 and status==0 and reason==1
+                valid_unknown=enabled==1 and status==0 and reason in (2,3,4,5,6,7)
+                if not (valid_public or valid_native or valid_disabled or valid_unknown):
+                    self.reset(); return 'INVALID',description+' · CDM 状态、原因和启用字段冲突',None
+                source='PUBLIC' if valid_public else 'NATIVE_VISUAL' if valid_native else 'UNKNOWN'
+                value=(status==1) if valid_public else cdm_visual_state(visual[offset+15]) if valid_native else None
                 if enabled==1 and status==0 and reason==8:
                     key=('cdm',i+1,p[offset+3],cooldown,spell or None)
                     value=self._stable_native(key,value,frame.sequence,seen_native)

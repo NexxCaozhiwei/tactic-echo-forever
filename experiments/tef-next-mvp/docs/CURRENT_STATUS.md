@@ -2,6 +2,15 @@
 
 更新时间：2026-12-07
 
+## Format 10 AP观察契约专项复核
+
+- 已核准当前运行入口为 `bridge.Observer.run_format10 → Format10Observer.read → format10_wire.decode_frame`；历史 `decode_arcane_probe` 用例没有覆盖当前解码器。
+- 修复桌面 CDM 原生视觉颜色表不匹配：`Format10CDM.lua` 输出绿／红，桌面先前复用光环绿／黄，导致不活动红色成为 `UNKNOWN`。现在使用独立 `CDM_VISUAL`／`cdm_visual_state`。公开 CDM 仍由 `status=1/2, reason=0` 字节形成 `PUBLIC / PUBLIC`；CDM 原生颜色稳定后为 `NATIVE_VISUAL / OBSERVATION_ONLY`。
+- 光环普通存在仍使用绿／黄；原因码 `9` 和就绪标记、三个不同 AP 序号、身份及颜色确认是输出视觉值的必要条件。阈值只表示达到门槛，不提供精确层数。坏色、配置变化、缺失和过期均回到未知。
+- AP观察帧超时为 1.5 秒；策略预览仍独立使用 0.5 秒字段年龄门限。本轮未改门限或策略派发求值链。
+- 端到端离线测试执行游戏端 Lua 写入与 `Format10Codec.encode`，再经当前 Format 10 线解码器及 `Format10Observer`。Format 10 定向回归为 `88 passed`；没有使用旧颜色辅助测试替代。
+- 离线 API 桩和颜色矩阵不能证明 WoW 原生 `AuraContainer`／CDM 实际合成像素、Qt 实时接收或当前客户端实机结果。本轮未部署插件、未重载游戏、未替换候选。实机只读步骤见[验收计划](TEST_PLAN.md)，路线及边界见[技术路线汇总](TECHNICAL_ROUTES.md)和[观察契约专项审计](FORMAT10_OBSERVATION_CONTRACT_AUDIT_2026-12-07.md)。
+
 ## 2026-12-07 Qt人工内置 CD 保存修复
 
 - 用户确认本次游戏内派发成功，并报告 Qt 工作台的“人工内置 CD”在保存后被清零。派发成功为用户反馈；本轮没有读取对应审计日志，不补充次数或技能身份。
@@ -41,7 +50,7 @@
 ## 2026-12-07 CDM 原生染色接入 APL 策略
 
 - 历史成功链路见[配置观察接线记录](CONFIGURED_OBSERVATION_2026-12-04.md)：以精确分类、CDM冷却ID和唯一子控件找到条目，将受限 `isActive` 直接交给原生 `C_CurveUtil.EvaluateColorFromBoolean` 染成绿／红，再由桌面按颜色解布尔并保留 `NATIVE_VISUAL` 来源。已确认样例为分类 `2`、冷却 ID `199349`、SpellID `10157`；它不是其他 CDM 项的替代ID。
-- 本轮修正了两处新链路错误：独立 CDM 槽此前使用绿／黄，而桌面仍解绿／红，现统一为历史验证色；桌面 APL 解码结果标记 `OBSERVATION_ONLY`，而 APL 求值器期待 `NATIVE_VISUAL`，现仅在调用方显式允许且 AP 原因码为 `8`（颜色已写入）时内部识别为 `NATIVE_VISUAL`。AP原始来源质量仍是 `OBSERVATION_ONLY`，不转成 `PUBLIC`。原因码 `6`、不完整分页、身份冲突、未稳定、过期或非布尔值继续为 UNKNOWN。普通公开状态和增益维护不接收本次放开的视觉值。
+- 历史记录曾因 `decode_arcane_probe` 使用绿／红色而认定当前 CDM 颜色链路已对齐；该辅助入口并非工作台实用的解码器。当前入口专项复核发现 `Format10Observer` 曾将 CDM 原生红／绿像素套用光环绿／黄解码，现已修复为独立 `CDM_VISUAL`。APL 内部对 `OBSERVATION_ONLY` 的显式来源接线仍只在授权条件路径生效；AP 原始质量不转为 `PUBLIC`。原因码 `6`、不完整分页、身份冲突、未稳定、过期或非布尔值继续为 UNKNOWN。普通公开状态与增益维护来源不接收本次修复的 CDM 视觉值；详见本文件顶部专项复核。
 - 当前圣骑士角色的旧观察记录把 SpellID 当成了 `cooldownID`，导致 Format 10 返回原因码 `6`。本机公开 CDM 目录给出的对应关系是：SpellID `25780`→分类 `2`／冷却 ID `200289`；`20217`→分类 `2`／`200273`；`19836`→分类 `2`／`200215`；`19850`→分类 `2`／`200299`。配置文件里后两项还误填分类 `0`。请从游戏内 CDM 目录选择精确条目；`25780` 是条目关联 SpellID，不是本项 CDM 冷却 ID。APL 条件按分类和冷却 ID匹配 CDM 状态，与要派发的技能 SpellID 分离。
 - 定向回归 `84 passed`；Qt 构建专项 `70 passed`；候选 EXE 已通过 Qt 启动冒烟检查，SHA-256 为 `4142BE464E3DE0D76C9E6291E60618ECF6FC8C41BC994CA0769972DF4D8DC09C`。更新后的两个 Lua 文件已部署到实验插件目录，源／目标哈希分别一致（详见[专项记录](CDM原生染色与APL复核_2026-12-07.md)）。旧运行日志仍是修复前数据；游戏尚未重载，因而新颜色、AP reason 8、APL条件命中和真实派发都没有本轮实机验收。
 

@@ -4,7 +4,7 @@ root=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(root/'tek_next'),str(root/'tek_lab')]
 from format10_observer import Format10Observer
 from format10_wire import encode_frame, CELLS
-from format10_palette import VISUAL
+from format10_palette import VISUAL, CDM_VISUAL
 
 def test_simulation_recognised_but_never_authorises_input():
     obs=Format10Observer()
@@ -39,13 +39,17 @@ def test_enabled_aura_slot_decodes_identity_presence_and_frame_time():
     payload[offset+11]=0
     visual={offset+15:VISUAL['unmatched']}
     obs=Format10Observer()
-    first=encode_frame(payload,1,1,1,mode=1,size=1,visual=visual)
-    second=encode_frame(payload,1,2,1,mode=1,size=1,visual=visual)
-    assert obs.read(first,1,1)[0]=='WAITING'
-    state,_,fields=obs.read(second,1,1.1)
+    assert obs.read(encode_frame(payload,1,1,1,mode=1,size=1,visual=visual),1,1)[0]=='WAITING'
+    for sequence in (2,3):
+        state,_,fields=obs.read(encode_frame(payload,1,sequence,1,mode=1,size=1,visual=visual),1,1+sequence*0.1)
+        assert state=='OBSERVING' and fields['光环观察'][0]['value'] is None
+        assert fields['光环观察'][0]['quality']=='UNKNOWN'
+    state,_,fields=obs.read(encode_frame(payload,1,4,1,mode=1,size=1,visual=visual),1,1.4)
     assert state=='OBSERVING'
-    assert fields['光环观察']==[{'slot':1,'spellID':10157,'threshold':0,'condition':'presence',
-        'value':False,'source':'NATIVE_VISUAL','quality':'OBSERVATION_ONLY','observed_at':1.1}]
+    record=fields['光环观察'][0]
+    assert (record['spellID'],record['threshold'],record['condition'],record['unit'],record['filter'])==(10157,0,'presence','player','HELPFUL')
+    assert record['value'] is False and record['source']=='NATIVE_VISUAL'
+    assert record['quality']=='OBSERVATION_ONLY' and record['observed_at']==1.4
 
 def test_target_generation_marker_is_decoded_and_old_frames_remain_unknown():
     payload=bytearray(CELLS)
@@ -152,23 +156,76 @@ def test_native_aura_visual_is_observation_only_and_unknown_on_bad_color():
     payload=bytearray(CELLS); payload[18:29]=bytes((8,60,1,0,0,0,255,255,0,161,1))
     payload[960:968]=bytes((1,1,0,0,9,0,0x27,0xad))
     obs=Format10Observer(); obs.read(encode_frame(payload,1,1,1,mode=1,size=1),1,1)
-    state,_,fields=obs.read(encode_frame(payload,1,2,1,mode=1,size=1,visual={975:VISUAL['matched']}),1,1.1)
+    for sequence in (2,3):
+        _,_,fields=obs.read(encode_frame(payload,1,sequence,1,mode=1,size=1,visual={975:VISUAL['matched']}),1,1+sequence*0.1)
+        assert fields['光环观察'][0]['value'] is None and fields['光环观察'][0]['quality']=='UNKNOWN'
+    state,_,fields=obs.read(encode_frame(payload,1,4,1,mode=1,size=1,visual={975:VISUAL['matched']}),1,1.4)
     assert state=='OBSERVING' and fields['光环观察'][0]['spellID']==10157
     assert fields['光环观察'][0]['value'] is True and fields['光环观察'][0]['source']=='NATIVE_VISUAL'
-    state,_,fields=obs.read(encode_frame(payload,1,3,1,mode=1,size=1,visual={975:(1,2,3)}),1,1.2)
+    state,_,fields=obs.read(encode_frame(payload,1,5,1,mode=1,size=1,visual={975:(1,2,3)}),1,1.5)
     assert fields['光环观察'][0]['value'] is None and fields['光环观察'][0]['quality']=='UNKNOWN'
 
+def test_aura_presence_discards_stability_on_config_change_bad_color_and_expiry():
+    payload=bytearray(CELLS); payload[18:28]=bytes((8,60,1,0,0,0,255,255,0,161))
+    payload[28]=1; payload[30]=3
+    payload[960:968]=bytes((1,1,0,0,9,0,0x27,0xad))
+    obs=Format10Observer()
+    def read(sequence,revision,now,color=VISUAL['matched']):
+        payload[30]=revision
+        return obs.read(encode_frame(payload,1,sequence,1,mode=1,size=1,visual={975:color}),1,now)
+    assert read(1,3,1)[0]=='WAITING'
+    assert read(2,3,1.1)[2]['光环观察'][0]['value'] is None
+    assert read(3,3,1.2)[2]['光环观察'][0]['value'] is None
+    assert read(4,3,1.3)[2]['光环观察'][0]['value'] is True
+    assert read(5,4,1.4)[2]['光环观察'][0]['value'] is None
+    assert read(6,4,1.5)[2]['光环观察'][0]['value'] is None
+    assert read(7,4,1.6)[2]['光环观察'][0]['value'] is True
+    assert read(8,4,1.7,(1,2,3))[2]['光环观察'][0]['quality']=='UNKNOWN'
+    assert read(9,4,1.8)[2]['光环观察'][0]['value'] is None
+    state,_,fields=read(9,4,3.5)
+    assert state=='STALE' and fields is None
+
 def test_cdm_public_and_native_visual_are_distinct():
-    from format10_palette import VISUAL
     payload=bytearray(CELLS); payload[18:28]=bytes((8,60,1,0,0,0,255,255,0,161)); payload[29:31]=bytes((1,3))
     payload[1216:1227]=bytes((2,1,1,0,0,0,39,173,0,0,123))
     obs=Format10Observer(); obs.read(encode_frame(payload,1,1,1,mode=1,size=1),1,1)
     state,_,fields=obs.read(encode_frame(payload,1,2,1,mode=1,size=1),1,1.1)
-    assert state=='OBSERVING' and fields['CDM观察'][0]['source']=='PUBLIC' and fields['CDM观察'][0]['value'] is True
+    assert state=='OBSERVING' and fields['CDM观察'][0]['source']=='PUBLIC'
+    assert fields['CDM观察'][0]['value'] is True and fields['CDM观察'][0]['quality']=='PUBLIC'
     payload[1218]=0; payload[1220]=8
-    _,_,fields=obs.read(encode_frame(payload,1,3,1,mode=1,size=1,visual={1231:VISUAL['unmatched']}),1,1.2)
+    for sequence in (3,4):
+        _,_,fields=obs.read(encode_frame(payload,1,sequence,1,mode=1,size=1,visual={1231:CDM_VISUAL['unmatched']}),1,1+sequence*0.1)
+        assert fields['CDM观察'][0]['value'] is None and fields['CDM观察'][0]['quality']=='UNKNOWN'
+    _,_,fields=obs.read(encode_frame(payload,1,5,1,mode=1,size=1,visual={1231:CDM_VISUAL['unmatched']}),1,1.5)
     assert fields['CDM观察'][0]['source']=='NATIVE_VISUAL' and fields['CDM观察'][0]['value'] is False
     assert fields['CDM观察'][0]['quality']=='OBSERVATION_ONLY'
+
+def test_cdm_native_visual_resets_on_configuration_change_and_stale_frames():
+    payload=bytearray(CELLS); payload[18:28]=bytes((8,60,1,0,0,0,255,255,0,161))
+    payload[29:31]=bytes((1,3)); payload[1216:1227]=bytes((2,1,0,2,8,0,0x27,0xad,0,0,123))
+    obs=Format10Observer()
+    def read(sequence,revision,now,color=CDM_VISUAL['matched']):
+        payload[30]=revision
+        image=encode_frame(payload,1,sequence,1,mode=1,size=1,visual={1231:color})
+        return obs.read(image,1,now)
+    assert read(1,3,1)[0]=='WAITING'
+    assert read(2,3,1.1)[2]['CDM观察'][0]['quality']=='UNKNOWN'
+    assert read(3,3,1.2)[2]['CDM观察'][0]['quality']=='UNKNOWN'
+    assert read(4,3,1.3)[2]['CDM观察'][0]['value'] is True
+    # 配置代次变化后不能沿用之前已经稳定的颜色。
+    assert read(5,4,1.4)[2]['CDM观察'][0]['value'] is None
+    assert read(6,4,1.5)[2]['CDM观察'][0]['value'] is None
+    assert read(7,4,1.6)[2]['CDM观察'][0]['value'] is True
+    # 重复截图不增加确认数；旧帧超过超时后观测完全失效。
+    stale_state,_,stale_fields=read(7,4,3.2)
+    assert stale_state=='STALE' and stale_fields is None
+
+def test_cdm_visual_reason_and_disabled_state_must_be_consistent():
+    payload=bytearray(CELLS); payload[18:28]=bytes((8,60,1,0,0,0,255,255,0,161))
+    payload[29:31]=bytes((1,3)); payload[1216:1227]=bytes((2,0,0,2,8,0,0x27,0xad,0,0,123))
+    obs=Format10Observer(); obs.read(encode_frame(payload,1,1,1,mode=1,size=1),1,1)
+    state,reason,fields=obs.read(encode_frame(payload,1,2,1,mode=1,size=1,visual={1231:CDM_VISUAL['matched']}),1,1.1)
+    assert state=='INVALID' and fields is None and '状态、原因和启用字段冲突' in reason
 
 def test_environment_and_resource_visual_are_observation_only():
     from format10_palette import base_color
