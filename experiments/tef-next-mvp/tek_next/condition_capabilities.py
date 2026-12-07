@@ -8,6 +8,8 @@ CLASS_IDS = {
 }
 CLASS_TOKENS = {value: key for key, value in CLASS_IDS.items()}
 MAINTENANCE_SUPPORTED_CLASSES = ('MAGE',)
+PUBLIC_OBSERVATION_MODES = ('public', 'priority', 'list', 'maintenance')
+NATIVE_VISUAL_STRATEGY_MODES = ('priority', 'list')
 
 MODE_NAMES = {
     'public': '公开状态只读预览',
@@ -18,11 +20,12 @@ MODE_NAMES = {
 
 
 def _cap(name, group, parameters, source, *, status='PUBLIC', classes=None,
-         modes=('public', 'priority', 'list', 'maintenance'), creatable=True,
+         modes=('public', 'priority', 'list', 'maintenance'), source_modes=None, creatable=True,
          reason='', values=None, limits=None, radius_options=None, aliases=()):
     return {
         'name': name, 'group': group, 'parameters': tuple(parameters),
         'source': source, 'status': status,
+        'source_modes': {key: tuple(value) for key, value in (source_modes or {}).items()},
         'classes': tuple(classes) if classes else None,
         'modes': tuple(modes), 'creatable': bool(creatable),
         'reason': reason, 'values': values, 'limits': limits,
@@ -48,15 +51,20 @@ CONDITION_CAPABILITIES = {
                           status='LIMITED', reason='当前公开半径仅有 5、10、20、25、30、35 码；40 码旧值仅保留，不会伪造观察。',
                           limits=40, radius_options=(5, 10, 20, 25, 30, 35)),
     'cdmCooldown': _cap('CDM 冷却', 'CDM 状态', ('value', 'cdmSpellID', 'cooldownID', 'cdmCategory'),
-                        'TEFN 配置观察分页；PUBLIC，或 APL／列表允许的 NATIVE_VISUAL', status='LIMITED',
-                        reason='必须在 TEFN 启用并观察精确 CDM 项；PUBLIC 与 NATIVE_VISUAL 保持不同质量。'),
+                        'TEFN 配置观察分页；PUBLIC，或 APL／列表可用的 NATIVE_VISUAL', status='LIMITED',
+                        source_modes={'PUBLIC':PUBLIC_OBSERVATION_MODES,
+                                      'NATIVE_VISUAL':NATIVE_VISUAL_STRATEGY_MODES},
+                        reason='必须在 TEFN 启用并观察精确 CDM 项；PUBLIC 与 NATIVE_VISUAL 保持不同来源和质量。'),
     'cdmBuff': _cap('CDM 增益', 'CDM 状态', ('value', 'cdmSpellID', 'cooldownID', 'cdmCategory'),
-                    'TEFN 配置观察分页；PUBLIC，或 APL／列表允许的 NATIVE_VISUAL', status='LIMITED',
-                    reason='必须在 TEFN 启用并观察精确 CDM 项；PUBLIC 与 NATIVE_VISUAL 保持不同质量。'),
+                    'TEFN 配置观察分页；PUBLIC，或 APL／列表可用的 NATIVE_VISUAL', status='LIMITED',
+                    source_modes={'PUBLIC':PUBLIC_OBSERVATION_MODES,
+                                  'NATIVE_VISUAL':NATIVE_VISUAL_STRATEGY_MODES},
+                    reason='必须在 TEFN 启用并观察精确 CDM 项；PUBLIC 与 NATIVE_VISUAL 保持不同来源和质量。'),
     'auraPresence': _cap('光环存在状态', '光环状态', ('value', 'spellID'),
                          'TEFN 自身有益光环观察：NATIVE_VISUAL／OBSERVATION_ONLY', status='LIMITED',
                          modes=('priority', 'list'),
-                         reason='可填写任意正整数 SpellID；必须在 TEFN 光环观察配置中添加并启用相同身份。未配置、身份冲突、状态不稳定或过期时保持 UNKNOWN。当前仅 APL／列表消费该原生视觉来源；增益维护和普通公开预览不消费。'),
+                         source_modes={'NATIVE_VISUAL':NATIVE_VISUAL_STRATEGY_MODES},
+                         reason='可填写任意正整数 SpellID；必须在 TEFN 光环观察配置中添加并启用相同身份。APL／列表可消费通过身份、状态和新鲜度校验的结果；增益维护和普通公开预览未开放该来源。'),
     'internalCooldown': _cap('人工内置 CD', '技能状态', ('threshold',), 'TEK 本地精确尝试／成功历史', status='LIMITED',
                              creatable=False, reason='本地计时只用于已确认的工作台尝试历史，不是游戏公开冷却；由技能属性单独设置。'),
     'arcaneBlastStacks': _cap('奥冲层数', '职业专属', ('min', 'max'), '无公开 AP 数值映射', status='UNSUPPORTED',
@@ -79,6 +87,15 @@ def capability(kind):
 
 def supported_kinds():
     return frozenset(CONDITION_CAPABILITIES)
+
+
+def observation_source_allowed(kind, source, mode):
+    """依据条件能力表判断来源能否用于该入口；来源标签不代表数据已有效。"""
+    item = capability(kind)
+    if item is None:
+        return False
+    modes = item.get('source_modes', {}).get(source, ())
+    return mode in modes
 
 
 def creatable_kinds(mode='public', class_token=None):

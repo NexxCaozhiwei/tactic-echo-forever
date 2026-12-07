@@ -152,12 +152,14 @@ def test_priority_dispatch_requires_known_cooldown_only_when_explicitly_requeste
     assert run.choose(fields,[action],10.2) is None
     assert '公开冷却状态未知' in run.diagnostic['rows'][0]['reason']
 
-def test_priority_dispatch_does_not_use_native_visual_cdm_as_input_authorization():
+def test_priority_dispatch_uses_valid_native_visual_cdm_without_changing_its_provenance():
     _,fields,_=data(); fields['职业']=2
     fields['当前精确技能资格']={20271:True}
     fields['配置观察']=[{'index':1,'revision':1,'kind':'cdm','flags':2,'cooldownID':400647,
         'spellID':None,'enabled':True,'value':False,'quality':'OBSERVATION_ONLY','reason':8,'observed_at':10.0}]
     fields['配置观察质量']='VALID'; fields['配置观察诊断']={'total':1,'revision':1}
+    fields['目标存在']=1; fields['目标敌对']=1; fields['战斗']=1
+    fields['环境观察原始页']={0:2,10:0}
     action={'kind':'spell','id':20271,'key':6,'learned':True,
             'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}
     fields['动作目录']=[action]
@@ -165,9 +167,58 @@ def test_priority_dispatch_does_not_use_native_visual_cdm_as_input_authorization
         'kind':'cdmBuff','value':False,'cooldownID':400647,'cdmCategory':2}}}}}
     run=SingleAttempt(); assert run.arm_priority({1:row},'PALADIN:base')
     decision=run.choose(fields,[action],10.2)
-    assert decision is None
-    assert run.diagnostic and run.diagnostic['rows'][0]['result'] is None
-    assert '未知' in run.diagnostic['rows'][0]['reason']
+    assert decision is not None and decision.spell_id==20271
+    assert run.diagnostic is None
+    from strategy_preview import public_state
+    state=public_state(fields,10.2,mode='priority')
+    assert state['cdm_identity_quality'][(2,400647)]=='NATIVE_VISUAL'
+
+
+def test_priority_dispatch_skip_strategy_uses_native_visual_and_falls_through():
+    _,fields,_=data(); fields['职业']=2
+    fields['当前精确技能资格']={20271:True,20925:True}
+    fields['目标存在']=1; fields['目标敌对']=1; fields['战斗']=1
+    fields['环境观察原始页']={0:2,10:0}
+    fields['配置观察']=[{'index':1,'revision':1,'kind':'cdm','flags':2,'cooldownID':400647,
+        'spellID':None,'enabled':True,'value':False,'quality':'OBSERVATION_ONLY','reason':8,'observed_at':10.0}]
+    fields['配置观察质量']='VALID'; fields['配置观察诊断']={'total':1,'revision':1}
+    first={'spellID':20271,'enabled':True,'strategies':{1:{'mode':'skip','conditions':{1:{
+        'kind':'cdmBuff','value':False,'cooldownID':400647,'cdmCategory':2}}}}}
+    second={'spellID':20925,'enabled':True}
+    actions=[
+        {'kind':'spell','id':20271,'key':6,'learned':True,
+         'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}},
+        {'kind':'spell','id':20925,'key':7,'learned':True,
+         'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}},
+    ]
+    fields['动作目录']=actions
+    run=SingleAttempt(); assert run.arm_priority({1:first,2:second},'PALADIN:base')
+    decision=run.choose(fields,actions,10.2)
+    assert decision is not None and decision.spell_id==20925
+    assert run.diagnostic is None
+
+
+def test_priority_dispatch_uses_valid_native_visual_aura_and_blocks_invalid_signal():
+    _,fields,_=data(); fields['职业']=2
+    fields['当前精确技能资格']={20271:True}
+    fields['目标存在']=1; fields['目标敌对']=1; fields['战斗']=1
+    fields['环境观察原始页']={0:2,10:0}
+    fields['配置观察']=[]; fields['配置观察诊断']={'total':0,'revision':1}
+    fields['光环观察']=[{'index':1,'enabled':True,'spellID':1459,'condition':'presence',
+        'unit':'player','filter':'HELPFUL','reason_code':9,'value':False,
+        'source':'NATIVE_VISUAL','quality':'OBSERVATION_ONLY','observed_at':10.0}]
+    action={'kind':'spell','id':20271,'key':6,'learned':True,
+            'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}
+    fields['动作目录']=[action]
+    row={'spellID':20271,'enabled':True,'strategies':{1:{'mode':'use','conditions':{1:{
+        'kind':'auraPresence','value':False,'spellID':1459}}}}}
+    run=SingleAttempt(); assert run.arm_priority({1:row},'PALADIN:base')
+    decision=run.choose(fields,[action],10.2)
+    assert decision is not None and decision.spell_id==20271
+
+    fields['光环观察'][0].update(value=None,quality='UNKNOWN')
+    blocked=SingleAttempt(); assert blocked.arm_priority({1:row},'PALADIN:base')
+    assert blocked.choose(fields,[action],10.2) is None
 
 
 def test_priority_attempt_uses_the_shared_edge_trigger_history():

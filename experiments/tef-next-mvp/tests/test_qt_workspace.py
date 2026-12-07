@@ -578,7 +578,7 @@ def test_workbench_strategy_preview_is_explicitly_read_only(app,tmp_path):
     w.plan_tree.setCurrentIndex(w.plan_model.index(0,0)); w.rows.setCurrentIndex(w._row_index_for_path((1,)))
     w.latest_fields={'观察帧时间':time.monotonic(),'战斗':1}
     w.update_strategy_preview()
-    assert '不满足' in w.strategy_preview.text() and '原生视觉状态不进入实际派发' in w.strategy_preview.text()
+    assert '不满足' in w.strategy_preview.text() and '已验证的 NATIVE_VISUAL 可参与此模式求值' in w.strategy_preview.text()
 
 def test_qt_maintenance_diagnostic_explains_format10_blockers(app,tmp_path):
     import copy, time
@@ -1122,7 +1122,7 @@ def test_qt_priority_inspector_shows_list_candidate_and_row_reasons(app,tmp_path
                      'CDM观察':[]}
     w.update_strategy_preview(rows[2])
     text=w.strategy_preview.text()
-    assert '第 2 项' in text and 'ID 102' in text and '原生视觉状态不进入实际派发' in text
+    assert '第 2 项' in text and 'ID 102' in text and '预览不代表目标选择' in text
     w.close()
 
 

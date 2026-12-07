@@ -1,6 +1,6 @@
 """新版 TEK 固定列表循环执行状态机。
 
-只使用公开 Format 10 状态和精确施法回执。技能组复用同一输入保护链；
+使用能力表允许且经验证的 Format 10 状态来源和精确施法回执。技能组复用同一输入保护链；
 缺少目标代次、施法身份或公开策略状态时失败关闭，不降级为普通按键派发。
 """
 import copy
@@ -17,9 +17,7 @@ class ListLoopRun:
     GROUP_FIELDS = {"name", "rounds", "steps", "maintain", "adoptCurrentCast", "exit"}
     BEHAVIOR_FIELDS = {"trigger", "scope", "emergency", "after", "preempt", "preemptChannel"}
 
-    def __init__(self, *, allow_native_cdm=False, allow_native_aura=False):
-        self.allow_native_cdm=allow_native_cdm is True
-        self.allow_native_aura=allow_native_aura is True
+    def __init__(self):
         self.rows = None
         self.loop_mode = "none"
         self.index = 1
@@ -240,8 +238,7 @@ class ListLoopRun:
         return {index: used}
 
     def _state(self, fields, now, runtime_state):
-        state = public_state(fields, now,mode='list',allow_native_cdm=self.allow_native_cdm,
-                             allow_native_aura=self.allow_native_aura)
+        state = public_state(fields, now,mode='list')
         if state is not None and isinstance(runtime_state, dict):
             state.update(runtime_state)
         return state

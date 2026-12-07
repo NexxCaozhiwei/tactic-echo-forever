@@ -1,7 +1,7 @@
-"""Format 10 公开字段与显式授权光环观察上的只读策略预览，不发送输入。"""
+"""Format 10 状态与能力表允许的原生视觉观察；策略预览不发送输入。"""
 import math
 from maintenance_preview import aura_presence_state, cdm_state, evaluate_row
-from condition_capabilities import CLASS_TOKENS
+from condition_capabilities import CLASS_TOKENS, observation_source_allowed
 
 
 def _boolean(value):
@@ -56,13 +56,15 @@ def action_public_state(actions):
     return result
 
 
-def public_state(fields, now, *, mode='public', allow_native_cdm=False, allow_native_aura=False):
-    """默认只转换 PUBLIC；实验 APL 必须分别显式授权 CDM 与光环原生颜色。"""
+def public_state(fields, now, *, mode='public'):
+    """根据统一能力表构造状态来源权限，再独立验证身份、质量与新鲜度。"""
     if not isinstance(fields, dict) or type(now) not in (int, float) or not math.isfinite(now):
         return None
-    native_visual_mode = mode in ('priority','list')
-    allow_native_cdm = allow_native_cdm is True and native_visual_mode
-    allow_native_aura = allow_native_aura is True and native_visual_mode
+    cdm_native_allowed = all(observation_source_allowed(kind, 'NATIVE_VISUAL', mode)
+                             for kind in ('cdmBuff', 'cdmCooldown'))
+    aura_native_allowed = observation_source_allowed('auraPresence', 'NATIVE_VISUAL', mode)
+    allow_native_cdm = cdm_native_allowed
+    allow_native_aura = aura_native_allowed
     stamp = fields.get('观察帧时间')
     if type(stamp) not in (int, float) or not math.isfinite(stamp) or now < stamp or now - stamp > 0.5:
         return None
@@ -78,6 +80,7 @@ def public_state(fields, now, *, mode='public', allow_native_cdm=False, allow_na
         'cdm_buff_quality': {}, 'cdm_cooldown_quality': {}, 'cdm_identity_quality': {},
         'cdm_buff_reason': {}, 'cdm_cooldown_reason': {}, 'cdm_identity_reason': {},
         'aura_presence': aura_presence_state(fields.get('光环观察'),now),
+        'allow_native_cdm': allow_native_cdm,
         'allow_native_aura': allow_native_aura,
         'evaluation_mode': mode,
         'class_token': CLASS_TOKENS.get(fields.get('职业')) if type(fields.get('职业')) is int else None,
@@ -195,11 +198,8 @@ def public_state(fields, now, *, mode='public', allow_native_cdm=False, allow_na
     return state
 
 
-def preview_row(row, fields, now, *, mode='public', allow_native_cdm=False, allow_native_aura=False,
-                runtime_state=None):
-    state = public_state(fields, now, mode=mode,
-                         allow_native_cdm=allow_native_cdm,
-                         allow_native_aura=allow_native_aura)
+def preview_row(row, fields, now, *, mode='public', runtime_state=None):
+    state = public_state(fields, now, mode=mode)
     if state is None:
         return None, '等待有效且新鲜的 Format 10 公开帧'
     if isinstance(runtime_state,dict): state.update(runtime_state)

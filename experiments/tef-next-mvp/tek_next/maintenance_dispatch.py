@@ -198,14 +198,11 @@ class SingleAttempt:
             records=fields.get('配置观察',())
             if not isinstance(records,(list,tuple)) or len(records)!=metadata.get('total') or any(not isinstance(r,dict) or r.get('revision')!=metadata['revision'] for r in records):
                 self.reason='观察配置尚未完整接收'; return None
-        # 原生视觉状态仅供工作台只读展示，不作为桌面自动派发依据。
-        allow_native_cdm=False
-        allow_native_aura=False
         evaluation_mode='maintenance' if self.source=='maintenance' else 'list' if self.source=='sequence' else 'priority'
-        state=format10_public_state(fields,now,mode=evaluation_mode,allow_native_cdm=allow_native_cdm,
-                                    allow_native_aura=allow_native_aura)
+        state=format10_public_state(fields,now,mode=evaluation_mode)
         if state is None:
             self.reason='Format 10 公开状态帧无效或过期'; return None
+        allow_native_cdm=state.get('allow_native_cdm') is True
         state.update(action_public_state(actions))
         if isinstance(runtime_state,dict): state.update(runtime_state)
         # 使用当前配置分页重新确认 CDM 身份与完整性；公开环境条件复用同一份格式化结果。
@@ -228,8 +225,7 @@ class SingleAttempt:
         if self.source=='priority':
             from priority_preview import preview_priority
             report=preview_priority(self.rows,fields,now,runtime_state=runtime_state,
-                                    trigger_policy=trigger_policy,observe_triggers=False,
-                                    allow_native_visual=False)
+                                    trigger_policy=trigger_policy,observe_triggers=False)
             candidate=report.get('candidate')
             if not candidate:
                 detail=report.get('reason','没有明确候选')
@@ -249,8 +245,7 @@ class SingleAttempt:
             # 末次复核只传一个条目，求值器的列表索引必须从1开始；
             # 原始序号仍保留在外层用于回执身份和列表进度。
             trial_state['priority_usage_counts']={1:prior_count}
-            report=preview_priority({1:candidate_row},fields,now,runtime_state=trial_state,
-                                    allow_native_visual=False)
+            report=preview_priority({1:candidate_row},fields,now,runtime_state=trial_state)
             candidate=report.get('candidate')
             if not candidate:
                 detail=report.get('reason','没有明确候选')

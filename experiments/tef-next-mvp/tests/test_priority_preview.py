@@ -68,9 +68,9 @@ def test_priority_accepts_only_explicitly_native_reason8_cdm_observation():
                       'spellID':None,'enabled':True,'value':False,'quality':'OBSERVATION_ONLY',
                       'reason':8,'observed_at':5.0}]})
 
-    # 普通公开状态消费者不接收观察级染色；明确授权的优先级路径保留 NATIVE_VISUAL 来源。
+    # 普通公开状态消费者不接收观察级染色；优先级入口按能力表读取并保留 NATIVE_VISUAL 来源。
     assert public_state(observed,5.1)['cdm_identity']=={}
-    native_state=public_state(observed,5.1,mode='priority',allow_native_cdm=True)
+    native_state=public_state(observed,5.1,mode='priority')
     assert native_state['cdm_identity_quality']=={(2,400647):'NATIVE_VISUAL'}
     assert observed['配置观察'][0]['quality']=='OBSERVATION_ONLY'
     result=preview_priority(rows,observed,5.1)
@@ -212,7 +212,68 @@ def test_priority_observation_edges_use_explicit_priority_mode(monkeypatch):
     monkeypatch.setattr(module,'public_state',state_builder)
     policy=TriggerPolicyState()
     module.observe_priority_edges({},fields([]),5.1,policy)
-    assert seen=={'mode':'priority','allow_native_cdm':False,'allow_native_aura':False}
+    assert seen=={'mode':'priority'}
+
+
+def test_native_visual_aura_can_rearm_an_edge_trigger():
+    rows={1:{'spellID':101,'behavior':{'trigger':'edge'},
+        'strategies':{1:{'mode':'use','conditions':{1:{
+            'kind':'auraPresence','value':True,'spellID':1459}}}}}}
+    live=fields([spell(101,1)])
+    live['光环观察']=[{'index':1,'enabled':True,'spellID':1459,'condition':'presence',
+        'unit':'player','filter':'HELPFUL','reason_code':9,'value':True,
+        'source':'NATIVE_VISUAL','quality':'OBSERVATION_ONLY','observed_at':5.0}]
+    policy=TriggerPolicyState()
+    first=preview_priority(rows,live,5.1,trigger_policy=policy,observe_triggers=True)
+    assert first['candidate']['index']==1
+    assert policy.succeeded(('priority',1),'edge')
+    absent=dict(live); absent['观察帧时间']=5.2
+    absent['光环观察']=[dict(live['光环观察'][0],value=False,observed_at=5.2)]
+    from priority_preview import observe_priority_edges
+    observe_priority_edges(rows,absent,5.3,policy)
+    returned=dict(live); returned['观察帧时间']=5.4
+    returned['光环观察']=[dict(live['光环观察'][0],observed_at=5.4)]
+    again=preview_priority(rows,returned,5.5,trigger_policy=policy,observe_triggers=True)
+    assert again['candidate']['index']==1,again
+
+
+def test_native_visual_cdm_skip_strategy_falls_through_and_use_preview_matches():
+    rows={1:{'spellID':101,'strategies':{1:{'mode':'skip','conditions':{1:{
+        'kind':'cdmBuff','value':False,'cdmCategory':2,'cooldownID':400647}}}}},
+          2:{'spellID':102}}
+    live=fields([spell(101,1),spell(102,2)])
+    live.update({'配置观察质量':'VALID','配置观察诊断':{'revision':2,'total':1},
+        '配置观察':[{'index':1,'revision':2,'kind':'cdm','flags':2,'cooldownID':400647,
+            'spellID':None,'enabled':True,'value':False,'quality':'OBSERVATION_ONLY',
+            'reason':8,'observed_at':5.0}]})
+    skipped=preview_priority(rows,live,5.1)
+    assert skipped['candidate']['index']==2
+    assert skipped['rows'][0]['result'] is False
+    assert 'NATIVE_VISUAL' in skipped['rows'][0]['reason']
+    live['观察帧时间']=5.2
+    live['配置观察'][0]['observed_at']=5.2
+    live['配置观察'][0]['value']=True
+    usable=preview_priority(rows,live,5.3)
+    assert usable['candidate']['index']==1
+
+
+def test_priority_skill_group_parent_and_step_conditions_accept_verified_native_aura():
+    aura={'kind':'auraPresence','value':False,'spellID':1459}
+    step={'spellID':101,'strategies':{1:{'mode':'use','conditions':{1:dict(aura)}}}}
+    group={'name':'光环条件组','rounds':1,'maintain':False,'adoptCurrentCast':False,
+           'exit':'next','steps':{1:step}}
+    rows={1:{'spellID':101,'group':group,
+             'strategies':{1:{'mode':'use','conditions':{1:dict(aura)}}}}}
+    observed=fields([spell(101,1)])
+    observed.update({'目标代次':0,'施法事件观察':{'身份版本':2,'序号':7,'事件':[]},
+        '采集帧身份':{'session':4,'tick':1,'observed_at':5.0},
+        '光环观察':[{'index':1,'enabled':True,'spellID':1459,'condition':'presence',
+            'unit':'player','filter':'HELPFUL','reason_code':9,'value':False,
+            'source':'NATIVE_VISUAL','quality':'OBSERVATION_ONLY','observed_at':5.0}]})
+    result=preview_priority(rows,observed,5.1)
+    assert result['status']=='CANDIDATE',result
+    assert result['candidate']['group'] is True
+    assert result['candidate']['spellID']==101
 
 
 def test_consumed_default_group_waits_until_its_conditions_are_false():

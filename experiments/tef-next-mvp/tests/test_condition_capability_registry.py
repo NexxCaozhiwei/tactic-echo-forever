@@ -3,7 +3,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tek_next'))
 
-from condition_capabilities import CONDITION_CAPABILITIES, creatable_kinds, kind_status
+from condition_capabilities import (CONDITION_CAPABILITIES, creatable_kinds, kind_status,
+                                    observation_source_allowed)
 from list_loop import ListLoopRun
 from maintenance_preview import evaluate_row
 from priority_preview import preview_priority
@@ -53,6 +54,12 @@ def test_registry_is_the_validator_and_ui_capability_source():
     assert CONDITION_CAPABILITIES['arcaneBlastStacks']['classes']==('MAGE',)
     assert CONDITION_CAPABILITIES['auraPresence'].get('values') is None
     assert CONDITION_CAPABILITIES['enemies']['status']=='LIMITED'
+    assert observation_source_allowed('cdmBuff','NATIVE_VISUAL','priority')
+    assert observation_source_allowed('cdmCooldown','NATIVE_VISUAL','list')
+    assert observation_source_allowed('auraPresence','NATIVE_VISUAL','priority')
+    assert not observation_source_allowed('auraPresence','NATIVE_VISUAL','maintenance')
+    assert not observation_source_allowed('auraPresence','NATIVE_VISUAL','public')
+    assert observation_source_allowed('cdmBuff','PUBLIC','maintenance')
     assert kind_status('comboPoints','priority',None)[0]=='CLASS_UNKNOWN'
     assert 'comboPoints' not in creatable_kinds('priority',None)
 
@@ -85,26 +92,26 @@ def test_cdm_strategy_requires_matching_enabled_tefn_configuration_page():
     condition={'kind':'cdmBuff','value':False,'cdmSpellID':25780,'cdmCategory':2,'cooldownID':200289}
     row=_row(condition)
     fields=_fields()
-    assert preview_row(row,fields,10.1,mode='priority',allow_native_cdm=True)[0] is True
+    assert preview_row(row,fields,10.1,mode='priority')[0] is True
     missing=_fields(with_configuration=False)
-    result,reason=preview_row(row,missing,10.1,mode='priority',allow_native_cdm=True)
+    result,reason=preview_row(row,missing,10.1,mode='priority')
     assert result is None and 'TEFN 观察配置分页' in reason
     disabled=_fields()
     disabled['配置观察'][0]['enabled']=False
-    result,reason=preview_row(row,disabled,10.1,mode='priority',allow_native_cdm=True)
+    result,reason=preview_row(row,disabled,10.1,mode='priority')
     assert result is None and '已停用' in reason
 
 
 def test_same_public_state_and_strategy_agree_across_priority_list_and_single_row_previews():
     condition={'kind':'cdmBuff','value':False,'cdmSpellID':25780,'cdmCategory':2,'cooldownID':200289}
     row=_row(condition); fields=_fields(); now=10.1
-    single=preview_row(row,fields,now,mode='priority',allow_native_cdm=True,allow_native_aura=True)
+    single=preview_row(row,fields,now,mode='priority')
     priority=preview_priority({1:row},fields,now)
     assert single[0] is True
     assert priority['rows'][0]['result'] is single[0]
     maintenance=trace_maintenance({'enabled':True,'rows':{1:row}},'MAGE',fields,now)
     assert maintenance['rows'][0]['strategy_result'] is single[0]
-    loop=ListLoopRun(allow_native_cdm=True,allow_native_aura=True)
+    loop=ListLoopRun()
     assert loop.arm({1:row},'none')
     listed=loop.prepare(fields,fields['动作目录'],now)
     assert listed['status']=='CANDIDATE',listed
@@ -114,9 +121,9 @@ def test_same_public_state_and_strategy_agree_across_priority_list_and_single_ro
 def test_native_visual_cdm_is_mode_scoped_and_keeps_its_quality():
     condition={'kind':'cdmBuff','value':False,'cdmSpellID':25780,'cdmCategory':2,'cooldownID':200289}
     row=_row(condition); fields=_fields(native=True)
-    public=public_state(fields,10.1,mode='maintenance',allow_native_cdm=True)
+    public=public_state(fields,10.1,mode='maintenance')
     assert public['cdm_identity']=={}
-    priority=public_state(fields,10.1,mode='priority',allow_native_cdm=True)
+    priority=public_state(fields,10.1,mode='priority')
     assert priority['cdm_identity'][(2,200289)] is False
     assert priority['cdm_identity_quality'][(2,200289)]=='NATIVE_VISUAL'
     result,reason=preview_row(row,fields,10.1,mode='maintenance')
@@ -130,13 +137,13 @@ def test_native_visual_aura_matches_priority_and_list_but_not_public_or_maintena
     fields['光环观察']=[{'index':1,'enabled':True,'spellID':10157,'condition':'presence',
         'unit':'player','filter':'HELPFUL','reason_code':9,'value':False,
         'source':'NATIVE_VISUAL','quality':'OBSERVATION_ONLY','observed_at':10.0}]
-    public=preview_row(row,fields,10.1,mode='public',allow_native_aura=True)
+    public=preview_row(row,fields,10.1,mode='public')
     assert public[0] is None
-    priority=preview_row(row,fields,10.1,mode='priority',allow_native_aura=True)
+    priority=preview_row(row,fields,10.1,mode='priority')
     assert priority[0] is True and 'NATIVE_VISUAL' in priority[1]
     apl=preview_priority({1:row},fields,10.1)
     assert apl['rows'][0]['result'] is True
-    runner=ListLoopRun(allow_native_aura=True)
+    runner=ListLoopRun()
     assert runner.arm({1:row},'none')
     listed=runner.prepare(fields,fields['动作目录'],10.1)
     assert listed['status']=='CANDIDATE',listed
@@ -148,10 +155,10 @@ def test_native_visual_aura_matches_priority_and_list_but_not_public_or_maintena
 def test_unconfigured_aura_identity_stays_unknown_but_exact_configured_identity_is_usable():
     row=_row({'kind':'auraPresence','value':False,'spellID':999999})
     fields=_fields()
-    result,reason=preview_row(row,fields,10.1,mode='priority',allow_native_aura=True)
+    result,reason=preview_row(row,fields,10.1,mode='priority')
     assert result is None and '没有唯一且启用的观察槽' in reason
     fields['光环观察']=[{'index':1,'enabled':True,'spellID':999999,'condition':'presence',
         'unit':'player','filter':'HELPFUL','reason_code':9,'value':False,
         'source':'NATIVE_VISUAL','quality':'OBSERVATION_ONLY','observed_at':10.0}]
-    result,reason=preview_row(row,fields,10.1,mode='priority',allow_native_aura=True)
+    result,reason=preview_row(row,fields,10.1,mode='priority')
     assert result is True and 'NATIVE_VISUAL' in reason

@@ -33,7 +33,7 @@ def test_preview_reports_strategy_condition_result_without_claiming_dispatch():
     assert reason == '使用策略未满足'
 
 
-def test_public_cdm_state_is_usable_but_native_visual_is_not():
+def test_public_preview_consumes_public_cdm_but_keeps_native_visual_outside_its_mode():
     fields = base_fields()
     fields['CDM观察'] = [
         {'slot': 1, 'enabled': True, 'category': 2, 'spellID': 10157, 'cooldownID': 199349,
@@ -51,14 +51,17 @@ def test_public_cdm_state_is_usable_but_native_visual_is_not():
 def test_native_visual_aura_condition_is_separate_from_public_cdm_condition():
     from strategy_validation import clean_condition
     fields=base_fields()
-    fields['光环观察']=[{'spellID':10157,'condition':'presence','value':False,
+    fields['光环观察']=[{'index':1,'enabled':True,'spellID':10157,'condition':'presence',
+                       'unit':'player','filter':'HELPFUL','reason_code':9,'value':False,
                        'source':'NATIVE_VISUAL','quality':'OBSERVATION_ONLY','observed_at':10.0}]
     aura={'kind':'auraPresence','value':False,'spellID':10157}
     cdm={'kind':'cdmBuff','value':False,'spellID':10157}
     assert clean_condition(aura)==aura and clean_condition(cdm)==cdm
     aura_row={'spellID':10157,'strategies':{1:{'mode':'use','conditions':{1:aura}}}}
-    result,reason=preview_row(aura_row,fields,10.1)
+    result,reason=preview_row(aura_row,fields,10.1,mode='public')
     assert result is None and '仅供观察' in reason
+    result,reason=preview_row(aura_row,fields,10.1,mode='priority')
+    assert result is True and 'NATIVE_VISUAL' in reason
     both_row={'spellID':10157,'strategies':{1:{'mode':'use','conditions':{1:aura,2:cdm}}}}
     assert preview_row(both_row,fields,10.1)[0] is None
 

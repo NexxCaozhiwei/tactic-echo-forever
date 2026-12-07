@@ -32,9 +32,9 @@
 | `targetType` | `target` | 全职业 | Format 10 公开目标类型 | `PUBLIC` | 全部模式 |
 | `enemies` | `min`、`max` | 全职业 | Format 10 公开可见敌人数页 | `LIMITED` | 全部模式；只有精确人数能满足区间，模糊计数保持未知 |
 | `nearbyEnemies` | `min`、`max`、`radius` | 全职业 | Format 10 公开半径计数页 | `LIMITED` | 支持 5、10、20、25、30、35 码。新建 UI 不提供 40 码；旧 40 码值保留，求值说明缺少公开观察页并返回未知 |
-| `cdmCooldown` | `value`、提示框 `cdmSpellID`，或 `cdmCategory` 与 `cooldownID` | 全职业 | TEFN 配置观察分页；状态为 `PUBLIC`，或优先级／列表入口允许的 `NATIVE_VISUAL` | `LIMITED` | 必须匹配 TEFN 中唯一启用的精确 CDM 项。视觉状态需完整分页、身份稳定和新鲜；来源质量不会改成 `PUBLIC` |
-| `cdmBuff` | `value`、提示框 `cdmSpellID`，或 `cdmCategory` 与 `cooldownID` | 全职业 | TEFN 配置观察分页；状态为 `PUBLIC`，或优先级／列表入口允许的 `NATIVE_VISUAL` | `LIMITED` | 与 `cdmCooldown` 相同；CDM 身份独立于该行派发技能 |
-| `auraPresence` | `value`、观察 `spellID` | 全职业 | TEFN 自身有益光环 `NATIVE_VISUAL / OBSERVATION_ONLY` | `LIMITED` | 可新建任意有效正整数 SpellID；策略需对应 TEFN 中唯一、启用的同一光环身份，并且仅支持玩家 `HELPFUL` 存在观察。仅优先级／列表可消费；观察缺失、身份冲突、来源异常或数据过期均为 UNKNOWN。增益维护和普通公开预览不消费此来源 |
+| `cdmCooldown` | `value`、提示框 `cdmSpellID`，或 `cdmCategory` 与 `cooldownID` | 全职业 | TEFN 配置观察分页；`PUBLIC` 适用于已登记入口，`NATIVE_VISUAL` 适用于优先级／列表 | `LIMITED` | 必须匹配 TEFN 中唯一启用的精确 CDM 项。原生颜色需完整分页、身份稳定和新鲜；来源质量不会改成 `PUBLIC`，有效结果可参与使用、跳过及候选派发求值 |
+| `cdmBuff` | `value`、提示框 `cdmSpellID`，或 `cdmCategory` 与 `cooldownID` | 全职业 | TEFN 配置观察分页；`PUBLIC` 适用于已登记入口，`NATIVE_VISUAL` 适用于优先级／列表 | `LIMITED` | 与 `cdmCooldown` 相同；CDM 身份独立于该行派发技能。增益维护目前只消费它已有的公开来源 |
+| `auraPresence` | `value`、观察 `spellID` | 全职业 | TEFN 自身有益光环 `NATIVE_VISUAL / OBSERVATION_ONLY` | `LIMITED` | 可新建任意有效正整数 SpellID；策略需对应 TEFN 中唯一、启用的同一光环身份，并且仅支持玩家 `HELPFUL` 存在观察。有效信号可参与优先级／列表的使用、跳过、技能组及条件重触发；普通公开预览和增益维护仍不消费。观察缺失、身份冲突、来源异常或数据过期均为 UNKNOWN |
 | `internalCooldown` | `threshold` | 全职业 | TEK 本地精确尝试／成功历史 | `LIMITED` | 由技能属性单独设置，不在条件选择器中；不是游戏公开冷却 |
 | `arcaneBlastStacks` | `min`、`max` | 法师 | 当前没有公开 AP 数值映射 | `UNSUPPORTED` | 不可新建；旧值保留并返回 UNKNOWN |
 | `comboPoints` | `min`、`max` | 潜行者 | 当前没有公开 AP 数值映射 | `UNSUPPORTED` | 不可新建；旧值保留并返回 UNKNOWN |
@@ -52,7 +52,7 @@ Qt 仅从 AP 携带的完整、当前代次 TEFN 配置观察页生成可选择�
 - 缺页、页不完整或代次无效：UNKNOWN。
 - 没有对应的已启用 TEFN 配置项：UNKNOWN。
 - 重复分类／冷却 ID，或提示框 SpellID 与 AP 身份不一致：UNKNOWN。
-- `NATIVE_VISUAL` 只有在 priority/list 明确允许时进入对应状态；不得变更为 `PUBLIC`。
+- `NATIVE_VISUAL` 按统一来源能力表仅进入 priority/list 的策略状态；不得变更为 `PUBLIC`。来源允许不等于信号有效，身份、质量、稳定性及新鲜度仍须通过独立校验。
 
 CDM 条件与派发动作身份分开。配置“增益图标不存在”应选 `cdmBuff` 并将状态设为否／非活动；不能用派发技能 SpellID 代替观察身份。
 
@@ -83,11 +83,11 @@ CDM 条件与派发动作身份分开。配置“增益图标不存在”应选 
 
 | 入口 | 状态构造 | 来源许可 |
 |---|---|---|
-| Qt 单行条件预览 | `strategy_preview.preview_row()` | 按选中的方案入口显式传入模式；普通 `public` 默认不读原生视觉 |
-| APL 优先级 | `priority_preview.preview_priority()` | `priority`，允许经完整复核的 CDM／光环 `NATIVE_VISUAL` |
-| 固定列表与技能组 | `ListLoopRun._state()` | `list`，依实例显式设置允许的原生视觉来源 |
+| Qt 单行条件预览 | `strategy_preview.preview_row()` | 根据选中的方案入口从能力注册表解析模式；普通 `public` 不读原生视觉 |
+| APL 优先级 | `priority_preview.preview_priority()` | `priority`，按能力表消费通过完整身份、质量、稳定性及新鲜度复核的 CDM／光环 `NATIVE_VISUAL` |
+| 固定列表与技能组 | `ListLoopRun._state()` | `list`，按同一能力表消费有效原生视觉来源；不依赖实例布尔开关 |
 | 增益只读诊断 | `maintenance_diagnostics.trace_maintenance()` | `maintenance`，公开 Format 10 状态加工作台 `CastHistory`；CDM 只消费公开值，不读取原生视觉光环或 CDM |
-| 受保护尝试复核 | `SingleAttempt.choose()` | 按 `maintenance`、`priority` 或 `list` 构造状态；之后仍执行原有身份、资格、门禁、回执及输入保护检查 |
+| 受保护尝试复核 | `SingleAttempt.choose()` | 按 `maintenance`、`priority` 或 `list` 构造状态；APL／列表读取同模式策略可用来源，之后仍执行身份、资格、门禁、回执及输入保护检查 |
 
 同一完整公开状态下，上述策略条件分支都调用 `maintenance_preview.evaluate_row()`。差分用例位于 [`test_condition_capability_registry.py`](../tests/test_condition_capability_registry.py)，覆盖单行、优先级、列表和增益诊断的共同条件结果，以及视觉来源仅按对应模式启用的差异。
 
@@ -100,4 +100,4 @@ CDM 条件与派发动作身份分开。配置“增益图标不存在”应选 
 - Qt 条件对话框与内联编辑：[`condition_dialog.py`](../tek_next/qt_prototype/condition_dialog.py)、[`inline_condition.py`](../tek_next/qt_prototype/inline_condition.py)
 - 模式入口及增益职业显示：[`workbench.py`](../tek_next/qt_prototype/workbench.py)、[`maintenance_dispatch.py`](../tek_next/maintenance_dispatch.py)
 
-当前文档描述源码行为；离线通过、桌面构建及实机状态按各自证据分别记录。此次策略能力整改没有扩展输入范围、没有改变 AP 协议，也没有实机验证或部署。
+当前文档描述源码行为；离线通过、桌面构建及实机状态按各自证据分别记录。原生视觉来源契约见[原生视觉信号使用契约](NATIVE_VISUAL_POLICY.md)。

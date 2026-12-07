@@ -69,7 +69,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.priority_trigger_policy=TriggerPolicyState(); self.priority_pending_trigger=None
         self.priority_combat_state=None; self.priority_combat_session=None
         self.sequence_config_mode=None
-        self.dispatch_kind='priority'; self.sequence_run=ListLoopRun(allow_native_cdm=False,allow_native_aura=False); self.sequence_last_block=None
+        self.dispatch_kind='priority'; self.sequence_run=ListLoopRun(); self.sequence_last_block=None
         self.cast_history=CastHistory()
         self.spellbook_catalogs=[]; self.spellbook_rows=[]; self.spellbook_snapshot=None; self.resource_progress=None
         self.performance=RuntimePerformance(self.root/'logs')
@@ -940,7 +940,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             lines=['优先级只读预览：'+title,report.get('reason','原因未知')]
             for item in report.get('rows',[])[:8]:
                 lines.append('%s · ID %s · %s · %s' % (item.get('index','?'),item.get('spellID','?'),item.get('result'),item.get('reason','原因未知')))
-            lines.append('此处为只读预览，可显示 CDM／光环原生颜色；原生视觉状态不进入实际派发求值。')
+            lines.append('有效的 CDM／光环 NATIVE_VISUAL 按能力表参与 APL 求值，来源和质量保持原样。')
             lines.append('预览不代表目标选择、输入门禁已放行或已经派发。')
             self.strategy_preview.setText('\n'.join(lines)); return
         if not isinstance(row,dict):
@@ -948,13 +948,14 @@ class Workbench(ProjectTransferActions,QMainWindow):
         now=time.monotonic(); runtime=self.cast_history.state_for_rows({1:row},now)
         mode,class_token=self._condition_context()
         result,reason=preview_row(row,self.latest_fields,now,mode=mode,
-            allow_native_cdm=mode in ('priority','list'),
-            allow_native_aura=mode in ('priority','list'),runtime_state=runtime)
+            runtime_state=runtime)
         if mode=='maintenance' and class_token not in MAINTENANCE_SUPPORTED_CLASSES:
             reason='该职业当前不支持增益维护运行；'+reason
         label='满足' if result is True else '不满足' if result is False else '未知'
+        source_note=('已验证的 NATIVE_VISUAL 可参与此模式求值；来源不会改标为 PUBLIC。'
+                     if mode in ('priority','list') else '当前模式不消费 NATIVE_VISUAL。')
         self.strategy_preview.setText('策略条件预览：'+label+' · '+reason+
-            '（只读预览；原生视觉状态不进入实际派发；不代表技能可用、输入门禁已放行或可派发）')
+            '（'+source_note+'不代表技能可用、输入门禁已放行或已派发）')
     def _condition_context(self):
         if not self.selected: return 'public',None
         kind,class_ref=self.selected[0],self.selected[1]
@@ -1481,7 +1482,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if enabled.get(scene,scene=='single') is not True or selected!=scene: raise ValueError('请先启用并设为当前使用的列表循环方案')
             if self.maintenance_run.phase=='ARMED' or self.priority_active or self.priority_run.phase=='ARMED': raise ValueError('已有实验正在等待输入')
             mode=self._read_loop_mode(self.workspace.saved)
-            self.sequence_run=ListLoopRun(allow_native_cdm=False,allow_native_aura=False)
+            self.sequence_run=ListLoopRun()
             if not self.sequence_run.arm(rows,mode): raise ValueError(self.sequence_run.reason)
             self.sequence_config_mode=mode
             self.priority_run=SingleAttempt()
@@ -2079,7 +2080,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if self.priority_group_run is None:
                 selection=preview_priority(priority_rows,fields,now,runtime,
                                             trigger_policy=self.priority_trigger_policy,
-                                            observe_triggers=True,allow_native_visual=False)
+                                            observe_triggers=True)
                 selected=selection.get('candidate')
                 if isinstance(selected,dict) and selected.get('trigger') in ('edge','combat'):
                     self.priority_pending_trigger={'key':selected.get('trigger_key'),'trigger':selected.get('trigger'),
@@ -2091,7 +2092,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                     parent_index=selected['index']
                     group_row=copy.deepcopy(priority_rows[parent_index])
                     group_row['repeatCount']=1
-                    group_runner=ListLoopRun(allow_native_cdm=False,allow_native_aura=False)
+                    group_runner=ListLoopRun()
                     if not group_runner.arm({1:group_row}):
                         self.priority_status.setText('优先级技能组无法启动：'+group_runner.reason); return
                     self.priority_group_run=group_runner; self.priority_group_index=parent_index

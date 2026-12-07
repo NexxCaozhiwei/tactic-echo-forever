@@ -1,4 +1,4 @@
-"""优先级方案只读候选预览；只消费公开 Format 10 数据，不发输入。"""
+"""优先级候选求值；按能力表消费有效的公开与原生视觉观察，不发输入。"""
 import copy
 from binding_codes import binding_from_token
 from offline_priority import check as check_row
@@ -30,14 +30,11 @@ def reset_combat_usage_on_entry(rows, counts, previous_combat, current_combat):
     return result
 
 
-def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None, observe_triggers=False,
-                     allow_native_visual=True):
-    """结合公开状态及显式授权的已验证 CDM／光环原生颜色，返回优先级首个候选。"""
+def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None, observe_triggers=False):
+    """按优先级入口能力求值；NATIVE_VISUAL 仍须通过完整身份、质量和新鲜度校验。"""
     try: rows=sequence(rows,16)
     except ValueError: return {'status':'UNKNOWN','reason':'优先级列表格式未知','candidate':None,'rows':[]}
-    allow_native_visual=allow_native_visual is True
-    state=public_state(fields,now,mode='priority',allow_native_cdm=allow_native_visual,
-                       allow_native_aura=allow_native_visual)
+    state=public_state(fields,now,mode='priority')
     if state is None: return {'status':'UNKNOWN','reason':'等待有效且新鲜的 Format 10 公开帧','candidate':None,'rows':[]}
     if not isinstance(fields,dict): return {'status':'UNKNOWN','reason':'观察字段未知','candidate':None,'rows':[]}
     state['read_only']=True; state['engine_available']=False
@@ -118,7 +115,7 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
             from list_loop import ListLoopRun
             group_row=copy.deepcopy(row)
             group_row['repeatCount']=1
-            runner=ListLoopRun(allow_native_cdm=allow_native_visual,allow_native_aura=allow_native_visual)
+            runner=ListLoopRun()
             if not runner.arm({1:group_row}):
                 group_reason=runner.reason
                 group_status='UNKNOWN'
@@ -259,8 +256,8 @@ def observe_priority_edges(rows, fields, now, trigger_policy, runtime_state=None
     """派发等待精确回执期间，只观察明确的条件不满足并重新武装边沿。"""
     if not isinstance(trigger_policy, TriggerPolicyState):
         return
-    # 运行期触发历史只按公共状态更新，避免原生视觉值反向控制自动输入。
-    state=public_state(fields,now,mode='priority',allow_native_cdm=False,allow_native_aura=False)
+    # 重触发观察与实际求值使用相同的来源能力及状态校验，避免边沿状态分叉。
+    state=public_state(fields,now,mode='priority')
     if state is None:
         return
     if isinstance(runtime_state,dict): state.update(runtime_state)

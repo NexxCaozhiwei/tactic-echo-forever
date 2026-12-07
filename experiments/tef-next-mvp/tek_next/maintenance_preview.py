@@ -26,7 +26,7 @@ def cdm_state(records,now,expected_total=None,*,public_only=False,allow_native_v
         stamp=item.get('observed_at'); value=item.get('value'); quality=item.get('quality')
         # AP 原因码 8 表示游戏端已按精确目录身份写入颜色；桌面观察器还要求
         # 同一槽位身份与颜色跨三个不同 AP 序号稳定。PUBLIC 消费者拒绝此来源；
-        # 只有显式授权的实验 APL 才能读取 NATIVE_VISUAL，且质量不会改标为 PUBLIC。
+        # 上层来源能力表授权后才读取 NATIVE_VISUAL，且质量不会改标为 PUBLIC。
         if quality in ('OBSERVATION_ONLY','NATIVE_VISUAL'):
             if not allow_native_visual or item.get('reason')!=8: return None,None
             quality='NATIVE_VISUAL'
