@@ -48,18 +48,11 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
         if isinstance(action,dict) and action.get('kind')=='spell' and type(action.get('id')) is int:
             by_spell.setdefault(action['id'],[]).append(action)
     trace=[]; candidate=None; unknown=[]
-    failed_rows=state.get('priority_failed_rows',())
-    if not isinstance(failed_rows,(list,tuple,set,frozenset)):
-        failed_rows=()
-    failed_rows={index for index in failed_rows if type(index) is int and 1<=index<=16}
     for index,row in sorted(rows.items()):
         if not isinstance(row,dict):
             trace.append({'index':index,'result':None,'reason':'条目格式未知'}); unknown.append(index); continue
         if row.get('enabled',True) is False:
             trace.append({'index':index,'spellID':row.get('spellID'),'result':False,'reason':'条目已停用'}); continue
-        if index in failed_rows:
-            trace.append({'index':index,'spellID':row.get('spellID'),'result':False,
-                          'reason':'本轮尝试已收到该技能的公开失败终态；继续检查下一优先级条目'}); continue
         usage_policy=row.get('usagePolicy','always')
         if usage_policy not in ('always','target','combat'):
             trace.append({'index':index,'spellID':row.get('spellID'),'result':None,'reason':'使用轮次配置未知'}); unknown.append(index); continue
@@ -173,7 +166,9 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
             'in_range':qualifications['in_range'].get(sid),
             'cooldown_active':qualifications['cooldown_active'].get(sid),
             'loss_control_clear':state.get('loss_control_clear'),
-            'active':None,
+            # 旧版 activity 条件表达的是“是否处于冷却”，复用 Format 10
+            # 已验证的公开冷却状态，避免 legacy 条件永久落入 UNKNOWN。
+            'active':qualifications['cooldown_active'].get(sid),
             'cdmActive':None,
             'reason':action.get('reason'),
         }
@@ -184,17 +179,29 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
         row_for_eval=copy.deepcopy(row); row_for_eval.setdefault('enabled',True)
         outcome=check_row(row_for_eval,normalized,state,index)
         unavailable=next((label for key,label in (
-            ('known','技能未学'),('usable','技能当前不可用'),('power_ok','当前资源不足'),('in_range','目标超出技能范围'))
-            if normalized.get(key) is False),None)
-        if unavailable is None and normalized.get('cooldown_active') is True:
+            ('known','技能未学'),('usable','技能当前不可用'),('power_ok','当前资源不足'),('in_range','目标超出技能范围'),
+            ('loss_control_clear','自身失控状态不满足'))
+            if normalized.get(key) is False and not (key=='in_range' and sid==6603)),None)
+        require_ready=row.get('requireReady') is True
+        if unavailable is None and require_ready and normalized.get('cooldown_active') is True:
             unavailable='技能冷却中'
         if strategy_result is True and unavailable:
             # 原版 APL 按序扫描规则：单项公开资格不满足时继续评估下一项。
             # skipUnavailable 属于固定序列语义，不改变优先级推荐语义。
             outcome=False
             reason='策略满足，但%s；继续检查下一优先级条目' % unavailable
-        elif strategy_result is True and normalized.get('cooldown_active') is None:
+        elif strategy_result is True and require_ready and normalized.get('cooldown_active') is None:
             outcome=None; reason='公开冷却状态未知；保留未知诊断并继续检查下一项'
+        elif strategy_result is True and outcome is None:
+            unknown_qualifications=(('known','技能学习状态'),('usable','技能可用状态'),
+                                    ('power_ok','资源状态'),('in_range','技能范围状态'),
+                                    ('loss_control_clear','自身失控状态'))
+            unknown_qualification=next((label for key,label in unknown_qualifications
+                          if normalized.get(key) is None and not (
+                              key=='in_range' and (sid==6603 or
+                                  (state.get('target_type')=='none' and row.get('targetMode','auto')=='auto')))),None)
+            if unknown_qualification:
+                reason='公开%s未知；保留未知诊断并继续检查下一项' % unknown_qualification
         if trigger_allowed is False:
             outcome=False; reason=trigger_reason
         elif trigger_allowed is None:
@@ -210,7 +217,7 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
                 if 'CDM 来源 NATIVE_VISUAL' in strategy_reason:
                     reason='策略、技能资格及状态均满足；CDM 来源 NATIVE_VISUAL'
             elif strategy_result is True and unavailable: reason='策略满足，但%s；继续检查下一优先级条目' % unavailable
-            elif strategy_result is True and normalized.get('cooldown_active') is None: reason='公开冷却状态未知；保留未知诊断并继续检查下一项'
+            elif strategy_result is True and require_ready and normalized.get('cooldown_active') is None: reason='公开冷却状态未知；保留未知诊断并继续检查下一项'
             elif strategy_result is False: reason=strategy_reason
             elif normalized['known'] is False: reason='技能未学'
             elif normalized['usable'] is False: reason='技能当前不可用'

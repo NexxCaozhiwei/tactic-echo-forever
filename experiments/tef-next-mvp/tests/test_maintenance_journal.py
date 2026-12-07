@@ -56,6 +56,21 @@ def test_prepared_record_is_known_not_sent_but_calling_stage_blocks(tmp_path):
     assert journal.mark_input_calling('replacement') and journal.exists()
     assert not journal.seal(decision(),'blocked')
 
+def test_priority_reassessment_supersedes_unknown_record_without_resolving_it(tmp_path):
+    path=tmp_path/'pending.json'; journal=PendingJournal(path)
+    assert journal.seal(decision(),'request-1')
+    assert journal.mark_input_calling('request-1')
+    assert journal.exists()
+    assert journal.seal(decision(),'request-2',allow_unknown_supersede=True)
+    saved=json.loads(path.read_text(encoding='utf-8'))
+    old=saved['history'][-1]
+    assert old['request_id']=='request-1' and old['status']=='PENDING'
+    assert old['stage']=='INPUT_CALLING' and old['superseded_by']=='request-2'
+    assert '仍未知' in old['superseded_reason']
+    assert saved['active']['request_id']=='request-2' and saved['active']['stage']=='PREPARED'
+    assert not journal.exists()
+    assert journal.mark_input_calling('request-2') and journal.exists()
+
 def test_pending_record_with_terminal_stage_fails_closed(tmp_path):
     path=tmp_path/'pending.json'
     path.write_text(json.dumps({'version':2,'history':[],'active':{

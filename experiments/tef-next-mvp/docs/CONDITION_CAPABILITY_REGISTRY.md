@@ -34,7 +34,7 @@
 | `nearbyEnemies` | `min`、`max`、`radius` | 全职业 | Format 10 公开半径计数页 | `LIMITED` | 支持 5、10、20、25、30、35 码。新建 UI 不提供 40 码；旧 40 码值保留，求值说明缺少公开观察页并返回未知 |
 | `cdmCooldown` | `value`、提示框 `cdmSpellID`，或 `cdmCategory` 与 `cooldownID` | 全职业 | TEFN 配置观察分页；状态为 `PUBLIC`，或优先级／列表入口允许的 `NATIVE_VISUAL` | `LIMITED` | 必须匹配 TEFN 中唯一启用的精确 CDM 项。视觉状态需完整分页、身份稳定和新鲜；来源质量不会改成 `PUBLIC` |
 | `cdmBuff` | `value`、提示框 `cdmSpellID`，或 `cdmCategory` 与 `cooldownID` | 全职业 | TEFN 配置观察分页；状态为 `PUBLIC`，或优先级／列表入口允许的 `NATIVE_VISUAL` | `LIMITED` | 与 `cdmCooldown` 相同；CDM 身份独立于该行派发技能 |
-| `auraPresence` | `value`、观察 `spellID` | 全职业 | TEFN 自身有益光环 `NATIVE_VISUAL / OBSERVATION_ONLY` | `LIMITED` | 仅优先级／列表可消费；当前仅验证 `10157`、`22783` 的玩家有益光环存在状态。增益维护和普通公开预览不消费此来源 |
+| `auraPresence` | `value`、观察 `spellID` | 全职业 | TEFN 自身有益光环 `NATIVE_VISUAL / OBSERVATION_ONLY` | `LIMITED` | 可新建任意有效正整数 SpellID；策略需对应 TEFN 中唯一、启用的同一光环身份，并且仅支持玩家 `HELPFUL` 存在观察。仅优先级／列表可消费；观察缺失、身份冲突、来源异常或数据过期均为 UNKNOWN。增益维护和普通公开预览不消费此来源 |
 | `internalCooldown` | `threshold` | 全职业 | TEK 本地精确尝试／成功历史 | `LIMITED` | 由技能属性单独设置，不在条件选择器中；不是游戏公开冷却 |
 | `arcaneBlastStacks` | `min`、`max` | 法师 | 当前没有公开 AP 数值映射 | `UNSUPPORTED` | 不可新建；旧值保留并返回 UNKNOWN |
 | `comboPoints` | `min`、`max` | 潜行者 | 当前没有公开 AP 数值映射 | `UNSUPPORTED` | 不可新建；旧值保留并返回 UNKNOWN |

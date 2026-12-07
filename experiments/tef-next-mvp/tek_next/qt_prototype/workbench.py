@@ -1,5 +1,6 @@
 """Qt 工作台迁移候选：配置草稿及公开 Format 10 观察。"""
 import copy
+import math
 import queue
 import time
 import uuid
@@ -40,6 +41,10 @@ from trigger_policy import TriggerPolicyState
 from condition_capabilities import (CONDITION_CAPABILITIES, MAINTENANCE_SUPPORTED_CLASSES,
                                     is_mode_value_supported)
 
+DISPATCH_SUCCESS_REEVALUATION_SECONDS = 0.05
+DISPATCH_FAILURE_RETRY_SECONDS = 0.15
+DISPATCH_NO_START_TIMEOUT_SECONDS = 0.75
+
 def _metric_text(value):
     return '未知' if type(value) not in (int,float) else f'{value:.3f}'
 
@@ -58,7 +63,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.maintenance_receipt_epoch=None; self.maintenance_receipt_state=None; self.maintenance_input_sent=False; self.maintenance_retry_at=None
         self.priority_run=SingleAttempt(); self.priority_config=None; self.priority_audit=None; self.priority_last_block=None
         self.priority_receipt=ReceiptMatcher(); self.priority_request_id=None; self.priority_receipt_epoch=None; self.priority_receipt_state=None; self.priority_input_sent=False
-        self.priority_active=False; self.priority_retry_at=None; self.priority_usage_counts={}; self.priority_row_index=None; self.priority_failed_rows=set()
+        self.priority_active=False; self.priority_retry_at=None; self.priority_usage_counts={}; self.priority_row_index=None
         self.priority_group_run=None; self.priority_group_index=None; self.priority_group_step_index=None
         self.priority_trigger_policy=TriggerPolicyState(); self.priority_pending_trigger=None
         self.priority_combat_state=None; self.priority_combat_session=None
@@ -130,12 +135,13 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if self.maintenance_active: return True,'持续增益维护已手动启动'
         if self.priority_active: return True,'派发已启动'
         if self.protection and getattr(self.protection,'error_locked',False): return False,'输入异常达到保护阈值；请核查日志并手动恢复'
-        if self.maintenance_journal.exists(): return False,'存在待核查的输入尝试；检查游戏和审计日志后，使用界面顶部的“核查并解除旧锁定”'
         if self.workspace.error: return False,'工作区读取失败'
         if self.workspace.dirty: return False,'草稿未保存，请先保存工作区'
         if not isinstance(self.workspace.saved,dict): return False,'工作区尚未保存'
         if not self.selected: return False,'请先选择增益与紧急、APL 或列表循环方案'
         kind,class_ref,scene,rows=self.selected
+        if kind!='优先级推荐' and self.maintenance_journal.exists():
+            return False,'存在待核查的输入尝试；检查游戏和审计日志后，使用界面顶部的“核查并解除旧锁定”'
         class_token=class_ref.split(':')[0] if isinstance(class_ref,str) else None
         if not self.current_class or self.current_class!=class_token:
             return False,'实时职业未知或与所选方案不匹配'
@@ -190,12 +196,12 @@ class Workbench(ProjectTransferActions,QMainWindow):
     def sync_dispatch_toggle(self):
         if not hasattr(self,'dispatch_toggle'): return
         ready,reason=self._dispatch_start_readiness()
-        pending=self.maintenance_journal.exists()
+        selected_kind=self.selected[0] if self.selected else None
+        pending=self.maintenance_journal.exists() and selected_kind!='优先级推荐'
         error_locked=bool(self.protection and getattr(self.protection,'error_locked',False))
         maintenance_active=bool(self.maintenance_active)
         priority_active=bool(self.priority_active)
         active=maintenance_active or priority_active
-        selected_kind=self.selected[0] if self.selected else None
         self.dispatch_toggle.blockSignals(True)
         self.dispatch_toggle.setChecked(active)
         if maintenance_active:
@@ -211,7 +217,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if isinstance(detail,str) and detail.startswith(prefix): detail=detail[len(prefix):]
             short_state='运行中：'+kind+(' · '+detail if detail else '')
             tooltip='停止当前派发；方案和已保存配置不会被修改。'
-        elif self.maintenance_journal.exists():
+        elif pending:
             label='待核查输入已锁定'; short_state='输入结果未知；派发已停止'
             tooltip='请检查游戏状态和实验日志，并确认相关按键已释放，再使用界面顶部“核查并解除旧锁定”。'
         elif self.protection and getattr(self.protection,'error_locked',False):
@@ -769,13 +775,6 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 and current[3]==expected[2]):
             return dict(self.priority_usage_counts)
         return {}
-    def selected_priority_failures(self):
-        expected=self.priority_config; current=self.selected
-        if (self.priority_active and expected and current and current[0]=='优先级推荐'
-                and current[1].split(':')[0]==expected[0] and current[2]==expected[1]
-                and current[3]==expected[2]):
-            return sorted(self.priority_failed_rows)
-        return []
     def selected_row(self):
         index=self.rows.currentIndex(); path=index.siblingAtColumn(0).data(Qt.ItemDataRole.UserRole) if index.isValid() else None
         if not self.selected or not isinstance(path,(tuple,list)) or not path: return None,None
@@ -930,7 +929,6 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if self.selected and self.selected[0]=='优先级推荐':
             now=time.monotonic(); runtime=self.cast_history.state_for_rows(self.selected[3],now)
             runtime['priority_usage_counts']=self.selected_priority_usage()
-            runtime['priority_failed_rows']=self.selected_priority_failures()
             report=preview_priority(self.selected[3],self.latest_fields,now,runtime_state=runtime,
                                     trigger_policy=self.priority_trigger_policy)
             candidate=report.get('candidate')
@@ -1420,7 +1418,6 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.sync_dispatch_toggle()
     def arm_priority_once(self):
         try:
-            if self.maintenance_journal.exists(): raise ValueError('存在输入结果未知的待核查尝试；请先检查日志并手动解除锁定')
             if self.priority_active: raise ValueError('优先级派发已经启动')
             self.dispatch_kind='priority'
             if self.workspace.error or self.workspace.dirty or not isinstance(self.workspace.saved,dict): raise ValueError('请先保存工作区草稿，再启动优先级派发')
@@ -1438,7 +1435,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if self.maintenance_lease is None: self.maintenance_lease=MaintenanceLease()
             if not self.maintenance_lease.acquire(): raise ValueError('另一实验实例已启用输入派发')
             self.priority_audit=self._session_log(self.root/'priority-audit')
-            if not self.priority_audit.write('priority_armed',class_token=class_token,scene=scene,mode='continuous_with_exact_cast_receipts'):
+            if not self.priority_audit.write('priority_armed',class_token=class_token,scene=scene,mode='continuous_priority_reevaluation'):
                 raise ValueError('优先级审计日志不可写')
             if self.protection is None: self.protection=InputProtection()
             if not self.protection.start():
@@ -1447,7 +1444,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.dispatch_kind='priority'; self.sequence_run.stop('优先级方案运行中')
             self.priority_receipt=ReceiptMatcher(); self.priority_request_id=uuid.uuid4().hex
             self.priority_receipt_epoch=None; self.priority_receipt_state=None; self.priority_input_sent=False
-            self.priority_usage_counts={}; self.priority_row_index=None; self.priority_failed_rows.clear()
+            self.priority_usage_counts={}; self.priority_row_index=None
             self.priority_group_run=None; self.priority_group_index=None; self.priority_group_step_index=None
             self.priority_trigger_policy=TriggerPolicyState(); self.priority_pending_trigger=None
             self.priority_combat_state=None; self.priority_combat_session=None
@@ -1493,7 +1490,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.priority_config=(class_token,scene,copy.deepcopy(rows))
             self.dispatch_kind='sequence'; self.priority_receipt=ReceiptMatcher(); self.priority_request_id=uuid.uuid4().hex
             self.priority_receipt_epoch=None; self.priority_receipt_state=None; self.priority_input_sent=False
-            self.priority_usage_counts={}; self.priority_row_index=None; self.priority_retry_at=None; self.priority_failed_rows.clear()
+            self.priority_usage_counts={}; self.priority_row_index=None; self.priority_retry_at=None
             self.priority_combat_state=None; self.priority_combat_session=None; self.priority_active=True
             if self.observer and (not self.observer.thread or not self.observer.thread.is_alive()): self.observer.start()
             self.sequence_last_block=None; self.priority_audit.write('list_ready')
@@ -1508,7 +1505,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
     def stop_priority(self,reason='手动停止'):
         was_active=self.priority_active or self.priority_run.phase=='ARMED'; kind=self.dispatch_kind; self.priority_active=False; self.priority_run.stop()
         self.priority_group_run=None; self.priority_group_index=None; self.priority_group_step_index=None
-        self.priority_pending_trigger=None; self.priority_trigger_policy=TriggerPolicyState(); self.priority_failed_rows.clear()
+        self.priority_pending_trigger=None; self.priority_trigger_policy=TriggerPolicyState()
         if kind=='sequence': self.sequence_run.stop(reason)
         if was_active and self.priority_audit: self.priority_audit.write('list_stopped' if kind=='sequence' else 'priority_stopped',reason=reason)
         if self.maintenance_lease: self.maintenance_lease.close()
@@ -1527,7 +1524,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 self.stop_priority('无法安全重建未发送尝试'); return False
             self.priority_input_sent=False; self.priority_receipt=ReceiptMatcher()
             self.priority_request_id=uuid.uuid4().hex; self.priority_receipt_epoch=None
-            self.priority_receipt_state=None; self.priority_retry_at=time.monotonic()+0.15
+            self.priority_receipt_state=None; self.priority_retry_at=time.monotonic()+DISPATCH_FAILURE_RETRY_SECONDS
             status='确认输入函数未调用；重新评估当前候选'
             if kind=='list': self.sequence_status.setText('列表循环：'+status)
             else: self.priority_status.setText('优先级派发：'+status)
@@ -1541,24 +1538,154 @@ class Workbench(ProjectTransferActions,QMainWindow):
         status='回执未确认（'+str(reason)+'）；已停止且不重发，请核查日志后解除锁定'
         if kind=='list': self.sequence_status.setText('列表循环：'+status)
         else: self.priority_status.setText('优先级派发：'+status)
-        self.priority_active=False; self.priority_input_sent=False; self.priority_retry_at=None; self.priority_failed_rows.clear()
+        self.priority_active=False; self.priority_input_sent=False; self.priority_retry_at=None
         if self.dispatch_kind=='sequence': self.sequence_run.stop('输入结果未知；不自动重发')
         if self.maintenance_lease: self.maintenance_lease.close()
         self.sync_dispatch_toggle()
         return False
-    def wait_or_retry_unconfirmed_dispatch(self,event_sequence=None):
-        if self.priority_receipt.cast_token is not None:
-            self.priority_retry_at=None
-            status='已观察到当前施法起手；等待该施法结束'
+    def _no_start_retry_block(self,fields,event_sequence):
+        kind='list' if self.dispatch_kind=='sequence' else 'priority'
+        priority_reevaluation=kind=='priority' and self.priority_group_run is None
+        pending=self.priority_receipt.pending
+        if kind not in ('list','priority') or not self.priority_active:
+            return '运行意图已结束'
+        if not self.priority_input_sent or not self.priority_run.external_call_started:
+            return '没有确认输入调用已发生'
+        allowed_states=('PENDING','AMBIGUOUS') if priority_reevaluation else ('PENDING',)
+        if self.priority_receipt.state not in allowed_states or pending is None:
+            return '施法回执状态不允许安全重评'
+        if self.priority_receipt.cast_token is not None and not priority_reevaluation:
+            return '已观察到施法起手；列表或技能组必须等待精确终态'
+        if not isinstance(fields,dict): return '当前观察帧缺失'
+        frame=fields.get('采集帧身份')
+        if not isinstance(frame,dict): return '当前 AP 帧身份未知'
+        session=frame.get('session'); stamp=frame.get('observed_at'); now=time.monotonic()
+        if type(session) is not int or session!=pending.session: return 'AP 会话与本次请求不一致'
+        if type(stamp) not in (int,float) or not math.isfinite(stamp) or now<stamp or now-stamp>0.5:
+            return 'WAIT：当前 AP 帧过期，等待新鲜状态' if priority_reevaluation else '当前 AP 帧过期，不能确认游戏处于空闲'
+        if fields.get('施法')!=0: return 'WAIT：游戏仍报告施法中或施法状态未知'
+        if not priority_reevaluation:
+            event_state=fields.get('施法事件观察')
+            if not isinstance(event_state,dict) or event_state.get('身份版本')!=2:
+                return '公开施法事件身份不可用'
+            latest_sequence=event_state.get('序号')
+            if (type(latest_sequence) is not int or latest_sequence!=event_sequence
+                    or latest_sequence!=pending.event_baseline
+                    or latest_sequence!=self.priority_receipt.last_sequence):
+                return '请求发出后施法事件序号变化，无法证明没有起手'
+            events=event_state.get('事件')
+            if not isinstance(events,(list,tuple)) or any(
+                    not isinstance(event,dict) or type(event.get('序号',event.get('sequence'))) is not int
+                    or event.get('序号',event.get('sequence'))>pending.event_baseline for event in events):
+                return '施法事件记录与公开序号不一致'
+            epoch=self.protection.guard.epoch() if self.protection and self.protection.guard else None
+            if type(epoch) is not int or epoch!=self.priority_receipt_epoch:
+                return '人工输入代次变化，保留待核查锁'
+            if self.maintenance_journal.state()!='INPUT_CALLING':
+                return '持久尝试记录未处于已调用输入阶段'
+        expected=self.priority_config; current=self.selected
+        if kind=='priority' and (not expected or not current or current[0]!='优先级推荐'
+                or current[1].split(':')[0]!=expected[0] or current[2]!=expected[1]
+                or current[3]!=expected[2] or self.workspace.dirty):
+            return '优先级方案或草稿已变化'
+        if kind=='list' and (not expected or not current or current[0]!='列表循环'
+                or current[1].split(':')[0]!=expected[0] or current[2]!=expected[1]
+                or current[3]!=expected[2] or self.workspace.dirty):
+            return '列表循环方案或草稿已变化'
+        if priority_reevaluation:
+            actions=fields.get('动作目录')
+            matches=[a for a in actions if isinstance(a,dict) and a.get('kind')=='spell'
+                     and a.get('id')==pending.spell_id] if isinstance(actions,list) else []
+            if len(matches)!=1: return 'WAIT：当前技能按键身份暂不可确认'
+            from binding_codes import binding_from_token
+            binding=binding_from_token(matches[0].get('key'))
+            if not binding: return 'WAIT：当前技能按键身份暂不可确认'
+            if not self.protection: return 'WAIT：输入保护尚未就绪'
+            permit,reason=self.protection.preflight(binding)
+            if permit is None: return 'WAIT：输入保护暂不放行：'+str(reason)
+        return None
+    def retry_after_no_start_timeout(self,fields,event_sequence):
+        kind='list' if self.dispatch_kind=='sequence' else 'priority'
+        attempt=self.priority_receipt.pending
+        if attempt is None: return False
+        now=time.monotonic()
+        uncertain=(kind=='priority' and self.priority_group_run is None and
+                   (self.priority_receipt.state=='AMBIGUOUS' or self.priority_receipt.cast_token is not None))
+        receipt={'status':'NO_START_TIMEOUT','sequence':event_sequence,'spellID':attempt.spell_id,
+                 'castToken':None,'kind':None,'basis':'NO_START_TIMEOUT_AFTER_750MS'}
+        if kind=='priority':
+            replacement=SingleAttempt()
+            if not self.priority_config or not replacement.arm_priority(self.priority_config[2],self.priority_config[0]):
+                return False
+        else:
+            # 列表循环或技能组由其原状态机在下一次采样中重建当前候选；不推进步骤。
+            replacement=SingleAttempt()
+        elapsed_ms=max(0,int((now-attempt.issued_at)*1000))
+        audit_event='priority_attempt_retry_uncertain' if uncertain else kind+'_attempt_no_start_timeout'
+        audit_fields={'request_id':attempt.request_id,'spellID':attempt.spell_id,'row_index':self.priority_row_index,
+            'group_index':self.priority_group_index,'group_step_index':self.priority_group_step_index,
+            'event_sequence':event_sequence,'elapsed_ms':elapsed_ms,
+            'retry_delay_seconds':DISPATCH_FAILURE_RETRY_SECONDS}
+        if uncertain:
+            audit_fields.update(self.priority_receipt.diagnostic_fields())
+            audit_fields.update({'basis':'FRESH_AP_IDLE_AND_INPUT_PREFLIGHT_CLEAR',
+                'no_start_claim':False,'note':'施法结果仍未知；AP 报告空闲且输入保护重新放行后，从 APL 首项重评，不推进使用次数'})
+        else:
+            audit_fields.update({'basis':receipt['basis'],
+                'note':'无公开施法起手、事件序号未变化且游戏报告施法空闲；保留运行意图并重评'})
+        if not self.priority_audit or not self.priority_audit.write(audit_event,**audit_fields):
+            self.retry_unconfirmed_dispatch('无起手超时审计记录写入失败',event_sequence)
+            return False
+        if not uncertain and not self.maintenance_journal.resolve(attempt.request_id,'NO_START_TIMEOUT',receipt) and kind!='priority':
+            self.priority_active=False; self.priority_input_sent=False
+            self.priority_status.setText('派发已锁定：无起手超时已记录，但持久尝试无法结清；需人工核查')
+            if kind=='list': self.sequence_status.setText('列表循环已锁定：持久尝试无法结清；需人工核查')
+            if self.maintenance_lease: self.maintenance_lease.close()
+            self.sync_dispatch_toggle(); return False
+        self.priority_input_sent=False; self.priority_run=replacement
+        self.priority_receipt=ReceiptMatcher(); self.priority_request_id=uuid.uuid4().hex
+        self.priority_receipt_epoch=None; self.priority_receipt_state=None; self.priority_row_index=None
+        self.priority_retry_at=now+DISPATCH_FAILURE_RETRY_SECONDS
+        if self.priority_audit.write(kind+'_attempt_retry_scheduled',request_id=self.priority_request_id,
+                previous_request_id=attempt.request_id,spellID=attempt.spell_id,
+                retry_delay_seconds=DISPATCH_FAILURE_RETRY_SECONDS,
+                reevaluation='priority_top' if kind=='priority' and self.priority_group_run is None else 'current_step') is not True:
+            self.priority_active=False
+            self.priority_status.setText('派发已停止：重试已结清但审计日志写入失败')
+            if kind=='list': self.sequence_status.setText('列表循环已停止：重试已结清但审计日志写入失败')
+            if self.maintenance_lease: self.maintenance_lease.close()
+            self.sync_dispatch_toggle(); return False
+        status=('施法回执仍未知；AP 空闲且输入保护已放行，150 毫秒后从优先级首项重新评估'
+                if uncertain else
+                '750 毫秒未观察到起手；保留运行意图，150 毫秒后从优先级首项重新评估'
+                if kind=='priority' and self.priority_group_run is None else
+                '750 毫秒未观察到起手；保留当前步骤，150 毫秒后重试')
+        if kind=='list': self.sequence_status.setText('列表循环：'+status)
+        else: self.priority_status.setText('优先级派发：'+status)
+        return True
+    def wait_or_retry_unconfirmed_dispatch(self,event_sequence=None,fields=None):
+        now=time.monotonic(); attempt=self.priority_receipt.pending
+        if fields is None: fields=self.latest_fields
+        if isinstance(fields,dict) and fields.get('施法')!=0:
+            status='游戏仍报告施法中或施法状态未知；等待当前施法结束'
             if self.dispatch_kind=='sequence': self.sequence_status.setText('列表循环：'+status)
             else: self.priority_status.setText('优先级派发：'+status)
             return
-        now=time.monotonic()
-        if self.priority_retry_at is None: self.priority_retry_at=now+0.75
-        if now>=self.priority_retry_at:
-            self.retry_unconfirmed_dispatch('750 毫秒内未观察到本次输入的施法起手',event_sequence)
+        elapsed=(now-attempt.issued_at) if attempt is not None else 0.0
+        if elapsed>=DISPATCH_NO_START_TIMEOUT_SECONDS:
+            block=self._no_start_retry_block(fields,event_sequence)
+            if block is None:
+                handled=self.retry_after_no_start_timeout(fields,event_sequence)
+                if handled or not self.priority_active: return
+            elif block.startswith('WAIT：'):
+                status='暂缓重评；'+block[5:]
+                if self.dispatch_kind=='sequence': self.sequence_status.setText('列表循环：'+status)
+                else: self.priority_status.setText('优先级派发：'+status)
+                return
+            reason='750 毫秒未观察到起手，但不能安全确认无起手：'+(block or '重试准备失败')
+            self.retry_unconfirmed_dispatch(reason,event_sequence)
         else:
-            status='已发送；等待施法起手，超时后停止并保留待核查状态'
+            status='已发送；等待公开施法起手或成功／失败回执'
             if self.dispatch_kind=='sequence': self.sequence_status.setText('列表循环：'+status)
             else: self.priority_status.setText('优先级派发：'+status)
     def stop_maintenance(self,reason='手动或配置操作停止'):
@@ -1782,21 +1909,21 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 if result:
                     observed=result[-1]
                     terminal='SUCCEEDED' if observed['status']=='OBSERVED_SUCCEEDED' else 'FAILED'
-                    if not self.maintenance_journal.resolve(self.priority_request_id,terminal,observed):
+                    journal_resolved=self.maintenance_journal.resolve(self.priority_request_id,terminal,observed)
+                    if not journal_resolved and self.priority_group_run is not None:
                         self.priority_active=False
-                        self.priority_status.setText('优先级派发已锁定：无法结清持久尝试记录；需人工核查')
+                        self.priority_status.setText('优先级派发已锁定：技能组回执已确认，但无法结清步骤记录；需人工核查')
                         self.sync_dispatch_toggle(); return
+                    if not journal_resolved and self.priority_audit:
+                        self.priority_audit.write('priority_journal_resolution_unavailable',
+                            request_id=self.priority_request_id,spellID=observed.get('spellID'),outcome=terminal,
+                            note='单项 APL 精确回执已观察；旧持久记录仍保留，继续无状态优先级重评')
                     if terminal=='SUCCEEDED' and type(self.priority_row_index) is int:
                         row=(self.priority_config[2].get(self.priority_row_index) if self.priority_config else None)
                         if isinstance(row,dict) and row.get('usagePolicy','always') in ('combat','target'):
                             self.priority_usage_counts[self.priority_row_index]=self.priority_usage_counts.get(self.priority_row_index,0)+1
                     pending_trigger=self.priority_pending_trigger
                     had_group=self.priority_group_run is not None
-                    if not had_group and terminal=='SUCCEEDED':
-                        self.priority_failed_rows.clear()
-                    elif not had_group and type(self.priority_row_index) is int:
-                        # 明确失败的优先级行本轮让位给后续条目；成功后重新从首行评估。
-                        self.priority_failed_rows.add(self.priority_row_index)
                     consume_trigger=False
                     if terminal=='SUCCEEDED' and isinstance(pending_trigger,dict):
                         if had_group and pending_trigger.get('group') is True and pending_trigger.get('index')==self.priority_group_index:
@@ -1831,10 +1958,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
                                 self.priority_audit.write('priority_group_completed',group_index=self.priority_group_index,
                                     successful_groups=self.priority_group_run.completed_groups)
                             self.priority_group_run=None; self.priority_group_index=None; self.priority_group_step_index=None
-                            self.priority_failed_rows.clear()
                     if self.priority_audit and not self.priority_audit.write('priority_attempt_resolved',request_id=self.priority_request_id,
                             outcome=terminal,row_index=self.priority_row_index,
-                            failed_rows=sorted(self.priority_failed_rows),receipt=observed):
+                            re_evaluate_from='priority_top' if terminal=='SUCCEEDED' or not had_group else 'group_current_step',
+                            receipt=observed):
                         self.priority_active=False
                         self.priority_status.setText('优先级派发已锁定：回执已落盘，审计日志写入失败；停止后续输入')
                         return
@@ -1850,29 +1977,32 @@ class Workbench(ProjectTransferActions,QMainWindow):
                     if can_continue:
                         self.priority_receipt=ReceiptMatcher(); self.priority_request_id=uuid.uuid4().hex
                         self.priority_receipt_epoch=None; self.priority_receipt_state=None
-                        self.priority_retry_at=time.monotonic()+0.15
+                        self.priority_retry_at=time.monotonic()+(
+                            DISPATCH_FAILURE_RETRY_SECONDS if terminal=='FAILED'
+                            else DISPATCH_SUCCESS_REEVALUATION_SECONDS)
                         basis_text=_receipt_basis_text(observed)
                         if terminal=='SUCCEEDED':
-                            detail='清除本轮失败项并从第一优先级重新评估'
+                            detail='从第一优先级重新评估；按 50 毫秒采样节拍继续'
                         elif had_group:
-                            detail='保留技能组当前步骤并重新评估'
+                            detail='保留技能组当前步骤；按 150 毫秒失败重试间隔重新评估'
                         else:
-                            detail='本轮暂跳过第 %s 项，继续检查后续优先级条目' % self.priority_row_index
+                            detail='不跳过失败条目；按 150 毫秒后从第一优先级重新评估'
                         self.priority_status.setText('优先级派发：上次尝试'+('成功' if terminal=='SUCCEEDED' else '失败')+
-                            '已由'+basis_text+'核实；'+detail+'，间隔 150 毫秒')
+                            '已由'+basis_text+'核实；'+detail)
                     else:
                         self.priority_active=False; self.priority_run.stop()
                         if self.maintenance_lease: self.maintenance_lease.close()
                         self.priority_status.setText('优先级派发：本次尝试'+('成功' if terminal=='SUCCEEDED' else '失败')+
                             '已由'+_receipt_basis_text(observed)+'核实；当前运行意图或工作区状态已结束')
-                elif self.priority_receipt.state=='PENDING':
+                elif self.priority_receipt.state=='PENDING' or (
+                        self.priority_receipt.state=='AMBIGUOUS' and self.priority_group_run is None):
                     self.wait_or_retry_unconfirmed_dispatch(
-                        event_state.get('序号') if isinstance(event_state,dict) else None)
+                        event_state.get('序号') if isinstance(event_state,dict) else None,fields)
                 else:
                     self.retry_unconfirmed_dispatch(self.priority_receipt.reason,
                         event_state.get('序号') if isinstance(event_state,dict) else None)
             else:
-                self.wait_or_retry_unconfirmed_dispatch()
+                self.wait_or_retry_unconfirmed_dispatch(fields=fields)
             return
         if self.priority_run.phase=='LOCKED' and self.priority_active:
             self.retry_unconfirmed_dispatch('输入器未完成发送或未取得可用回执')
@@ -1896,7 +2026,13 @@ class Workbench(ProjectTransferActions,QMainWindow):
         def audit(decision):
             if not self.priority_receipt.begin(ReceiptAttempt(self.priority_request_id,decision.session,
                     decision.event_baseline,decision.spell_id,time.monotonic())): return False
-            if not self.maintenance_journal.seal(decision,self.priority_request_id): return False
+            journal_state=getattr(self.maintenance_journal,'state',lambda:'CLEAR')()
+            if self.priority_group_run is None and journal_state in ('INPUT_CALLING','INPUT_UNKNOWN'):
+                journal_sealed=self.maintenance_journal.seal(decision,self.priority_request_id,
+                    allow_unknown_supersede=True)
+            else:
+                journal_sealed=self.maintenance_journal.seal(decision,self.priority_request_id)
+            if not journal_sealed and self.priority_group_run is not None: return False
             self.priority_row_index=None if self.priority_group_run is not None else decision.row_index
             if self.priority_group_run is not None:
                 self.priority_group_step_index=decision.row_index
@@ -1905,31 +2041,23 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 row_index=decision.row_index,group_index=self.priority_group_index,
                 token=decision.token,ap_session=decision.session,ap_tick=decision.tick,observed_at=decision.observed_at,
                 control_revision=decision.control_revision,event_baseline=decision.event_baseline,
-                manual_epoch=self.priority_receipt_epoch)
+                manual_epoch=self.priority_receipt_epoch,journal_sealed=journal_sealed)
         def before_send(decision):
-            if not self.maintenance_journal.mark_input_calling(self.priority_request_id): return False
+            journal_calling=self.maintenance_journal.mark_input_calling(self.priority_request_id)
+            if not journal_calling and self.priority_group_run is not None: return False
             return log.write('priority_input_calling',request_id=self.priority_request_id,
-                row_index=decision.row_index,group_index=self.priority_group_index,spellID=decision.spell_id)
+                row_index=decision.row_index,group_index=self.priority_group_index,spellID=decision.spell_id,
+                journal_calling=journal_calling)
         try:
             now=time.monotonic()
             priority_rows=self.priority_config[2]
             runtime=self.cast_history.state_for_rows(priority_rows,now)
             runtime['priority_usage_counts']=dict(self.priority_usage_counts)
-            runtime['priority_failed_rows']=sorted(self.priority_failed_rows)
             if self.priority_group_run is None:
                 selection=preview_priority(priority_rows,fields,now,runtime,
                                             trigger_policy=self.priority_trigger_policy,
                                             observe_triggers=True)
                 selected=selection.get('candidate')
-                if selected is None and self.priority_failed_rows and selection.get('status')=='NO_CANDIDATE':
-                    exhausted=sorted(self.priority_failed_rows)
-                    self.priority_failed_rows.clear()
-                    self.priority_pending_trigger=None
-                    self.priority_retry_at=time.monotonic()+0.15
-                    log.write('priority_failover_exhausted',failed_rows=exhausted,
-                              note='本轮剩余条目均明确不满足；已清除本轮失败行并安排重新评估')
-                    self.priority_status.setText('优先级派发：后续条目均不满足；等待 150 毫秒后重新检查全部优先级')
-                    return
                 if isinstance(selected,dict) and selected.get('trigger') in ('edge','combat'):
                     self.priority_pending_trigger={'key':selected.get('trigger_key'),'trigger':selected.get('trigger'),
                                                    'index':selected.get('index'),'group':selected.get('group') is True,
@@ -2001,10 +2129,12 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 else:
                     reason=group_report.get('reason','技能组状态未知')
                     if adopted_success or adopted_failure:
-                        self.priority_retry_at=time.monotonic()+0.15
+                        self.priority_retry_at=time.monotonic()+(
+                            DISPATCH_FAILURE_RETRY_SECONDS if adopted_failure
+                            else DISPATCH_SUCCESS_REEVALUATION_SECONDS)
                         self.priority_status.setText('优先级技能组：'+
                             ('沿用的当前施法已成功' if adopted_success else '沿用的当前施法失败或被打断')+
-                            '；等待 150 毫秒后重新评估')
+                            ('；50 毫秒后按下一采样继续' if adopted_success else '；150 毫秒后重新评估当前步骤'))
                         return
                     self.priority_status.setText('优先级技能组：'+reason)
                     block=('group',group_status,reason,self.priority_group_index)
@@ -2013,9 +2143,13 @@ class Workbench(ProjectTransferActions,QMainWindow):
                             status=group_status,reason=reason)
                         self.priority_last_block=block
                     return
-                if adopted_success:
-                    self.priority_retry_at=time.monotonic()+0.15
-                    self.priority_status.setText('优先级技能组：沿用的当前施法已成功；等待 150 毫秒后继续')
+                if adopted_success or adopted_failure:
+                    self.priority_retry_at=time.monotonic()+(
+                        DISPATCH_FAILURE_RETRY_SECONDS if adopted_failure
+                        else DISPATCH_SUCCESS_REEVALUATION_SECONDS)
+                    self.priority_status.setText('优先级技能组：'+
+                        ('沿用的当前施法已成功；50 毫秒后按下一采样继续' if adopted_success
+                         else '沿用的当前施法失败或被打断；150 毫秒后重评当前步骤'))
                     return
             result,reason=attempt_once(self.priority_run,fields,actions,time.monotonic(),self.protection,lambda:self.observer.latest if self.observer else None,time.monotonic,audit,runtime_state=runtime,before_send=before_send)
         except Exception as exc:
@@ -2084,17 +2218,21 @@ class Workbench(ProjectTransferActions,QMainWindow):
                         return
                     self.priority_run=SingleAttempt(); self.priority_receipt=ReceiptMatcher()
                     self.priority_request_id=uuid.uuid4().hex; self.priority_receipt_epoch=None
-                    self.priority_receipt_state=None; self.priority_retry_at=time.monotonic()+0.15
+                    self.priority_receipt_state=None; self.priority_retry_at=time.monotonic()+(
+                        DISPATCH_SUCCESS_REEVALUATION_SECONDS if terminal=='SUCCEEDED'
+                        else DISPATCH_FAILURE_RETRY_SECONDS)
                     self.sequence_status.setText('列表循环：上次施法'+('成功' if terminal=='SUCCEEDED' else '失败')+
-                        '已由'+_receipt_basis_text(observed)+'核实；'+('推进到下一步' if terminal=='SUCCEEDED' else '保留当前步骤重试')+'，等待 150 毫秒')
+                        '已由'+_receipt_basis_text(observed)+'核实；'+
+                        ('推进到下一步，50 毫秒后按下一采样继续' if terminal=='SUCCEEDED'
+                         else '保留当前步骤，150 毫秒后重试'))
                 elif self.priority_receipt.state=='PENDING':
                     self.wait_or_retry_unconfirmed_dispatch(
-                        event_state.get('序号') if isinstance(event_state,dict) else None)
+                        event_state.get('序号') if isinstance(event_state,dict) else None,fields)
                 else:
                     self.retry_unconfirmed_dispatch(self.priority_receipt.reason,
                         event_state.get('序号') if isinstance(event_state,dict) else None)
             else:
-                self.wait_or_retry_unconfirmed_dispatch()
+                self.wait_or_retry_unconfirmed_dispatch(fields=fields)
             return
         if not self.priority_active: return
         if self.priority_run.phase=='LOCKED':
@@ -2132,9 +2270,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 self.sequence_status.setText('列表循环：'+report['reason']); return
             if report['status']!='CANDIDATE':
                 if adopted_success or adopted_failure:
-                    self.priority_retry_at=time.monotonic()+0.15
+                    self.priority_retry_at=time.monotonic()+(DISPATCH_SUCCESS_REEVALUATION_SECONDS
+                        if adopted_success else DISPATCH_FAILURE_RETRY_SECONDS)
                     self.sequence_status.setText('列表循环：'+('沿用的当前施法已成功' if adopted_success else '沿用的当前施法失败或被打断')+
-                        '；等待 150 毫秒后重新评估')
+                        ('；50 毫秒后按下一采样继续' if adopted_success else '；150 毫秒后重试当前步骤'))
                     return
                 self.sequence_status.setText('列表循环：'+report['reason'])
                 block=(report['status'],report['reason'],self.sequence_run.index)
@@ -2143,9 +2282,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
                     self.sequence_last_block=block
                 return
             if adopted_success or adopted_failure:
-                self.priority_retry_at=time.monotonic()+0.15
+                self.priority_retry_at=time.monotonic()+(DISPATCH_SUCCESS_REEVALUATION_SECONDS
+                    if adopted_success else DISPATCH_FAILURE_RETRY_SECONDS)
                 self.sequence_status.setText('列表循环：'+('沿用的当前施法已成功' if adopted_success else '沿用的当前施法失败或被打断')+
-                    '；等待 150 毫秒后重新评估')
+                    ('；50 毫秒后按下一采样继续' if adopted_success else '；150 毫秒后重试当前步骤'))
                 return
             self.sequence_last_block=None
             self.priority_run=SingleAttempt()

@@ -51,7 +51,7 @@ def test_registry_is_the_validator_and_ui_capability_source():
     assert creatable_kinds('maintenance','MAGE').count('auraPresence')==0
     assert CONDITION_CAPABILITIES['comboPoints']['classes']==('ROGUE',)
     assert CONDITION_CAPABILITIES['arcaneBlastStacks']['classes']==('MAGE',)
-    assert set(CONDITION_CAPABILITIES['auraPresence']['values'])=={10157,22783}
+    assert CONDITION_CAPABILITIES['auraPresence'].get('values') is None
     assert CONDITION_CAPABILITIES['enemies']['status']=='LIMITED'
     assert kind_status('comboPoints','priority',None)[0]=='CLASS_UNKNOWN'
     assert 'comboPoints' not in creatable_kinds('priority',None)
@@ -145,11 +145,13 @@ def test_native_visual_aura_matches_priority_and_list_but_not_public_or_maintena
     assert '当前模式不消费' in maintenance['rows'][0]['strategy_reason']
 
 
-def test_unverified_aura_identity_stays_unknown():
+def test_unconfigured_aura_identity_stays_unknown_but_exact_configured_identity_is_usable():
     row=_row({'kind':'auraPresence','value':False,'spellID':999999})
     fields=_fields()
+    result,reason=preview_row(row,fields,10.1,mode='priority',allow_native_aura=True)
+    assert result is None and '没有唯一且启用的观察槽' in reason
     fields['光环观察']=[{'index':1,'enabled':True,'spellID':999999,'condition':'presence',
         'unit':'player','filter':'HELPFUL','reason_code':9,'value':False,
         'source':'NATIVE_VISUAL','quality':'OBSERVATION_ONLY','observed_at':10.0}]
     result,reason=preview_row(row,fields,10.1,mode='priority',allow_native_aura=True)
-    assert result is None and '未列入已验证' in reason
+    assert result is True and 'NATIVE_VISUAL' in reason

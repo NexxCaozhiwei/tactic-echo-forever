@@ -1,11 +1,8 @@
 """增益维护只读预览：缺乏公开证据时保留未知，不执行输入。"""
 from plan_model import sequence
 from strategy_validation import clean_condition
-from condition_capabilities import CONDITION_CAPABILITIES, VERIFIED_AURAS
+from condition_capabilities import CONDITION_CAPABILITIES
 import math
-
-# 此映射仅用于显式的光环存在性实验，不改写原版 CDM 策略语义。
-VERIFIED_AURAS=set(VERIFIED_AURAS)
 
 def cdm_state(records,now,expected_total=None,*,public_only=False,allow_native_visual=False):
     """按精确分类／冷却 ID读取 CDM；原生颜色仅在调用方显式授权时进入策略。"""
@@ -57,7 +54,7 @@ def cdm_state(records,now,expected_total=None,*,public_only=False,allow_native_v
 
 
 def aura_presence_state(observations,now):
-    """仅保留已验证的自身有益光环存在状态；原生视觉来源与质量原样保留。"""
+    """保留精确配置光环身份的自身有益存在状态；原生来源与质量原样保留。"""
     result={}
     if not isinstance(observations,(list,tuple)) or type(now) not in (int,float) or not math.isfinite(now): return result
     grouped={}
@@ -71,9 +68,7 @@ def aura_presence_state(observations,now):
         item=matches[0]; value=item.get('value'); stamp=item.get('observed_at')
         source=item.get('source'); quality=item.get('quality')
         reason=''
-        if sid not in VERIFIED_AURAS:
-            value=None; reason='光环身份尚未列入验证映射'
-        elif (item.get('condition')!='presence' or item.get('unit')!='player'
+        if (item.get('condition')!='presence' or item.get('unit')!='player'
               or item.get('filter')!='HELPFUL' or item.get('reason_code')!=9):
             value=None; reason='光环槽不是已就绪的自身有益存在观察'
         elif source!='NATIVE_VISUAL' or quality!='OBSERVATION_ONLY' or type(value) is not bool:
@@ -196,8 +191,6 @@ def condition(c, row, state):
         sid=c.get('spellID')
         if type(sid) is not int or sid<=0:
             return None,'光环条件必须指定独立的观察 SpellID；不会用派发技能 ID 推断'
-        if sid not in capability['values']:
-            return None,'光环 SpellID 未列入已验证公开观察映射；当前保持 UNKNOWN'
         record=state.get('aura_presence',{}).get(sid)
         if not isinstance(record,dict):
             return None,'光环 NATIVE_VISUAL 状态未知：没有唯一且启用的观察槽'

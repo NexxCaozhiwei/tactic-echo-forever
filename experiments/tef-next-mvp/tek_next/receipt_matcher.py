@@ -40,9 +40,14 @@ class ReceiptMatcher:
     def observe(self,session,events,continuity,manual_clear,identity_version=2,latest_sequence=None):
         if self.state!='PENDING': return []
         self.failure_code=None; self.last_events=[]
-        if (session!=self.pending.session or continuity is not True or manual_clear is not True
-                or identity_version!=2):
-            return self._ambiguous('SESSION_CONTINUITY_OR_INPUT_STATE_UNKNOWN','会话、事件连续性、castGUID 格式或人工输入状态不明')
+        if session!=self.pending.session:
+            return self._ambiguous('SESSION_MISMATCH','AP 会话与本次尝试不一致')
+        if continuity is not True:
+            return self._ambiguous('EVENT_CONTINUITY_UNKNOWN','施法事件连续性未知')
+        if manual_clear is not True:
+            return self._ambiguous('MANUAL_INPUT_CHANGED','本次尝试期间人工输入状态发生变化')
+        if identity_version!=2:
+            return self._ambiguous('CASTGUID_VERSION_UNSUPPORTED','施法事件缺少受支持的公开 castGUID 身份')
         if not isinstance(events,(list,tuple)):
             return self._ambiguous('INVALID_EVENT_CONTAINER','施法事件记录格式无效')
         ordered=[]

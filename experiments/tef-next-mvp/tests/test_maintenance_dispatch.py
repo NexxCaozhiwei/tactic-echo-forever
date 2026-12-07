@@ -128,6 +128,30 @@ def test_priority_single_attempt_uses_selected_class_and_public_candidate():
     blocked=SingleAttempt(); assert blocked.arm_priority({1:row},'PALADIN')
     assert blocked.choose(no_events,[action],10.2) is None and '事件基线' in blocked.reason
 
+def test_priority_dispatch_does_not_implicitly_require_cooldown_ready():
+    config,fields,_=data(); fields['职业']=2
+    row={'spellID':20271,'enabled':True}
+    action={'kind':'spell','id':20271,'key':6,'learned':True,
+            'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':None}}
+    fields['动作目录']=[action]; fields['当前精确技能资格']={20271:None}; fields['CDM观察']=[]
+    fields['目标存在']=1; fields['目标敌对']=1; fields['战斗']=1
+    fields['环境观察原始页']={0:2,10:0}
+    run=SingleAttempt(); assert run.arm_priority({1:row},'PALADIN')
+    decision=run.choose(fields,[action],10.2)
+    assert decision is not None and decision.spell_id==20271, run.reason
+
+def test_priority_dispatch_requires_known_cooldown_only_when_explicitly_requested():
+    config,fields,_=data(); fields['职业']=2
+    row={'spellID':20271,'enabled':True,'requireReady':True}
+    action={'kind':'spell','id':20271,'key':6,'learned':True,
+            'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':None}}
+    fields['动作目录']=[action]; fields['当前精确技能资格']={20271:None}; fields['CDM观察']=[]
+    fields['目标存在']=1; fields['目标敌对']=1; fields['战斗']=1
+    fields['环境观察原始页']={0:2,10:0}
+    run=SingleAttempt(); assert run.arm_priority({1:row},'PALADIN')
+    assert run.choose(fields,[action],10.2) is None
+    assert '公开冷却状态未知' in run.diagnostic['rows'][0]['reason']
+
 def test_priority_attempt_accepts_reason8_native_cdm_without_binding_it_to_action_spell():
     _,fields,_=data(); fields['职业']=2
     fields['当前精确技能资格']={20271:True}

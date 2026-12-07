@@ -36,13 +36,13 @@ def test_unknown_strategy_fields_never_become_eligible():
     assert evaluate_row(r,{'combat':True})[0] is None
 
 def test_native_aura_observation_keeps_readonly_quality_and_freshness():
-    visual=[{'spellID':10157,'condition':'presence','unit':'player','filter':'HELPFUL','enabled':True,
+    visual=[{'spellID':25780,'condition':'presence','unit':'player','filter':'HELPFUL','enabled':True,
              'reason_code':9,'value':False,'source':'NATIVE_VISUAL',
              'quality':'OBSERVATION_ONLY','observed_at':10.0}]
-    observed=aura_presence_state(visual,10.2)[10157]
+    observed=aura_presence_state(visual,10.2)[25780]
     assert observed['value'] is False and observed['source']=='NATIVE_VISUAL'
     assert observed['quality']=='OBSERVATION_ONLY'
-    assert aura_presence_state(visual,10.6)[10157]['value'] is None
+    assert aura_presence_state(visual,10.6)[25780]['value'] is None
 
 def test_cdm_strategy_uses_fresh_exact_unambiguous_observation():
     from maintenance_preview import cdm_state

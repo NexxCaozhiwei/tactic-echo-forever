@@ -279,11 +279,38 @@ class SingleAttempt:
             allowed,reason=evaluate_row(row,state)
             if allowed is False: continue
             if allowed is not True: self.reason='条目 %s（技能 ID %s）：%s' % (index,sid,reason); return None
-            if known.get(sid) is False: self.reason='公开技能资格未通过：技能未学、冷却中、不可用或资源不足'; return None
-            if known.get(sid) is not True: self.reason='公开技能资格未知：技能学习、可用性、冷却或资源状态不完整'; return None
-            cooldown_active=state.get('cooldown_active',{}).get(sid)
-            if cooldown_active is True: self.reason='技能公开冷却状态为冷却中'; return None
-            if cooldown_active is not False: self.reason='技能公开冷却状态未知'; return None
+            if self.source=='priority':
+                # 优先级预览默认只要求已学、可用和资源足够；冷却就绪仅在
+                # 用户明确勾选 requireReady 时才是硬门禁。不能复用
+                # “当前精确技能资格”汇总值，因为该汇总还要求 cooldown_ready，
+                # 会把预览已接受、但冷却字段未知的候选在派发复核阶段误拦截。
+                for field,label in (('learned','技能学习状态'),('usable','技能可用性'),('power_ok','资源状态')):
+                    value=state.get(field,{}).get(sid)
+                    if value is not True:
+                        category='公开资格未通过' if value is False else '公开资格未知'
+                        detail=category+'：'+label
+                        self.diagnostic={'stage':'APL 派发前复核','category':category,'detail':detail,
+                                         'row_index':index,'spellID':sid,'field':field,'value':value}
+                        self.reason=detail; return None
+                if row.get('requireReady') is True:
+                    cooldown_active=state.get('cooldown_active',{}).get(sid)
+                    if cooldown_active is True:
+                        detail='方案要求冷却就绪，但技能公开状态为冷却中'
+                        self.diagnostic={'stage':'APL 派发前复核','category':'冷却门禁','detail':detail,
+                                         'row_index':index,'spellID':sid,'field':'cooldown_active','value':True}
+                        self.reason=detail; return None
+                    if cooldown_active is not False:
+                        detail='方案要求冷却就绪，但公开冷却状态未知'
+                        self.diagnostic={'stage':'APL 派发前复核','category':'状态未知','detail':detail,
+                                         'row_index':index,'spellID':sid,'field':'cooldown_active','value':None}
+                        self.reason=detail; return None
+            else:
+                # 固定列表与增益维护继续沿用各自原有的完整资格和冷却门禁。
+                if known.get(sid) is False: self.reason='公开技能资格未通过：技能未学、冷却中、不可用或资源不足'; return None
+                if known.get(sid) is not True: self.reason='公开技能资格未知：技能学习、可用性、冷却或资源状态不完整'; return None
+                cooldown_active=state.get('cooldown_active',{}).get(sid)
+                if cooldown_active is True: self.reason='技能公开冷却状态为冷却中'; return None
+                if cooldown_active is not False: self.reason='技能公开冷却状态未知'; return None
             if not isinstance(actions,list): self.reason='动作目录未知'; return None
             matches=[a for a in actions if isinstance(a,dict) and a.get('id')==sid and a.get('kind')=='spell']
             if len(matches)!=1: self.reason='直接技能动作身份不唯一'; return None

@@ -8,7 +8,6 @@ CLASS_IDS = {
 }
 CLASS_TOKENS = {value: key for key, value in CLASS_IDS.items()}
 MAINTENANCE_SUPPORTED_CLASSES = ('MAGE',)
-VERIFIED_AURAS = (10157, 22783)
 
 MODE_NAMES = {
     'public': '公开状态只读预览',
@@ -57,8 +56,7 @@ CONDITION_CAPABILITIES = {
     'auraPresence': _cap('光环存在状态', '光环状态', ('value', 'spellID'),
                          'TEFN 自身有益光环观察：NATIVE_VISUAL／OBSERVATION_ONLY', status='LIMITED',
                          modes=('priority', 'list'),
-                         reason='仅已验证身份 10157、22783 可新建并供 APL／列表使用；旧身份保留但保持 UNKNOWN。增益维护和普通公开预览不消费原生视觉状态。',
-                         values=VERIFIED_AURAS),
+                         reason='可填写任意正整数 SpellID；必须在 TEFN 光环观察配置中添加并启用相同身份。未配置、身份冲突、状态不稳定或过期时保持 UNKNOWN。当前仅 APL／列表消费该原生视觉来源；增益维护和普通公开预览不消费。'),
     'internalCooldown': _cap('人工内置 CD', '技能状态', ('threshold',), 'TEK 本地精确尝试／成功历史', status='LIMITED',
                              creatable=False, reason='本地计时只用于已确认的工作台尝试历史，不是游戏公开冷却；由技能属性单独设置。'),
     'arcaneBlastStacks': _cap('奥冲层数', '职业专属', ('min', 'max'), '无公开 AP 数值映射', status='UNSUPPORTED',

@@ -54,7 +54,7 @@ def test_failure_without_start_requires_exact_spell_single_contiguous_event_and_
         (7,[event(11,spell=22783,kind=9)],True,'TERMINAL_SPELL_ID_MISMATCH',11),
         (7,[event(11,kind=9),event(12,spell=22783,kind=11)],True,'TERMINAL_WITHOUT_MATCHED_START',12),
         (7,[event(12,kind=9)],True,'EVENT_RING_GAP',12),
-        (7,[event(11,kind=9)],False,'SESSION_CONTINUITY_OR_INPUT_STATE_UNKNOWN',11),
+        (7,[event(11,kind=9)],False,'MANUAL_INPUT_CHANGED',11),
     )
     for session,events,manual,code,latest in cases:
         matcher=ReceiptMatcher(); assert matcher.begin(attempt())
@@ -88,3 +88,13 @@ def test_manual_interference_session_or_continuity_blocks_matching():
         matcher=ReceiptMatcher(); assert matcher.begin(attempt())
         assert matcher.observe(session,[event()],continuity,manual,2,11)==[]
         assert matcher.state=='AMBIGUOUS'
+
+def test_ambiguous_diagnostic_separates_session_continuity_and_manual_input():
+    cases=((8,True,True,2,'SESSION_MISMATCH'),
+           (7,None,True,2,'EVENT_CONTINUITY_UNKNOWN'),
+           (7,True,False,2,'MANUAL_INPUT_CHANGED'),
+           (7,True,True,1,'CASTGUID_VERSION_UNSUPPORTED'))
+    for session,continuity,manual,version,code in cases:
+        matcher=ReceiptMatcher(); assert matcher.begin(attempt())
+        matcher.observe(session,[event()],continuity,manual,version,11)
+        assert matcher.state=='AMBIGUOUS' and matcher.failure_code==code

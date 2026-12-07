@@ -5,7 +5,7 @@ import tempfile
 import uuid
 from pathlib import Path
 
-TERMINAL={'SUCCEEDED','FAILED','NOT_SENT'}
+TERMINAL={'SUCCEEDED','FAILED','NOT_SENT','NO_START_TIMEOUT'}
 REVIEW_STAGES={'INPUT_CALLING','INPUT_UNKNOWN'}
 ACTIVE_STAGES={'PREPARED',*REVIEW_STAGES}
 KNOWN_STAGES={*ACTIVE_STAGES,'RESOLVED'}
@@ -75,7 +75,7 @@ class PendingJournal:
             except OSError: pass
             return False
 
-    def seal(self,decision,request_id=None):
+    def seal(self,decision,request_id=None,allow_unknown_supersede=False):
         identifier=request_id if isinstance(request_id,str) and request_id else uuid.uuid4().hex
         record=self._record(decision,identifier)
         # 首次创建使用独占创建；记录异常时保持阻断，不覆盖未知旧记录。
@@ -94,8 +94,16 @@ class PendingJournal:
         active=data.get('active')
         if isinstance(active,dict) and active.get('status')=='PENDING':
             # PREPARED 阶段保证尚未进入输入调用；其余阶段必须经人工核查。
-            if active.get('stage','INPUT_UNKNOWN')!='PREPARED': return False
-            active=dict(active,status='NOT_SENT',stage='RESOLVED',resolution='上次进程在输入调用前结束')
+            if active.get('stage','INPUT_UNKNOWN')=='PREPARED':
+                active=dict(active,status='NOT_SENT',stage='RESOLVED',resolution='上次进程在输入调用前结束')
+            elif allow_unknown_supersede:
+                # APL 不保存列表步骤进度；在工作台已复核 AP 空闲和输入保护后，
+                # 可用新尝试接替旧的结果未知记录。旧记录仍保留为 PENDING 历史，
+                # 不伪造成功或失败结论。
+                active=dict(active,superseded_by=identifier,
+                            superseded_reason='APL 已在 AP 空闲且输入保护放行后重新评估；原结果仍未知')
+            else:
+                return False
         history=list(data.get('history',[]))
         if isinstance(active,dict): history.append(active)
         updated={'version':2,'history':history[-MAX_HISTORY:],'active':record}
@@ -113,8 +121,8 @@ class PendingJournal:
         return self._replace({'version':2,'history':list(data.get('history',[]))[-MAX_HISTORY:],'active':updated})
 
     def resolve(self,request_id,status,receipt):
-        """只接受与当前请求匹配的精确成功或失败终态；保留记录历史。"""
-        if not isinstance(request_id,str) or not request_id or status not in {'SUCCEEDED','FAILED'} or not isinstance(receipt,dict): return False
+        """结清当前请求的精确施法回执或已核实的无起手超时；保留记录历史。"""
+        if not isinstance(request_id,str) or not request_id or status not in {'SUCCEEDED','FAILED','NO_START_TIMEOUT'} or not isinstance(receipt,dict): return False
         data=self._read()
         if data is None or data.get('version')!=2: return False
         active=data.get('active')

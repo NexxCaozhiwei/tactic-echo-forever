@@ -222,11 +222,6 @@ class ConditionDialog(QDialog):
                 if self.identity.text().strip(): result['spellID']=int(self.identity.text())
             if kind=='auraPresence' and 'spellID' not in result:
                 raise ValueError('光环条件需要明确的观察 SpellID；不会按当前派发技能推断。')
-            if (kind=='auraPresence' and result.get('spellID') not in capability['values']
-                    and not (isinstance(self.original,dict) and self.original.get('kind')==kind
-                             and self.original.get('spellID')==result.get('spellID'))):
-                raise ValueError('当前仅支持新建已验证的光环 SpellID：%s。旧身份保留但会保持 UNKNOWN。'
-                                 % '、'.join(str(value) for value in capability['values']))
             if kind in ('cdmCooldown','cdmBuff'):
                 if not any(key in result for key in ('cdmSpellID','spellID','cooldownID')):
                     raise ValueError('请选择 CDM 观察项；CDM 身份与派发技能身份相互独立。')

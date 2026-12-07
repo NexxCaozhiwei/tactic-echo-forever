@@ -56,7 +56,7 @@ class InlineCondition(QWidget):
         self.message=QLabel(''); self.message.setWordWrap(True); form.addRow(self.message)
         if kind=='auraPresence':
             status,reason=kind_status(kind,mode,class_token)
-            self.message.setText('数据来源：TEFN NATIVE_VISUAL／OBSERVATION_ONLY；状态：%s。%s 仅已验证 SpellID 10157、22783 可进入 APL／列表，增益维护不消费该来源。' % (status,reason))
+            self.message.setText('数据来源：TEFN NATIVE_VISUAL／OBSERVATION_ONLY；状态：%s。%s' % (status,reason))
         elif kind in ('cdmBuff','cdmCooldown'):
             self._update_capability_message(kind)
         else:
@@ -183,12 +183,6 @@ class InlineCondition(QWidget):
                     candidate['cooldownID']=entry['cooldownID']; candidate['cdmCategory']=entry['category']
             if candidate.get('kind')=='auraPresence' and candidate.get('spellID') is None:
                 raise ValueError('光环条件需要明确的观察 SpellID；不会按当前派发技能推断。')
-            if (candidate.get('kind')=='auraPresence'
-                    and candidate.get('spellID') not in capability['values']
-                    and not (self.condition.get('kind')=='auraPresence'
-                             and self.condition.get('spellID')==candidate.get('spellID'))):
-                raise ValueError('当前仅支持新建已验证的光环 SpellID：%s。旧身份保留但会保持 UNKNOWN。'
-                                 % '、'.join(str(value) for value in capability['values']))
             if candidate.get('kind') in ('cdmBuff','cdmCooldown') and not any(
                     candidate.get(key) is not None for key in ('cooldownID','cdmSpellID','spellID')):
                 raise ValueError('CDM 条件需要明确的观察身份；不会按当前派发技能推断。')

@@ -36,14 +36,13 @@ def test_priority_preview_continues_to_lower_candidate_when_higher_row_is_unknow
     assert result['rows'][0]['result'] is None
     assert result['rows'][0]['reason']
 
-def test_priority_preview_falls_through_a_row_failed_in_this_priority_pass():
+def test_priority_preview_reconsiders_failed_rows_from_priority_top():
     rows={1:{'spellID':101},2:{'spellID':102},3:{'spellID':103}}
     result=preview_priority(rows,fields([spell(101,1),spell(102,2),spell(103,3)]),5.1,
                             runtime_state={'priority_failed_rows':[1]})
     assert result['status']=='CANDIDATE'
-    assert result['candidate']['index']==2 and result['candidate']['spellID']==102
-    assert result['rows'][0]['result'] is False
-    assert '失败终态' in result['rows'][0]['reason']
+    assert result['candidate']['index']==1 and result['candidate']['spellID']==101
+    assert result['rows'][0]['result'] is True
 
 def test_priority_preview_uses_cdm_observation_by_exact_identity_not_action_spell():
     condition={'kind':'cdmBuff','value':True,'cooldownID':400647,'cdmCategory':2}
@@ -313,20 +312,31 @@ def test_priority_preview_rejects_stale_or_malformed_observation():
     assert preview_priority([],fields([]),5.1)['status']=='UNKNOWN'
 
 
-def test_priority_preview_continues_after_public_cooldown():
+def test_priority_preview_does_not_implicitly_require_cooldown_ready():
     rows={1:{'spellID':101,'skipUnavailable':False},2:{'spellID':102}}
     actions=[spell(101,1,cooldown_ready=False),spell(102,2)]
     result=preview_priority(rows,fields(actions),5.1)
-    assert result['status']=='CANDIDATE' and result['candidate']['index']==2
-    assert result['rows'][0]['result'] is False
-    assert '技能冷却中' in result['rows'][0]['reason']
-    rows[1]['skipUnavailable']=True
-    result=preview_priority(rows,fields(actions),5.1)
-    assert result['status']=='CANDIDATE' and result['candidate']['index']==2
+    assert result['status']=='CANDIDATE' and result['candidate']['index']==1
+    assert result['rows'][0]['result'] is True
 
 
-def test_priority_preview_keeps_missing_cooldown_state_unknown():
+def test_priority_preview_does_not_require_cooldown_state_unless_configured():
     action={'kind':'spell','id':101,'key':1,'learned':True,
             'public_state':{'usable':True,'power_ok':True,'in_range':True}}
     result=preview_priority({1:{'spellID':101}},fields([action]),5.1)
-    assert result['status']=='UNKNOWN' and result['candidate'] is None
+    assert result['status']=='CANDIDATE' and result['candidate']['index']==1
+    explicit=preview_priority({1:{'spellID':101,'requireReady':True}},fields([action]),5.1)
+    assert explicit['status']=='UNKNOWN' and explicit['candidate'] is None
+    assert '公开冷却状态未知' in explicit['rows'][0]['reason']
+
+def test_legacy_activity_condition_uses_public_cooldown_state():
+    cooling={1:{'spellID':101,'activity':'active'}}
+    ready={1:{'spellID':101,'activity':'inactive'}}
+    active_result=preview_priority(cooling,fields([spell(101,1,cooldown_ready=False)]),5.1)
+    inactive_result=preview_priority(ready,fields([spell(101,1,cooldown_ready=True)]),5.1)
+    assert active_result['status']=='CANDIDATE' and active_result['candidate']['spellID']==101
+    assert inactive_result['status']=='CANDIDATE' and inactive_result['candidate']['spellID']==101
+    assert active_result['rows'][0]['result'] is True
+    assert inactive_result['rows'][0]['result'] is True
+    assert preview_priority(cooling,fields([spell(101,1,cooldown_ready=True)]),5.1)['status']=='NO_CANDIDATE'
+    assert preview_priority(ready,fields([spell(101,1,cooldown_ready=False)]),5.1)['status']=='NO_CANDIDATE'

@@ -75,6 +75,36 @@ def test_global_dispatch_toggle_starts_and_stops_the_selected_plan(app,tmp_path)
     assert w.dispatch_toggle.text()=='启动列表循环派发'
     w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
 
+def test_unresolved_attempt_does_not_block_priority_readiness(app,tmp_path):
+    import copy
+    from maintenance_journal import PendingJournal
+    from types import SimpleNamespace
+    w=Workbench(tmp_path,observe=False)
+    w.maintenance_journal=PendingJournal(tmp_path/'pending.json')
+    rows={1:{'spellID':10157,'enabled':True}}
+    saved={'apl':{'custom':{'MAGE':{'single':rows}}},
+           'selectedPlans':{'apl':'single'},'enabledPlans':{'apl':{'single':True}}}
+    w.workspace.data=copy.deepcopy(saved); w.workspace.saved=copy.deepcopy(saved); w.current_class='MAGE'
+    w.selected=('优先级推荐','MAGE:base','single',rows)
+    decision=SimpleNamespace(spell_id=10157,token=6,session=3,tick=12,observed_at=10.0,
+        control_revision=4,row_index=1,source='priority',event_baseline=81)
+    assert w.maintenance_journal.seal(decision,'old-request')
+    assert w.maintenance_journal.mark_input_calling('old-request')
+    assert w.maintenance_journal.exists()
+    w.sync_dispatch_toggle()
+    assert w._dispatch_start_readiness()[0] is True
+    assert w.dispatch_toggle.isEnabled()
+    assert w.dispatch_toggle.text()=='启动优先级派发'
+    # 同一条未知记录仍继续保护列表循环入口。
+    sequence_rows={1:{'spellID':10157,'enabled':True}}
+    w.workspace.data['classProfiles']={'MAGE:base':{'single':sequence_rows}}
+    w.workspace.data['selectedPlans']['manual']='single'
+    w.workspace.data['enabledPlans']['manual']={'single':True}
+    w.workspace.saved=copy.deepcopy(w.workspace.data)
+    w.selected=('列表循环','MAGE:base','single',sequence_rows); w.sync_dispatch_toggle()
+    assert not w._dispatch_start_readiness()[0]
+    w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
+
 def test_priority_single_attempt_observes_exact_cast_identity_but_keeps_lock(app,tmp_path):
     from types import SimpleNamespace
     from receipt_matcher import Attempt
@@ -104,6 +134,38 @@ def test_priority_single_attempt_observes_exact_cast_identity_but_keeps_lock(app
     assert any(event[0]=='priority_receipt_state' for event in w.priority_audit.events)
     w.protection=None; w.workspace.saved=w.workspace.data; w.close()
 
+def test_priority_success_receipt_reassesses_on_formal_sample_interval(app,tmp_path):
+    import copy
+    import time
+    from types import SimpleNamespace
+    from receipt_matcher import Attempt, ReceiptMatcher
+    class Audit:
+        error=None; stopped=False
+        def write(self,name,**data): return True
+    class Journal:
+        def resolve(self,*args): return True
+        def exists(self): return False
+    w=Workbench(tmp_path,observe=False)
+    rows={1:{'spellID':10157}}
+    w.priority_active=True; w.dispatch_kind='priority'; w.priority_config=('MAGE','single',rows)
+    w.selected=('优先级推荐','MAGE:base','single',rows)
+    w.priority_run.phase='LOCKED'; w.priority_run.attempted=True
+    w.priority_run.attempted_spell_id=10157; w.priority_run.attempted_row_index=1
+    w.priority_input_sent=True; w.priority_request_id='request-1'; w.priority_receipt_epoch=4
+    w.priority_receipt=ReceiptMatcher(); assert w.priority_receipt.begin(Attempt('request-1',7,10,10157,100.0))
+    w.priority_audit=Audit(); w.maintenance_journal=Journal()
+    w.protection=SimpleNamespace(guard=SimpleNamespace(epoch=lambda:4),started=True)
+    start={'序号':11,'类型':3,'技能ID':10157,'施法身份':5}
+    success={'序号':12,'类型':8,'技能ID':10157,'施法身份':5}
+    fields={'采集帧身份':{'session':7},'施法事件观察':{'身份版本':2,'序号':11,'事件':[start]}}
+    w.tick_priority(fields,[])
+    fields['施法事件观察']={'身份版本':2,'序号':12,'事件':[start,success]}
+    w.tick_priority(fields,[])
+    assert w.priority_retry_at is not None
+    assert 0 < w.priority_retry_at-time.monotonic() <= 0.05
+    assert '上次尝试成功' in w.priority_status.text() and '50 毫秒' in w.priority_status.text()
+    w.protection=None; w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
+
 def test_priority_ambiguous_receipt_logs_public_event_identity_without_resending(app,tmp_path):
     from types import SimpleNamespace
     from maintenance_dispatch import SingleAttempt
@@ -127,16 +189,61 @@ def test_priority_ambiguous_receipt_logs_public_event_identity_without_resending
     fields={'采集帧身份':{'session':7},'施法事件观察':{'身份版本':2,'序号':11,'事件':[terminal]}}
     w.tick_priority(fields,[])
     assert w.priority_receipt.state=='AMBIGUOUS'
+    assert w.priority_active
     assert w.priority_run.phase=='LOCKED' and w.priority_run.external_call_started
     state=next(data for name,data in w.priority_audit.events if name=='priority_receipt_state')
     assert state['receipt_failure_code']=='TERMINAL_WITHOUT_MATCHED_START'
     assert state['receipt_observed_events']==[{'sequence':11,'kind':8,'spellID':10157,'castToken':9}]
-    assert any(name=='priority_attempt_unconfirmed' for name,_ in w.priority_audit.events)
+    assert not any(name=='priority_attempt_unconfirmed' for name,_ in w.priority_audit.events)
     count=len(w.priority_audit.events); w.tick_priority(fields,[])
     assert len(w.priority_audit.events)==count
     w.protection=None; w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
 
-def test_priority_failed_terminal_without_start_clears_lock_and_falls_through(app,tmp_path,monkeypatch):
+def test_priority_ambiguous_retry_requires_idle_frame_and_released_input(app,tmp_path):
+    import time
+    from types import SimpleNamespace
+    from maintenance_dispatch import SingleAttempt
+    from receipt_matcher import Attempt, ReceiptMatcher
+    class Audit:
+        error=None; stopped=False
+        def __init__(self): self.events=[]
+        def write(self,name,**data): self.events.append((name,data)); return True
+    class Journal:
+        def exists(self): return False
+        def __init__(self): self.resolutions=[]
+        def resolve(self,*args): self.resolutions.append(args); return False
+    rows={1:{'spellID':10157,'enabled':True}}
+    w=Workbench(tmp_path,observe=False)
+    w.dispatch_kind='priority'; w.priority_active=True; w.priority_input_sent=True
+    w.priority_config=('MAGE','single',rows)
+    w.selected=('优先级推荐','MAGE:base','single',rows)
+    w.priority_run=SingleAttempt(); w.priority_run.phase='LOCKED'; w.priority_run.attempted=True
+    w.priority_run.attempted_spell_id=10157; w.priority_run.attempted_row_index=1
+    w.priority_run.external_call_started=True; w.priority_row_index=1
+    w.priority_request_id='request-1'
+    w.priority_receipt=ReceiptMatcher()
+    assert w.priority_receipt.begin(Attempt('request-1',7,10,10157,time.monotonic()-1.0))
+    w.priority_receipt._ambiguous('MANUAL_INPUT_CHANGED','人工输入期间回执变为未知')
+    w.priority_audit=Audit(); w.maintenance_journal=Journal()
+    protection=SimpleNamespace(preflight=lambda binding:(object(),'保护检查通过'))
+    w.protection=protection
+    stamp=time.monotonic()
+    fields={'采集帧身份':{'session':7,'tick':20,'observed_at':stamp},'施法':0,
+            '动作目录':[{'kind':'spell','id':10157,'key':6}]}
+    assert w._no_start_retry_block(fields,None) is None
+    protection.preflight=lambda binding:(None,'人工按键仍按住')
+    assert w._no_start_retry_block(fields,None).startswith('WAIT：输入保护暂不放行')
+    protection.preflight=lambda binding:(object(),'保护检查通过')
+    assert w.retry_after_no_start_timeout(fields,None)
+    assert w.priority_active and not w.priority_input_sent and w.priority_run.phase=='ARMED'
+    assert w.maintenance_journal.resolutions==[]
+    event=next(data for name,data in w.priority_audit.events if name=='priority_attempt_retry_uncertain')
+    assert event['no_start_claim'] is False
+    assert event['basis']=='FRESH_AP_IDLE_AND_INPUT_PREFLIGHT_CLEAR'
+    w.priority_active=False; w.protection=None
+    w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
+
+def test_priority_failed_terminal_without_start_retries_same_top_candidate(app,tmp_path,monkeypatch):
     import time
     from types import SimpleNamespace
     import qt_prototype.workbench as module
@@ -169,8 +276,8 @@ def test_priority_failed_terminal_without_start_clears_lock_and_falls_through(ap
     assert w.maintenance_journal.resolutions[0][0:2]==('request-1','FAILED')
     assert w.maintenance_journal.resolutions[0][2]['basis']=='PUBLIC_FAILED_TERMINAL_WITHOUT_START'
     assert w.priority_active and w.priority_run.phase=='ARMED'
-    assert w.priority_failed_rows=={1}
     assert w.priority_retry_at is not None
+    assert 0 < w.priority_retry_at-time.monotonic() <= 0.15
     assert not any(name=='priority_attempt_unconfirmed' for name,_ in w.priority_audit.events)
     stamp=time.monotonic()
     actions=[{'kind':'spell','id':101,'key':1,'learned':True,
@@ -188,8 +295,8 @@ def test_priority_failed_terminal_without_start_clears_lock_and_falls_through(ap
         return None,'离线回退候选检查'
     monkeypatch.setattr(module,'attempt_once',fake_attempt)
     w.tick_priority(fields,actions)
-    assert attempted==[2]
-    w.priority_active=False; w.priority_run.stop(); w.priority_failed_rows.clear(); w.protection=None
+    assert attempted==[1]
+    w.priority_active=False; w.priority_run.stop(); w.protection=None
     w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
 
 def test_pending_input_lock_shows_visible_review_action(app,tmp_path):
@@ -328,7 +435,7 @@ def test_cdm_condition_picker_does_not_assume_missing_enabled_state(app,monkeypa
     editor._select_cdm_entry(1)
     assert not saved and '重复的完全相同 CDM 身份' in editor.message.text()
 
-def test_unverified_aura_spellid_cannot_be_added_but_old_identity_is_preserved(app,monkeypatch):
+def test_any_positive_aura_spellid_can_be_added_and_old_identity_is_preserved(app,monkeypatch):
     from PySide6.QtWidgets import QMessageBox
     from qt_prototype.inline_condition import InlineCondition
     warnings=[]; monkeypatch.setattr(QMessageBox,'warning',lambda *args,**kwargs:warnings.append(args))
@@ -336,11 +443,11 @@ def test_unverified_aura_spellid_cannot_be_added_but_old_identity_is_preserved(a
     dialog.kind.setCurrentIndex(dialog.kind.findData('auraPresence'))
     dialog.value.setCurrentIndex(dialog.value.findData(False)); dialog.identity.setText('999999')
     dialog.accept_checked()
-    assert dialog.result_condition is None and warnings
+    assert dialog.result_condition=={'kind':'auraPresence','value':False,'spellID':999999}
     saved=[]; editor=InlineCondition({'kind':'auraPresence','value':False,'spellID':10157},saved.append,
                                     mode='priority',class_token='MAGE')
     editor.identity.setText('999999'); editor.apply()
-    assert not saved and '仅支持新建已验证的光环 SpellID' in editor.message.text()
+    assert saved==[{'kind':'auraPresence','value':False,'spellID':999999}]
     legacy=ConditionDialog(None,{'kind':'auraPresence','value':False,'spellID':999999},
                            mode='priority',class_token='MAGE')
     legacy.accept_checked()
@@ -418,14 +525,14 @@ def test_condition_picker_search_groups_cover_every_supported_condition():
     assert '公开' in dialog.description.text()
 
 
-def test_verified_native_visual_aura_condition_is_selectable_and_editable(app):
+def test_native_visual_aura_condition_accepts_arbitrary_identity_and_is_editable(app):
     from PySide6.QtWidgets import QLabel
     from qt_prototype.condition_dialog import ConditionDialog
     from qt_prototype.inline_condition import InlineCondition
     new_dialog=ConditionDialog(None)
     assert new_dialog.kind.findData('auraPresence')>=0
     new_dialog.kind.setCurrentIndex(new_dialog.kind.findData('auraPresence'))
-    assert '10157' in new_dialog.description.text() and '22783' in new_dialog.description.text()
+    assert '任意正整数 SpellID' in new_dialog.description.text()
     dialog=ConditionDialog(None,{'kind':'auraPresence','value':False,'spellID':10157})
     assert dialog.kind.currentData()=='auraPresence'
     assert not dialog.kind.isEnabled() and 'NATIVE_VISUAL' in dialog.description.text()
@@ -999,7 +1106,9 @@ def test_qt_priority_continues_only_after_exact_cast_terminal(app,tmp_path,monke
         else:
             assert w.priority_trigger_policy.combat_consumed.get(('priority',1))==(1 if terminal_kind==8 else None)
     else:
-        assert not w.priority_active and w.priority_run.phase=='LOCKED'
+        assert w.priority_active and w.priority_run.phase=='LOCKED'
+        assert w.priority_input_sent and w.priority_receipt.state=='AMBIGUOUS'
+        assert w.priority_receipt.failure_code=='MANUAL_INPUT_CHANGED'
         assert w.maintenance_journal.exists() and not w.maintenance_journal.resolved
         assert ('priority',1) not in w.priority_trigger_policy.consumed
         assert ('priority',1) not in w.priority_trigger_policy.combat_consumed
