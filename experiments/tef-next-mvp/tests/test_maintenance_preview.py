@@ -4,7 +4,9 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tek_next'))
 from maintenance_preview import evaluate_row, preview, aura_presence_state
 
 def row(mode,kind,value=False):
-    return {'spellID':10157,'strategies':{1:{'mode':mode,'conditions':{1:{'kind':kind,'value':value}}}}}
+    condition={'kind':kind,'value':value}
+    if kind in ('cdmBuff','cdmCooldown'): condition['spellID']=10157
+    return {'spellID':10157,'strategies':{1:{'mode':mode,'conditions':{1:condition}}}}
 
 def test_cdm_missing_is_unknown_not_absent():
     result,reason=evaluate_row(row('use','cdmBuff'),{})
@@ -34,7 +36,8 @@ def test_unknown_strategy_fields_never_become_eligible():
     assert evaluate_row(r,{'combat':True})[0] is None
 
 def test_native_aura_observation_keeps_readonly_quality_and_freshness():
-    visual=[{'spellID':10157,'condition':'presence','value':False,'source':'NATIVE_VISUAL',
+    visual=[{'spellID':10157,'condition':'presence','unit':'player','filter':'HELPFUL','enabled':True,
+             'reason_code':9,'value':False,'source':'NATIVE_VISUAL',
              'quality':'OBSERVATION_ONLY','observed_at':10.0}]
     observed=aura_presence_state(visual,10.2)[10157]
     assert observed['value'] is False and observed['source']=='NATIVE_VISUAL'
@@ -52,7 +55,9 @@ def test_cdm_strategy_uses_fresh_exact_unambiguous_observation():
     assert evaluate_row(row('use','cdmBuff'),cdm_state([dict(record,quality='NATIVE_VISUAL')],10.2))[0] is None
     assert evaluate_row(row('use','cdmBuff'),cdm_state([dict(record,quality='UNKNOWN')],10.2))[0] is None
     assert evaluate_row(row('use','cdmBuff'),cdm_state([dict(record,enabled=False)],10.2))[0] is None
-    assert evaluate_row(row('use','cdmBuff'),cdm_state([dict(record,value=True,quality='NATIVE_VISUAL')],10.2))[0] is False
+    assert evaluate_row(row('use','cdmBuff'),cdm_state([dict(record,value=True,quality='NATIVE_VISUAL')],10.2))[0] is None
+    native=cdm_state([dict(record,value=True,quality='NATIVE_VISUAL',reason=8)],10.2,allow_native_visual=True)
+    assert evaluate_row(row('use','cdmBuff'),native)[0] is False
 
 def test_cdm_cooldown_identity_is_independent_from_dispatched_spell():
     from maintenance_preview import cdm_state

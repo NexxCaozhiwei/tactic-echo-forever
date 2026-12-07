@@ -75,13 +75,26 @@ def test_additional_boolean_conditions_match_original(kind,value,original):
     py={'in_range':{10157:value},'learned':{10157:value},'succeeded':{10157:value}}
     assert condition({'kind':kind,'value':True,'spellID':10157},{'spellID':10157},py)[0] is actual
 
-@pytest.mark.parametrize('kind,value',[('enemies',0),('enemies',3),('enemies',None),('comboPoints',0),('comboPoints',3),('comboPoints',11),('comboPoints',None)])
+@pytest.mark.parametrize('kind,value',[('enemies',0),('enemies',3),('enemies',None)])
 def test_bounded_public_counts_match_original(kind,value,original):
     lua,custom=original
     state=lua.table_from({'actions':lua.table(),'enemy_count':value,'classToken':'ROGUE','comboPointProbe':lua.table_from({'value':value})})
     row=lua.table_from({'spellID':10157}); c=lua.table_from({'kind':kind,'min':1,'max':5})
     actual=custom.StrategyCondition(custom,state,row,1,c)
     assert condition({'kind':kind,'min':1,'max':5},{'spellID':10157},{'enemy_count':value,'combo_points':value,'class_token':'ROGUE'})[0] is actual
+
+@pytest.mark.parametrize('kind,value',[('comboPoints',0),('comboPoints',3),('comboPoints',11),('comboPoints',None)])
+def test_unmapped_combo_points_do_not_inherit_original_value_without_public_ap_source(kind,value,original):
+    lua,custom=original
+    state=lua.table_from({'actions':lua.table(),'classToken':'ROGUE',
+                          'comboPointProbe':lua.table_from({'value':value})})
+    legacy=custom.StrategyCondition(custom,state,lua.table_from({'spellID':10157}),1,
+                                    lua.table_from({'kind':'comboPoints','min':1,'max':5}))
+    result,reason=condition({'kind':'comboPoints','min':1,'max':5},{'spellID':10157},
+                            {'combo_points':value,'class_token':'ROGUE'})
+    assert result is None and '没有接入公开 AP 字段' in reason
+    if type(value) is int and 0<=value<=10:
+        assert type(legacy) is bool  # 原版有运行时 API；当前 Format 10 尚无公开字段映射
 
 @pytest.mark.parametrize('target',['enemy','friendly',None,False])
 def test_target_type_matches_original(target,original):
@@ -100,13 +113,17 @@ def test_distance_bounds_match_original(op,distance,low,high,original):
     assert condition({'kind':'distance','op':op,'threshold':10},{'spellID':10157},{'distance':distance,'distance_low':low,'distance_high':high})[0] is actual
 
 @pytest.mark.parametrize('value',[None,0,2,4])
-def test_arcane_stacks_match_original(value,original):
+def test_unmapped_arcane_stacks_do_not_inherit_original_value_without_public_ap_source(value,original):
     lua,custom=original
     engine=lua.table_from({'ArcaneBlastStacks':lua.eval('function(self) return self.value end'),'value':value})
     state=lua.table_from({'actions':lua.table(),'engine':engine})
     c=lua.table_from({'kind':'arcaneBlastStacks','min':1,'max':3})
     actual=custom.StrategyCondition(custom,state,lua.table_from({'spellID':10157}),1,c)
-    assert condition({'kind':'arcaneBlastStacks','min':1,'max':3},{'spellID':10157},{'arcane_blast_stacks':value})[0] is actual
+    result,reason=condition({'kind':'arcaneBlastStacks','min':1,'max':3},{'spellID':10157},
+                            {'arcane_blast_stacks':value,'class_token':'MAGE'})
+    assert result is None and '没有接入公开 AP 字段' in reason
+    if value in (0,2,4):
+        assert type(actual) is bool  # 原版有运行时 API；当前 Format 10 尚无公开字段映射
 
 @pytest.mark.parametrize('mode',['use','skip'])
 @pytest.mark.parametrize('ready',[True,False,None])
@@ -126,9 +143,11 @@ def test_enemy_bounds_match_original(kind,low,high,original):
     lua,custom=original
     record={'state':'PUBLIC_BOUNDS','lower':low,'upper':high}
     state=lua.table_from({'actions':lua.table(),'nearbyEnemies':lua.table_from({10:lua.table_from(record)})})
-    c={'kind':kind,'min':2,'max':3}
+    c={'kind':kind,'min':2,'max':3,'radius':10}
     actual=custom.StrategyCondition(custom,state,lua.table_from({'spellID':10157}),1,lua.table_from(c))
-    assert condition(c,{'spellID':10157},{'nearby_enemies':{10:record}})[0] is actual
+    result,_=evaluate_row({'spellID':10157,'strategies':{1:{'mode':'use','conditions':{1:c}}}},
+                          {'nearby_enemies':{10:record}})
+    assert result is actual
 
 @pytest.mark.parametrize('control',['any','stun','fear','confuse'])
 @pytest.mark.parametrize('types,complete',[({},True),({},False),({'STUN':True},True),({'FEAR':True},False)])

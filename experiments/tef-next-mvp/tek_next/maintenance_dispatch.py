@@ -7,10 +7,10 @@ from strategy_preview import action_public_state, public_state as format10_publi
 from plan_model import sequence
 from binding_codes import binding_from_token
 from tek.src.input_planner import plan_binding
+from condition_capabilities import CLASS_IDS, MAINTENANCE_SUPPORTED_CLASSES
 
 ALLOWED_FIELDS={'spellID','enabled','activity','behavior','distanceOp','cdmState','moving','cdmKind','experimentalEnemies','strategies','targetMode','name','matchIDs'}
 ALLOWED_BEHAVIOR={'emergency','after','trigger','preemptChannel','preempt','scope'}
-CLASS_IDS={'WARRIOR':1,'PALADIN':2,'HUNTER':3,'ROGUE':4,'PRIEST':5,'DEATHKNIGHT':6,'SHAMAN':7,'MAGE':8,'WARLOCK':9,'MONK':10,'DRUID':11,'DEMONHUNTER':12,'EVOKER':13}
 def arcane_only_config(config):
     if not isinstance(config,dict): raise ValueError('法师增益配置未知')
     rows=sequence(config.get('rows'),16)
@@ -107,8 +107,8 @@ class SingleAttempt:
         self.rows=None; self.phase='STOPPED'; self.reason='未启用'; self.attempted=False; self.attempted_spell_id=None; self.attempted_row_index=None; self.external_call_started=False; self.diagnostic=None; self.source='maintenance'; self.class_token='MAGE'; self.sequence_index=None; self.sequence_context_rows=[]; self.sequence_target_generation=None; self.sequence_event_sequence=None
     def arm(self,config,class_token):
         if self.attempted: self.reason='本次进程已有在途尝试，缺少精确回执'; return False
-        if class_token!='MAGE' or not isinstance(config,dict) or config.get('enabled') is not True:
-            self.reason='仅支持法师且须明确启用增益维护'; return False
+        if class_token not in MAINTENANCE_SUPPORTED_CLASSES or not isinstance(config,dict) or config.get('enabled') is not True:
+            self.reason='当前仅支持法师增益维护且须明确启用'; return False
         try: rows=sequence(config.get('rows'),16)
         except ValueError: self.reason='增益列表无效'; return False
         self.rows=copy.deepcopy(rows); self.source='maintenance'; self.class_token='MAGE'; self.phase='ARMED'; self.reason='等待有效观察'; return True
@@ -200,7 +200,8 @@ class SingleAttempt:
                 self.reason='观察配置尚未完整接收'; return None
         allow_native_cdm=self.source in ('priority','sequence')
         allow_native_aura=self.source in ('priority','sequence')
-        state=format10_public_state(fields,now,allow_native_cdm=allow_native_cdm,
+        evaluation_mode='maintenance' if self.source=='maintenance' else 'list' if self.source=='sequence' else 'priority'
+        state=format10_public_state(fields,now,mode=evaluation_mode,allow_native_cdm=allow_native_cdm,
                                     allow_native_aura=allow_native_aura)
         if state is None:
             self.reason='Format 10 公开状态帧无效或过期'; return None

@@ -132,7 +132,7 @@ def test_maintenance_preview_labels_visual_observation_without_using_it(tmp_path
         app.refresh_plans(); app.tree.selection_set('0'); app.select_plan()
         app.observed_fields={}; app.observer.visual_observations=({'spellID':10157,'condition':'presence','value':False,'quality':'NATIVE_VISUAL'},)
         app.update_maintenance_preview(); text=app.diag_text.cget('text')
-        assert '公开状态未知' in text and '光环 10157：不存在（NATIVE_VISUAL，仅观察）' in text
+        assert 'CDM 条件观察身份未知' in text and '光环 10157：不存在（NATIVE_VISUAL，仅观察）' in text
     finally: root.destroy()
 
 def test_observed_skill_can_be_added_but_item_is_not_converted(tmp_path,tk_session,monkeypatch):

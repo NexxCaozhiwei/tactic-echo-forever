@@ -71,7 +71,7 @@ def test_priority_accepts_only_explicitly_native_reason8_cdm_observation():
 
     # 普通公开状态消费者不接收观察级染色；明确授权的优先级路径保留 NATIVE_VISUAL 来源。
     assert public_state(observed,5.1)['cdm_identity']=={}
-    native_state=public_state(observed,5.1,allow_native_cdm=True)
+    native_state=public_state(observed,5.1,mode='priority',allow_native_cdm=True)
     assert native_state['cdm_identity_quality']=={(2,400647):'NATIVE_VISUAL'}
     assert observed['配置观察'][0]['quality']=='OBSERVATION_ONLY'
     result=preview_priority(rows,observed,5.1)
@@ -94,6 +94,9 @@ def test_single_and_full_priority_preview_share_public_exact_cdm_identity():
     observed=fields([spell(101,1)])
     observed['CDM观察']=[{'slot':1,'enabled':True,'category':2,'spellID':None,'cooldownID':199349,
                           'value':False,'source':'PUBLIC','quality':'PUBLIC'}]
+    observed['配置观察质量']='VALID'; observed['配置观察诊断']={'revision':2,'total':1}
+    observed['配置观察']=[{'index':1,'revision':2,'kind':'cdm','enabled':True,'flags':2,
+                           'spellID':None,'cooldownID':199349,'value':False,'quality':'PUBLIC','observed_at':5.0}]
     assert preview_row(row,observed,5.1)==(True,'策略满足；仍需资格、优先级与运行门禁')
     result=preview_priority({1:row},observed,5.1)
     assert result['status']=='CANDIDATE' and result['candidate']['index']==1

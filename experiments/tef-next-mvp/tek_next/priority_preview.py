@@ -34,7 +34,7 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
     """结合公开状态及显式授权的已验证 CDM／光环原生颜色，返回优先级首个候选。"""
     try: rows=sequence(rows,16)
     except ValueError: return {'status':'UNKNOWN','reason':'优先级列表格式未知','candidate':None,'rows':[]}
-    state=public_state(fields,now,allow_native_cdm=True,allow_native_aura=True)
+    state=public_state(fields,now,mode='priority',allow_native_cdm=True,allow_native_aura=True)
     if state is None: return {'status':'UNKNOWN','reason':'等待有效且新鲜的 Format 10 公开帧','candidate':None,'rows':[]}
     if not isinstance(fields,dict): return {'status':'UNKNOWN','reason':'观察字段未知','candidate':None,'rows':[]}
     state['read_only']=True; state['engine_available']=False

@@ -1,10 +1,11 @@
 """与原版 Custom.CleanStrategies 对照的离线条件校验。"""
 import math
 import copy
+from condition_capabilities import CONDITION_CAPABILITIES, supported_kinds
 
-KINDS={'arcaneBlastStacks','comboPoints','lossOfControl','usable','range','distance','moving','enemies','cdmCooldown','cdmBuff','auraPresence','cooldown','combat','targetType','learned','succeeded','cdmStacks','rangedEnemies','nearbyEnemies','internalCooldown'}
+KINDS=set(supported_kinds())
 FIELDS={'kind','value','min','max','spellID','cdmSpellID','cooldownID','cdmCategory','op','threshold','target','radius','control'}
-RANGES={'arcaneBlastStacks':4,'comboPoints':10,'distance':2000,'enemies':40,'rangedEnemies':40,'cdmStacks':255,'nearbyEnemies':40}
+RANGES={kind:item['limits'] for kind,item in CONDITION_CAPABILITIES.items() if item['limits'] is not None}
 
 def _number(v): return type(v) in (int,float) and math.isfinite(v)
 

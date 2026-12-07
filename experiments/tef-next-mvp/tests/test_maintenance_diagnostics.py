@@ -15,6 +15,12 @@ def fields():
             'slot': 1, 'enabled': True, 'category': 2, 'spellID': 10157,
             'cooldownID': 199349, 'value': False, 'source': 'PUBLIC', 'quality': 'PUBLIC',
         }],
+        '配置观察质量': 'VALID',
+        '配置观察诊断': {'revision': 1, 'total': 1},
+        '配置观察': [{
+            'index': 1, 'revision': 1, 'kind': 'cdm', 'enabled': True,
+            'flags': 2, 'spellID': 10157, 'cooldownID': 199349,
+        }],
         '动作目录': [{'kind': 'spell', 'id': 10157, 'key': 6, 'learned': True}],
     }
 
@@ -76,3 +82,13 @@ def test_trace_keeps_native_aura_observation_out_of_strategy_state():
     assert '仅供观察' in report['rows'][0]['strategy_reason']
     assert report['priority']['status']=='UNKNOWN'
     assert '不能安全跳过' in report['priority']['reason']
+
+def test_trace_uses_same_local_cast_history_as_maintenance_preview():
+    observed=fields(); observed['观察帧时间']=10.0
+    config={'enabled':True,'rows':{1:{'spellID':10157,'strategies':{
+        1:{'mode':'use','conditions':{1:{'kind':'internalCooldown','threshold':3}}}}}}}
+    unknown=trace_maintenance(config,'MAGE',observed,10.1)
+    assert unknown['rows'][0]['strategy_result'] is None
+    ready=trace_maintenance(config,'MAGE',observed,10.1,
+                            runtime_state={'internal_cooldown_ready':{(10157,3):True}})
+    assert ready['rows'][0]['strategy_result'] is True

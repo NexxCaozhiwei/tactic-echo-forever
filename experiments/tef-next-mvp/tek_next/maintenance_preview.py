@@ -1,10 +1,11 @@
 """增益维护只读预览：缺乏公开证据时保留未知，不执行输入。"""
 from plan_model import sequence
 from strategy_validation import clean_condition
+from condition_capabilities import CONDITION_CAPABILITIES, VERIFIED_AURAS
 import math
 
 # 此映射仅用于显式的光环存在性实验，不改写原版 CDM 策略语义。
-VERIFIED_AURAS={10157,22783}
+VERIFIED_AURAS=set(VERIFIED_AURAS)
 
 def cdm_state(records,now,expected_total=None,*,public_only=False,allow_native_visual=False):
     """按精确分类／冷却 ID读取 CDM；原生颜色仅在调用方显式授权时进入策略。"""
@@ -91,6 +92,44 @@ def _and(values):
     if False in values: return False
     return None if None in values else True
 
+def _configured_cdm_dependency(c,state):
+    """Format 10 状态必须对应唯一、启用的 TEFN CDM 配置项。"""
+    if state.get('source')!='format10_observed_conditions': return None
+    if state.get('configured_cdm_valid') is not True:
+        return 'CDM 依赖未满足：TEFN 观察配置分页缺失、过期或不完整'
+    configured=state.get('configured_cdm_entries')
+    if not isinstance(configured,(list,tuple)):
+        return 'CDM 依赖未满足：TEFN 配置身份未知'
+    kind=c.get('kind'); allowed=(2,3) if kind=='cdmBuff' else (0,1)
+    cooldown=c.get('cooldownID'); category=c.get('cdmCategory')
+    tooltip=c.get('cdmSpellID'); legacy=c.get('spellID')
+    matches=[]; disabled=[]
+    for item in configured:
+        if not isinstance(item,dict) or item.get('kind')!='cdm': continue
+        item_category=item.get('flags',item.get('category'))
+        item_cooldown=item.get('cooldownID'); item_spell=item.get('spellID')
+        if type(item_category) is not int or type(item_cooldown) is not int:
+            continue
+        if item_spell is not None and type(item_spell) is not int:
+            continue
+        if item_category not in allowed: continue
+        matched=False
+        if cooldown is not None:
+            matched=item_category==category and item_cooldown==cooldown
+            if matched and tooltip is not None: matched=item_spell==tooltip
+        elif tooltip is not None:
+            matched=item_spell==tooltip
+        elif legacy is not None:
+            matched=(item_spell==legacy or (item_spell is None and item_cooldown==legacy))
+        if not matched: continue
+        (matches if item.get('enabled') is True else disabled).append(item)
+    if len(matches)>1:
+        return 'CDM 依赖未满足：TEFN 存在重复的分类／冷却 ID 配置'
+    if not matches:
+        if disabled: return 'CDM 依赖未满足：对应 TEFN CDM 观察项已停用'
+        return 'CDM 依赖未满足：TEFN 未配置唯一匹配的已启用观察项'
+    return None
+
 def distance_compare(state,op,threshold):
     if op=='any': return True
     if type(threshold) not in (int,float) or not math.isfinite(threshold): return None
@@ -109,6 +148,20 @@ def distance_compare(state,op,threshold):
 
 def condition(c, row, state):
     kind=c.get('kind'); value=None
+    capability=CONDITION_CAPABILITIES.get(kind)
+    if capability is None: return None,'未登记的策略条件：'+str(kind)
+    if capability['classes']:
+        class_token=state.get('class_token')
+        if class_token is None:
+            return None,'职业身份未知，不能确认该条件适用于当前角色'
+        if class_token not in capability['classes']:
+            return None,'职业限制：该条件仅适用于 '+'、'.join(capability['classes'])
+    if capability['status'] in ('UNSUPPORTED','LEGACY'):
+        return None,capability['reason'] or ('条件尚未实现：'+str(kind))
+    mode=state.get('evaluation_mode')
+    if mode and mode not in capability['modes']:
+        if kind=='auraPresence': return None,'光环来源 NATIVE_VISUAL／OBSERVATION_ONLY；当前模式不消费该观察（仅供观察）'
+        return None,'当前模式未接入该条件：'+str(kind)
     if kind=='internalCooldown':
         threshold=c.get('threshold'); values=state.get('internal_cooldown_ready',{})
         value=values.get((row.get('spellID'),threshold)) if isinstance(values,dict) and type(threshold) in (int,float) else None
@@ -139,10 +192,12 @@ def condition(c, row, state):
         value=_bool(state.get(kind,{}).get(c.get('spellID') or row.get('spellID')))
     elif kind=='auraPresence':
         if state.get('allow_native_aura') is not True:
-            return None,'auraPresence 来源为原生视觉，仅供观察；当前运行路径未获实验策略授权'
+            return None,'auraPresence 来源为 NATIVE_VISUAL／OBSERVATION_ONLY，仅供观察；当前运行路径未获实验策略授权'
         sid=c.get('spellID')
         if type(sid) is not int or sid<=0:
             return None,'光环条件必须指定独立的观察 SpellID；不会用派发技能 ID 推断'
+        if sid not in capability['values']:
+            return None,'光环 SpellID 未列入已验证公开观察映射；当前保持 UNKNOWN'
         record=state.get('aura_presence',{}).get(sid)
         if not isinstance(record,dict):
             return None,'光环 NATIVE_VISUAL 状态未知：没有唯一且启用的观察槽'
@@ -167,7 +222,11 @@ def condition(c, row, state):
             result=_and([lower,upper])
         return result,'' if result is not None else '公开状态未知：distance'
     elif kind in ('nearbyEnemies','rangedEnemies'):
-        records=state.get('nearby_enemies',{}); record=records.get(c.get('radius') or 10) if isinstance(records,dict) else None
+        radius=c.get('radius') or 10
+        if radius not in CONDITION_CAPABILITIES['nearbyEnemies']['radius_options']:
+            return None,'公开观察未提供 %s 码半径计数；仅支持 %s 码' % (
+                radius,'、'.join(str(value) for value in CONDITION_CAPABILITIES['nearbyEnemies']['radius_options']))
+        records=state.get('nearby_enemies',{}); record=records.get(radius) if isinstance(records,dict) else None
         if not isinstance(record,dict) or record.get('state')!='PUBLIC_BOUNDS': return None,'公开状态未知：'+kind
         low,high,minimum,maximum=record.get('lower'),record.get('upper'),c.get('min'),c.get('max')
         if any(type(v) not in (int,float) or not math.isfinite(v) for v in (low,high)) or low<0 or high>40 or low>high or any(v is not None and (type(v) not in (int,float) or not math.isfinite(v)) for v in (minimum,maximum)):
@@ -184,6 +243,8 @@ def condition(c, row, state):
         if any(v is not None and (type(v) not in (int,float) or not math.isfinite(v)) for v in (low,high)): return None,'条件参数无效：'+kind
         return (low is None or value>=low) and (high is None or value<=high),''
     elif kind in ('cdmBuff','cdmCooldown'):
+        dependency_reason=_configured_cdm_dependency(c,state)
+        if dependency_reason: return None,dependency_reason
         key='cdm_buff' if kind=='cdmBuff' else 'cdm_cooldown'
         quality=None; unknown_reason=None
         if c.get('cooldownID') is not None:
@@ -214,7 +275,7 @@ def condition(c, row, state):
         else:
             observed_id=c.get('spellID')
             if observed_id is None:
-                return None,'CDM 条件未指定观察身份；不会用当前派发技能 ID 推断'
+                return None,'CDM 条件观察身份未知：未指定观察身份，不会用当前派发技能 ID 推断'
             if observed_id not in state.get(key,{}):
                 allowed=(2,3) if kind=='cdmBuff' else (0,1)
                 matches=[identity for identity in state.get('cdm_identity',{})
@@ -283,15 +344,21 @@ def evaluate_row(row,state):
         for c in conditions.values():
             if not isinstance(c,dict): return None,'条件格式未知'
             if c.get('kind')=='internalCooldown': continue
-            result,reason=condition(c,row,state); results.append(result)
+            try:
+                normalized=clean_condition(c)
+            except (ValueError,TypeError):
+                return None,'条件配置无效'
+            result,reason=condition(normalized,row,state); results.append(result)
             if reason: reasons.append(reason)
         if results: (use if strategy['mode']=='use' else skip).append(_and(results))
-    source_detail='；'.join(sorted(set(reason for reason in reasons if reason.startswith('CDM 来源 '))))
+    source_reasons={reason for reason in reasons if reason.startswith(('CDM 来源 ','光环来源 '))}
+    source_detail='；'.join(sorted(source_reasons))
     suffix='；'+source_detail if source_detail else ''
     if True in skip: return False,'跳过策略满足'+suffix
     if False in use: return False,'使用策略未满足'+suffix
     if None in skip or None in use:
-        unknown_reason=next((reason for reason in reasons if not reason.startswith('CDM 来源 ')),'策略状态未知')
+        unknown_reason=next((reason for reason in reasons
+                             if not reason.startswith(('CDM 来源 ','光环来源 '))),'策略状态未知')
         return None,unknown_reason+suffix
     return True,'策略满足；仍需资格、优先级与运行门禁'+suffix
 

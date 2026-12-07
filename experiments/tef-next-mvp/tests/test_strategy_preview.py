@@ -67,6 +67,9 @@ def test_single_row_preview_preserves_public_exact_cdm_identity():
     fields=base_fields()
     fields['CDM观察']=[{'slot':1,'enabled':True,'category':2,'spellID':None,'cooldownID':199349,
                         'value':False,'source':'PUBLIC','quality':'PUBLIC'}]
+    fields['配置观察质量']='VALID'; fields['配置观察诊断']={'revision':2,'total':1}
+    fields['配置观察']=[{'index':1,'revision':2,'kind':'cdm','enabled':True,'flags':2,
+                        'spellID':None,'cooldownID':199349,'value':False,'quality':'PUBLIC','observed_at':10.0}]
     row={'spellID':10157,'strategies':{1:{'mode':'use','conditions':{1:{
         'kind':'cdmBuff','value':False,'cooldownID':199349,'cdmCategory':2}}}}}
     state=public_state(fields,10.1)

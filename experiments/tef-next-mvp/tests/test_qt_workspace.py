@@ -289,7 +289,7 @@ def test_condition_dialog_preserves_skill_identity_when_hidden(app):
     dialog.accept_checked(); assert dialog.result_condition['spellID']==400588
 
 def test_new_cdm_condition_takes_tooltip_spellid_and_autofills_internal_identity(app):
-    dialog=ConditionDialog(None,cdm_entries=[{'spellID':25780,'category':2,'cooldownID':200289,'name':'正义之怒'}])
+    dialog=ConditionDialog(None,cdm_entries=[{'spellID':25780,'category':2,'cooldownID':200289,'enabled':True,'name':'正义之怒'}])
     dialog.kind.setCurrentIndex(dialog.kind.findData('cdmBuff'))
     dialog.value.setCurrentIndex(dialog.value.findData(False))
     dialog.identity.setText('25780')
@@ -298,7 +298,7 @@ def test_new_cdm_condition_takes_tooltip_spellid_and_autofills_internal_identity
                                      'cdmCategory':2,'cooldownID':200289}
 
 def test_new_cdm_condition_can_select_current_ap_entry(app):
-    dialog=ConditionDialog(None,cdm_entries=[{'spellID':25780,'category':2,'cooldownID':200289,'name':'正义之怒'}])
+    dialog=ConditionDialog(None,cdm_entries=[{'spellID':25780,'category':2,'cooldownID':200289,'enabled':True,'name':'正义之怒'}])
     dialog.kind.setCurrentIndex(dialog.kind.findData('cdmBuff'))
     dialog.value.setCurrentIndex(dialog.value.findData(False))
     dialog.select_cdm_entry(1)
@@ -306,21 +306,66 @@ def test_new_cdm_condition_can_select_current_ap_entry(app):
     assert dialog.result_condition['cdmSpellID']==25780
     assert (dialog.result_condition['cdmCategory'],dialog.result_condition['cooldownID'])==(2,200289)
 
+def test_cdm_condition_picker_does_not_assume_missing_enabled_state(app,monkeypatch):
+    from qt_prototype.condition_dialog import normalize_cdm_entries, cdm_identity_candidates
+    from PySide6.QtWidgets import QMessageBox
+    entries=normalize_cdm_entries([{'spellID':25780,'category':2,'cooldownID':200289}])
+    assert entries[0]['enabled'] is False
+    assert cdm_identity_candidates(25780,entries,'cdmBuff')==[]
+    duplicates=[{'spellID':25780,'category':2,'cooldownID':200289,'enabled':True,'index':index}
+                for index in (1,2)]
+    normalized=normalize_cdm_entries(duplicates)
+    assert len(cdm_identity_candidates(25780,normalized,'cdmBuff'))==2
+    warnings=[]
+    monkeypatch.setattr(QMessageBox,'warning',lambda *args,**kwargs:warnings.append(args))
+    dialog=ConditionDialog(None,cdm_entries=duplicates)
+    dialog.kind.setCurrentIndex(dialog.kind.findData('cdmBuff'))
+    dialog.value.setCurrentIndex(dialog.value.findData(False))
+    dialog.select_cdm_entry(1); dialog.accept_checked()
+    assert dialog.result_condition is None and warnings
+    from qt_prototype.inline_condition import InlineCondition
+    saved=[]; editor=InlineCondition({'kind':'cdmBuff','value':False},saved.append,cdm_entries=duplicates)
+    editor._select_cdm_entry(1)
+    assert not saved and '重复的完全相同 CDM 身份' in editor.message.text()
+
+def test_unverified_aura_spellid_cannot_be_added_but_old_identity_is_preserved(app,monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    from qt_prototype.inline_condition import InlineCondition
+    warnings=[]; monkeypatch.setattr(QMessageBox,'warning',lambda *args,**kwargs:warnings.append(args))
+    dialog=ConditionDialog(None,mode='priority',class_token='MAGE')
+    dialog.kind.setCurrentIndex(dialog.kind.findData('auraPresence'))
+    dialog.value.setCurrentIndex(dialog.value.findData(False)); dialog.identity.setText('999999')
+    dialog.accept_checked()
+    assert dialog.result_condition is None and warnings
+    saved=[]; editor=InlineCondition({'kind':'auraPresence','value':False,'spellID':10157},saved.append,
+                                    mode='priority',class_token='MAGE')
+    editor.identity.setText('999999'); editor.apply()
+    assert not saved and '仅支持新建已验证的光环 SpellID' in editor.message.text()
+    legacy=ConditionDialog(None,{'kind':'auraPresence','value':False,'spellID':999999},
+                           mode='priority',class_token='MAGE')
+    legacy.accept_checked()
+    assert legacy.result_condition=={'kind':'auraPresence','value':False,'spellID':999999}
+
 def test_inline_cdm_condition_uses_tooltip_spellid_not_internal_ids(app):
     from qt_prototype.inline_condition import InlineCondition
     saved=[]
     editor=InlineCondition({'kind':'cdmBuff','value':False},saved.append,
-        cdm_entries=[{'spellID':25780,'category':2,'cooldownID':200289,'name':'正义之怒'}])
+        cdm_entries=[{'spellID':25780,'category':2,'cooldownID':200289,'enabled':True,'name':'正义之怒'}])
     editor.cdm_identity.setText('25780'); editor.apply()
     assert saved==[{'kind':'cdmBuff','value':False,'cdmSpellID':25780,'cdmCategory':2,'cooldownID':200289}]
 
 def test_workbench_resolves_cdm_tooltip_spellid_from_current_ap_entries(app,tmp_path):
     w=Workbench(tmp_path,observe=False)
     w.latest_fields={'配置观察质量':'VALID','配置观察诊断':{'revision':2,'total':1},
-        '配置观察':[{'kind':'cdm','flags':2,'cooldownID':200289,'spellID':25780,'enabled':True}],
+        '配置观察':[{'index':1,'revision':2,'kind':'cdm','flags':2,'cooldownID':200289,'spellID':25780,'enabled':True}],
         'CDM观察':[]}
     w.spellbook_rows=[{'spellID':25780,'name':'正义之怒'}]
-    assert w.cdm_condition_entries()==[{'category':2,'cooldownID':200289,'spellID':25780,'name':'正义之怒'}]
+    assert w.cdm_condition_entries()==[{'category':2,'cooldownID':200289,'spellID':25780,
+                                       'enabled':True,'index':1,'name':'正义之怒'}]
+    w.latest_fields['配置观察诊断']['total']=2
+    w.latest_fields['配置观察'].append({'index':2,'revision':2,'kind':'cdm','flags':2,
+        'cooldownID':200289,'spellID':25780,'enabled':True})
+    assert [entry['index'] for entry in w.cdm_condition_entries()]==[1,2]
     w.latest_fields=None; w.close()
 
 def test_inline_condition_can_change_known_type_without_carrying_old_values(app):
@@ -352,18 +397,22 @@ def test_qt_maintenance_diagnostic_explains_format10_blockers(app,tmp_path):
                          'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}]}
     w.update_maintenance_diagnostic('MAGE',fields)
     text=w.maintenance_diagnostic.toPlainText()
-    assert '策略、公开证据' in text or '策略满足' in text
-    assert '公开的已学／可用／资源资格未知' in text
-    assert '缺少输入保护要求的帧会话、序号或采集窗口身份' in text
-    assert '不代表输入保护通过或派发成功' in text
+    assert 'TEFN' in text and '配置分页' in text
+    assert '策略状态未知' in text or '策略' in text
+    assert 'CDM 依赖未满足' in text
+    assert 'UNKNOWN' in text
+    assert '资格' not in text
+    assert '输入保护帧' not in text
     w.latest_fields=None; w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
 
 def test_condition_picker_search_groups_cover_every_supported_condition():
     from qt_prototype.condition_dialog import KINDS, GROUPS
-    assert set(KINDS)=={kind for kinds in GROUPS.values() for kind in kinds}
+    assert set(KINDS)-{'internalCooldown'}=={kind for kinds in GROUPS.values() for kind in kinds}
+    assert 'internalCooldown' in KINDS  # 由技能属性设置，不作为普通条件新建
     dialog=ConditionDialog(None)
     assert dialog.kind.isEditable()
-    assert all(dialog.kind.findData(kind)>=0 for kind in KINDS)
+    assert all(dialog.kind.findData(kind)>=0 for kind in KINDS if kind not in ('internalCooldown','rangedEnemies'))
+    assert dialog.kind.findData('internalCooldown')<0
     assert dialog.kind.findData('auraPresence')>=0
     dialog.kind.setCurrentIndex(dialog.kind.findData('usable'))
     assert '公开' in dialog.description.text()
@@ -721,6 +770,42 @@ def test_maintenance_plan_can_add_skill_with_default_buff_condition(app,tmp_path
     assert tuple(w.rows.currentIndex().data(Qt.ItemDataRole.UserRole))==(1,)
     w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
 
+def test_condition_editor_disables_unmapped_numeric_conditions_and_40_yard_option(app):
+    dialog=ConditionDialog(None,mode='priority',class_token='MAGE')
+    for kind in ('arcaneBlastStacks','comboPoints','cdmStacks'):
+        index=dialog.kind.findData(kind)
+        assert index>=0 and not dialog.kind.model().item(index).isEnabled()
+    assert 40 not in [dialog.radius.itemData(i) for i in range(dialog.radius.count())]
+    maintenance=ConditionDialog(None,mode='maintenance',class_token='MAGE')
+    assert not maintenance.kind.model().item(maintenance.kind.findData('auraPresence')).isEnabled()
+
+def test_existing_unsupported_condition_and_40_yard_radius_are_visibly_preserved(app):
+    condition={'kind':'nearbyEnemies','radius':40,'min':2}
+    dialog=ConditionDialog(None,condition,mode='priority',class_token='MAGE')
+    index=dialog.radius.findData(40)
+    assert index>=0 and '旧配置保留' in dialog.radius.itemText(index)
+    assert not dialog.radius.model().item(index).isEnabled()
+    legacy=ConditionDialog(None,{'kind':'arcaneBlastStacks','min':1,'max':2},mode='priority',class_token='MAGE')
+    assert legacy.description.text().find('没有接入公开 AP 字段')>=0
+
+def test_maintenance_scope_is_explicit_and_non_mage_cannot_start(app,tmp_path):
+    import copy
+    from maintenance_dispatch import SingleAttempt
+    config={'enabled':True,'rows':{1:{'spellID':25780,'enabled':True}}}
+    run=SingleAttempt(); assert not run.arm(config,'ROGUE')
+    assert '仅支持法师' in run.reason
+    data={'maintenance':{'ROGUE':copy.deepcopy(config)}}
+    w=Workbench(tmp_path,observe=False); w.workspace.data=copy.deepcopy(data); w.workspace.saved=copy.deepcopy(data)
+    w.current_class='ROGUE'; w.browse='ROGUE'; w.refresh_plans(); w.workspace.saved=copy.deepcopy(w.workspace.data)
+    index=next(i for i,plan in enumerate(w.plans) if plan[0]=='增益与紧急')
+    assert '仅法师可运行' in w.plan_model.item(index).text()
+    w.plan_tree.setCurrentIndex(w.plan_model.index(index,0))
+    ready,reason=w._dispatch_start_readiness()
+    assert not ready and '仅支持法师' in reason
+    w.arm_maintenance()
+    assert not w.maintenance_active and '仅支持实时法师职业' in w.maintenance_status.text()
+    w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
+
 def test_advanced_apl_and_group_settings_edit_existing_fields(app,tmp_path):
     import copy
     data={'apl':{'custom':{'MAGE':{'single':{1:{'spellID':10157,'behavior':{'preempt':True,'preemptChannel':True,'scope':'spell'}}}}}}}
@@ -728,6 +813,9 @@ def test_advanced_apl_and_group_settings_edit_existing_fields(app,tmp_path):
     index=next(i for i,plan in enumerate(w.plans) if plan[0]=='优先级推荐')
     w.plan_tree.setCurrentIndex(w.plan_model.index(index,0)); w.rows.setCurrentIndex(w._row_index_for_path((1,)))
     assert w.preempt.isEnabled() and w.preempt.isChecked() and w.preempt_channel.isChecked() and w.scope.currentData()=='spell'
+    assert '未接入属性' in w.advanced_notice.text()
+    w.update_field('targetMode','enemy')
+    assert 'targetMode' not in w.workspace.data['apl']['custom']['MAGE']['single'][1]
     w.update_field('preemptChannel',False); w.update_field('preempt',False)
     assert w.workspace.data['apl']['custom']['MAGE']['single'][1]['behavior']['preempt'] is False
     w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
@@ -787,7 +875,9 @@ def test_qt_maintenance_remains_armed_until_exact_cast_receipt(app,tmp_path,monk
     monkeypatch.setattr(module,'InputProtection',lambda:protection)
     monkeypatch.setattr(module,'MaintenanceLease',Lease)
     monkeypatch.setattr(module,'PendingJournal',Journal)
-    w=Workbench(tmp_path,observe=False); w.workspace.data={'maintenance':{'MAGE':config}}; w.workspace.saved=copy.deepcopy(w.workspace.data); w.current_class='MAGE'
+    w=Workbench(tmp_path,observe=False); w.workspace.data={'maintenance':{'MAGE':config}}; w.workspace.saved=copy.deepcopy(w.workspace.data); w.current_class='MAGE'; w.browse='MAGE'; w.refresh_plans(); w.workspace.saved=copy.deepcopy(w.workspace.data)
+    maintenance_index=next(i for i,plan in enumerate(w.plans) if plan[0]=='增益与紧急')
+    w.plan_tree.setCurrentIndex(w.plan_model.index(maintenance_index,0))
     w.maintenance_start.click()
     assert w.maintenance_run.phase=='ARMED' and w.maintenance_active and protection.started
     class Observer:

@@ -240,7 +240,7 @@ class ListLoopRun:
         return {index: used}
 
     def _state(self, fields, now, runtime_state):
-        state = public_state(fields, now,allow_native_cdm=self.allow_native_cdm,
+        state = public_state(fields, now,mode='list',allow_native_cdm=self.allow_native_cdm,
                              allow_native_aura=self.allow_native_aura)
         if state is not None and isinstance(runtime_state, dict):
             state.update(runtime_state)

@@ -37,6 +37,8 @@ from priority_preview import preview_priority, reset_combat_usage_on_entry, obse
 from maintenance_diagnostics import trace_maintenance
 from list_loop import ListLoopRun
 from trigger_policy import TriggerPolicyState
+from condition_capabilities import (CONDITION_CAPABILITIES, MAINTENANCE_SUPPORTED_CLASSES,
+                                    is_mode_value_supported)
 
 def _metric_text(value):
     return '未知' if type(value) not in (int,float) else f'{value:.3f}'
@@ -138,6 +140,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if not self.current_class or self.current_class!=class_token:
             return False,'实时职业未知或与所选方案不匹配'
         if kind=='增益与紧急':
+            if class_token not in MAINTENANCE_SUPPORTED_CLASSES:
+                return False,'增益维护当前仅支持法师；其他职业配置只保留，不可启动'
             current=(self.workspace.data.get('maintenance') or {}).get('MAGE') if isinstance(self.workspace.data,dict) else None
             saved=(self.workspace.saved.get('maintenance') or {}).get('MAGE')
             if current!=saved: return False,'增益草稿与已保存配置不一致'
@@ -469,10 +473,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.group_name=QLineEdit(); self.group_name.editingFinished.connect(lambda:self.update_group('name',self.group_name.text()))
         self.group_rounds=QSpinBox(); self.group_rounds.setRange(1,99); self.group_rounds.editingFinished.connect(lambda:self.update_group('rounds',self.group_rounds.value()))
         self.scope=QComboBox(); self.scope.addItem('本条目额度','entry'); self.scope.addItem('按技能共享额度','spell'); self.scope.currentIndexChanged.connect(lambda i:self.update_field('scope',self.scope.currentData()))
-        self.preempt=QCheckBox('允许抢占当前施法'); self.preempt.toggled.connect(lambda v:self.update_field('preempt',v))
-        self.preempt_channel=QCheckBox('允许抢占引导'); self.preempt_channel.toggled.connect(lambda v:self.update_field('preemptChannel',v))
-        self.emergency=QCheckBox('紧急规则'); self.emergency.toggled.connect(lambda v:self.update_field('emergency',v))
-        self.after=QComboBox(); self.after.addItem('结束后继续原技能组','resume'); self.after.addItem('结束后退出技能组','exit'); self.after.currentIndexChanged.connect(lambda i:self.update_field('after',self.after.currentData()))
+        self.preempt=QCheckBox('允许抢占当前施法（未接入）'); self.preempt.setToolTip('当前实验优先级和列表入口不会执行抢占；已有值保留并在预览中阻断。'); self.preempt.toggled.connect(lambda v:self.update_field('preempt',v))
+        self.preempt_channel=QCheckBox('允许抢占引导（未接入）'); self.preempt_channel.setToolTip('当前实验没有把该选项接入运行生命周期；已有值保留并在预览中阻断。'); self.preempt_channel.toggled.connect(lambda v:self.update_field('preemptChannel',v))
+        self.emergency=QCheckBox('紧急规则（未接入）'); self.emergency.setToolTip('当前实验不执行紧急规则语义；已有值保留并在预览中阻断。'); self.emergency.toggled.connect(lambda v:self.update_field('emergency',v))
+        self.after=QComboBox(); self.after.addItem('结束后继续原技能组','resume'); self.after.addItem('结束后退出技能组（未接入）','exit'); self.after.setToolTip('当前实验只实现 resume；exit 旧值保留并阻断运行。'); self.after.currentIndexChanged.connect(lambda i:self.update_field('after',self.after.currentData()))
         self.group_exit=QComboBox(); self.group_exit.addItem('组完成后继续后续技能','next'); self.group_exit.addItem('组完成后停止','stop'); self.group_exit.currentIndexChanged.connect(lambda i:self.update_group('exit',self.group_exit.currentData()))
         self.group_maintain=QCheckBox('条件变化后继续维护技能组'); self.group_maintain.toggled.connect(lambda v:self.update_group('maintain',v))
         self.adopt_cast=QCheckBox('当前施法计作技能组首步'); self.adopt_cast.toggled.connect(lambda v:self.update_group('adoptCurrentCast',v))
@@ -482,6 +486,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.advanced_area=QWidget(); advanced_layout=QFormLayout(self.advanced_area); advanced_layout.setContentsMargins(8,2,8,2)
         advanced_layout.addRow('使用额度范围',self.scope); advanced_layout.addRow(self.preempt); advanced_layout.addRow(self.preempt_channel); advanced_layout.addRow(self.emergency); advanced_layout.addRow('紧急后操作',self.after); advanced_layout.addRow('技能组退出',self.group_exit); advanced_layout.addRow(self.group_maintain); advanced_layout.addRow(self.adopt_cast); self.advanced_area.setVisible(False); rv.addWidget(self.advanced_area)
         self.advanced_toggle=advanced_toggle
+        self.advanced_notice=QLabel('能力提示：APL／列表已接入持续、条件重触发和每战斗触发；目标触发、抢占、紧急规则及指定目标方式尚未接入。旧值会保留，但对应候选会被标为未知或阻断。')
+        self.advanced_notice.setWordWrap(True); self.advanced_notice.setObjectName('muted'); rv.addWidget(self.advanced_notice)
         self.strategy=QLabel('所有“使用”策略组都必须满足；任一“跳过”策略组满足时就跳过该技能。组内条件全部满足才算该组满足。'); self.strategy.setWordWrap(True); rv.addWidget(self.strategy)
         self.strategy_preview=QLabel('策略条件预览：等待公开观察'); self.strategy_preview.setWordWrap(True); rv.addWidget(self.strategy_preview)
         self.strategy_model=QStandardItemModel(self); self.strategy_tree=QTreeView(); self.strategy_tree.setModel(self.strategy_model); self.strategy_tree.setHeaderHidden(True); self.strategy_tree.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers); self.strategy_tree.setMinimumHeight(150); rv.addWidget(self.strategy_tree)
@@ -554,8 +560,12 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 if kind in ('列表循环','优先级推荐'): name=self.workspace.data['planNames'][cls.split(':')[0]][source].get(scene) or name
             except (KeyError,TypeError,AttributeError): pass
             short_kind={'优先级推荐':'APL','列表循环':'列表','增益与紧急':'增益'}.get(kind,kind)
+            if kind=='增益与紧急' and cls.split(':')[0] not in MAINTENANCE_SUPPORTED_CLASSES:
+                short_kind+='（仅法师可运行）'
             item=QStandardItem(f'{short_kind} · {name} ({len(rows)})')
-            item.setToolTip(f'{kind} · {cls} · {scene} · 浏览方案；切换浏览不会启动输入')
+            support=('；当前仅法师接入增益维护运行链，其他职业配置保留但不能启动' if
+                     kind=='增益与紧急' and cls.split(':')[0] not in MAINTENANCE_SUPPORTED_CLASSES else '')
+            item.setToolTip(f'{kind} · {cls} · {scene} · 浏览方案；切换浏览不会启动输入'+support)
             item.setData(i,Qt.ItemDataRole.UserRole); self.plan_model.appendRow(item)
         self.plan_title.setText('请选择方案'); self.refresh_library(); self._sync_loop_mode()
         restored=None
@@ -687,6 +697,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if kind=='增益与紧急':
                 config=(self.workspace.data.get('maintenance') or {}).get(cls.split(':')[0],{}); enabled=config.get('enabled',False)
                 state='启用' if enabled is True else '停用' if enabled is False else '未知'
+                if cls.split(':')[0] not in MAINTENANCE_SUPPORTED_CLASSES:
+                    state+=' · 仅保留，当前职业不可运行'
             else:
                 source='manual' if kind=='列表循环' else 'apl'; enabled=(self.workspace.data.get('enabledPlans') or {}).get(source,{})
                 selected=(self.workspace.data.get('selectedPlans') or {}).get(source,'single')
@@ -772,6 +784,14 @@ class Workbench(ProjectTransferActions,QMainWindow):
     def enable_editor(self,enabled):
         for w in (self.enabled,self.repeat,self.repeat_label,self.skip,self.target,self.trigger,self.cd,self.scope,self.preempt,self.preempt_channel,self.emergency,self.after,self.group_exit,self.group_maintain,self.adopt_cast): w.setEnabled(enabled)
         self.group_name.setEnabled(False); self.group_rounds.setEnabled(False)
+    @staticmethod
+    def _set_mode_options(combo,field,mode):
+        model=combo.model()
+        for index in range(combo.count()):
+            value=combo.itemData(index)
+            if value is None: continue
+            item=model.item(index) if hasattr(model,'item') else None
+            if item is not None: item.setEnabled(is_mode_value_supported(field,value,mode))
     def select_row(self,current,previous):
         path,row=self.selected_row(); self.enable_editor(row is not None)
         if row is None: self.row_title.setText('请选择条目'); self.strategy_model.clear(); self.clear_inline(); self.hud.set_action(None,None,None); return
@@ -804,13 +824,46 @@ class Workbench(ProjectTransferActions,QMainWindow):
         group_enabled=group is not None and len(path)==1
         for w in (self.group_exit,self.group_maintain,self.adopt_cast): w.setEnabled(group_enabled)
         is_apl=self.selected and self.selected[0]=='优先级推荐' and group is None
+        is_list=self.selected and self.selected[0]=='列表循环' and group is None
         is_maintenance=self.selected and self.selected[0]=='增益与紧急'
-        self.scope.setEnabled(is_apl); self.preempt.setEnabled(is_apl); self.preempt_channel.setEnabled(is_apl and self.preempt.isChecked())
-        self.emergency.setEnabled(is_maintenance); self.after.setEnabled(is_maintenance)
+        mode='priority' if is_apl else 'list' if is_list or (self.selected and self.selected[0]=='列表循环') else 'maintenance' if is_maintenance else 'public'
+        self._set_mode_options(self.target,'targetMode',mode)
+        self._set_mode_options(self.trigger,'trigger',mode)
+        self._set_mode_options(self.scope,'scope',mode)
+        self._set_mode_options(self.after,'after',mode)
+        self.scope.setEnabled(bool(is_apl or is_list))
+        self.preempt.setEnabled(bool(is_apl or is_list))
+        self.preempt_channel.setEnabled(bool((is_apl or is_list) and self.preempt.isChecked()))
+        self.emergency.setEnabled(bool(is_maintenance))
+        self.after.setEnabled(bool(is_apl or is_list or is_maintenance))
+        unsupported=[]
+        if not is_mode_value_supported('targetMode',target,mode): unsupported.append('指定目标方式：'+str(target))
+        behavior_values=(('trigger','触发方式',trigger),('scope','使用额度范围',behavior.get('scope','entry')),
+                         ('preempt','抢占当前施法',behavior.get('preempt',False)),
+                         ('preemptChannel','抢占引导',behavior.get('preemptChannel',False)),
+                         ('emergency','紧急规则',behavior.get('emergency',False)),
+                         ('after','紧急后操作',behavior.get('after','resume')))
+        behavior_labels={'continuous':'持续','edge':'条件重触发','target':'每目标','combat':'每战斗',
+                         'entry':'本条目额度','spell':'按技能共享额度','resume':'继续技能组','exit':'退出技能组'}
+        for field,label,value in behavior_values:
+            if not is_mode_value_supported(field,value,mode):
+                shown=behavior_labels.get(value,'开启' if value is True else '关闭' if value is False else str(value))
+                unsupported.append(label+'：'+shown)
+        if is_maintenance and (self.selected[1].split(':')[0] not in MAINTENANCE_SUPPORTED_CLASSES):
+            unsupported.append('该职业增益维护运行链未接入')
+        self.advanced_notice.setText(('当前配置包含未接入属性：'+ '、'.join(unsupported)+'。旧值已保留；该配置不能据此形成有效运行候选。'
+                                      if unsupported else
+                                      '能力提示：APL／列表支持自动目标及持续、条件重触发、每战斗触发；增益维护仅法师支持自动／自身目标和持续触发。抢占、紧急规则及退出后操作未接入。'))
         for w in controls: w.blockSignals(False)
     def update_field(self,key,value):
         path,row=self.selected_row()
         if not row: return
+        if key in ('targetMode','trigger','scope','preempt','preemptChannel','emergency','after'):
+            mode,_class_token=self._condition_context()
+            if not is_mode_value_supported(key,value,mode):
+                self.statusBar().showMessage('该高级属性当前未接入运行入口；原配置保留，不能新增此值。',7000)
+                self.refresh_rows(select_path=tuple(path))
+                return
         if key not in ('trigger','internalCooldown') and row.get(key)==value: return
         try:
             updated=set_behavior(row,{key:value}) if key in ('trigger','scope','emergency','after','preempt','preemptChannel') else set_internal_cd(row,value) if key=='internalCooldown' else set_fields(row,{key:value})
@@ -892,15 +945,19 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if not isinstance(row,dict):
             self.strategy_preview.setText('策略条件预览：请选择条目'); return
         now=time.monotonic(); runtime=self.cast_history.state_for_rows({1:row},now)
-        from strategy_preview import public_state
-        state=public_state(self.latest_fields,now,allow_native_cdm=True,allow_native_aura=True)
-        if state is None: result,reason=None,'等待有效且新鲜的 Format 10 公开帧'
-        else:
-            state.update(runtime)
-            from maintenance_preview import evaluate_row
-            result,reason=evaluate_row(row,state)
+        mode,class_token=self._condition_context()
+        result,reason=preview_row(row,self.latest_fields,now,mode=mode,
+            allow_native_cdm=mode in ('priority','list'),
+            allow_native_aura=mode in ('priority','list'),runtime_state=runtime)
+        if mode=='maintenance' and class_token not in MAINTENANCE_SUPPORTED_CLASSES:
+            reason='该职业当前不支持增益维护运行；'+reason
         label='满足' if result is True else '不满足' if result is False else '未知'
         self.strategy_preview.setText('策略条件预览：'+label+' · '+reason+'（只检查策略条件，不代表技能可用或可派发）')
+    def _condition_context(self):
+        if not self.selected: return 'public',None
+        kind,class_ref=self.selected[0],self.selected[1]
+        token=class_ref.split(':')[0] if isinstance(class_ref,str) else None
+        return {'优先级推荐':'priority','列表循环':'list','增益与紧急':'maintenance'}.get(kind,'public'),token
     def select_condition(self,current,previous):
         chosen=current.data(Qt.ItemDataRole.UserRole) if current.isValid() else None
         path,row=self.selected_row()
@@ -915,7 +972,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
             strategies=copy.deepcopy(current_row.get('strategies') or {})
             if strategies[identity[0]]['conditions'][identity[1]]!=condition: raise ValueError('条件已变化，请重新选择')
             strategies[identity[0]]['conditions'][identity[1]]=value; self.save_strategies(strategies,selected,identity)
-        self.inline_area.setWidget(InlineCondition(condition,commit,self.inline_area,cdm_entries=self.cdm_condition_entries()))
+        mode,class_token=self._condition_context()
+        self.inline_area.setWidget(InlineCondition(condition,commit,self.inline_area,
+            cdm_entries=self.cdm_condition_entries(),mode=mode,class_token=class_token))
     def clear_inline(self):
         old=self.inline_area.takeWidget()
         if old: old.deleteLater()
@@ -935,24 +994,25 @@ class Workbench(ProjectTransferActions,QMainWindow):
         rows=[]
         metadata=fields.get('配置观察诊断')
         configured=fields.get('配置观察')
-        if (fields.get('配置观察质量')=='VALID' and isinstance(metadata,dict)
-                and isinstance(configured,(list,tuple)) and len(configured)==metadata.get('total')):
-            rows.extend(row for row in configured if isinstance(row,dict) and row.get('kind')=='cdm')
-        rows.extend(row for row in fields.get('CDM观察',[]) if isinstance(row,dict))
+        if (fields.get('配置观察质量')!='VALID' or not isinstance(metadata,dict)
+                or type(metadata.get('total')) is not int or type(metadata.get('revision')) is not int
+                or not isinstance(configured,(list,tuple)) or len(configured)!=metadata['total']
+                or any(not isinstance(row,dict) or row.get('revision')!=metadata['revision'] for row in configured)
+                or {row.get('index') for row in configured if isinstance(row,dict)}!=set(range(1,metadata['total']+1))):
+            return []
+        rows.extend(row for row in configured if isinstance(row,dict) and row.get('kind')=='cdm' and row.get('enabled') is True)
         names={}
         for row in getattr(self,'spellbook_rows',[]):
             if isinstance(row,dict) and type(row.get('spellID')) is int and row.get('name'):
                 names[row['spellID']]=row['name']
-        result=[]; seen=set()
+        result=[]
         for row in rows:
             category=row.get('category',row.get('flags'))
             cooldown_id=row.get('cooldownID'); spell_id=row.get('spellID')
             if (type(category) is not int or category not in range(4) or type(cooldown_id) is not int
                     or cooldown_id<=0 or type(spell_id) is not int or spell_id<=0): continue
-            identity=(category,cooldown_id,spell_id)
-            if identity in seen: continue
-            seen.add(identity)
             result.append({'category':category,'cooldownID':cooldown_id,'spellID':spell_id,
+                           'enabled':row.get('enabled') is True,'index':row.get('index'),
                            'name':row.get('name') or names.get(spell_id)})
         return result
     def add_condition(self,mode):
@@ -966,7 +1026,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 si=chosen[0]; conditions=sequence(strategies[si]['conditions'],8)
                 if len(conditions)>=8: raise ValueError('条件组最多 8 条')
             elif len(strategies)>=8: raise ValueError('最多 8 组策略')
-            dialog=ConditionDialog(self,cdm_entries=self.cdm_condition_entries())
+            mode_name,class_token=self._condition_context()
+            dialog=ConditionDialog(self,cdm_entries=self.cdm_condition_entries(),mode=mode_name,class_token=class_token)
             if dialog.exec()!=dialog.DialogCode.Accepted: return
             if mode is None:
                 condition_index=len(conditions)+1; conditions[condition_index]=dialog.result_condition; condition_path=(si,condition_index)
@@ -980,7 +1041,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
         try:
             strategies=copy.deepcopy(row.get('strategies') or {}); condition=strategies[chosen[0]]['conditions'][chosen[1]]
             if not isinstance(condition,dict) or condition.get('kind') not in KINDS: raise ValueError('未知或旧版条件仅保留，不能在此编辑。')
-            dialog=ConditionDialog(self,condition,cdm_entries=self.cdm_condition_entries())
+            mode_name,class_token=self._condition_context()
+            dialog=ConditionDialog(self,condition,cdm_entries=self.cdm_condition_entries(),mode=mode_name,class_token=class_token)
             if dialog.exec()!=dialog.DialogCode.Accepted: return
             strategies[chosen[0]]['conditions'][chosen[1]]=dialog.result_condition; self.save_strategies(strategies,tuple(path),tuple(chosen))
         except (ValueError,TypeError,KeyError) as exc: QMessageBox.warning(self,'无法编辑条件',str(exc))
@@ -1318,6 +1380,11 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if not ok: QMessageBox.warning(self,'不能停止检测',reason)
     def arm_maintenance(self):
         try:
+            selected_class=(self.selected[1].split(':')[0] if self.selected and isinstance(self.selected[1],str) else None)
+            if (not self.selected or self.selected[0]!='增益与紧急'
+                    or selected_class not in MAINTENANCE_SUPPORTED_CLASSES
+                    or self.current_class!=selected_class):
+                raise ValueError('增益维护当前仅支持实时法师职业；请在法师增益方案中启动')
             if self.maintenance_journal.exists(): raise ValueError('存在输入结果未知的待核查尝试；请先检查日志并手动解除锁定')
             if self.maintenance_active: raise ValueError('持续增益维护已经启动；请使用工作台开关停止')
             if self.priority_active or self.priority_run.phase=='ARMED': raise ValueError('请先停止优先级或列表派发')
@@ -2123,7 +2190,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
     def update_maintenance_diagnostic(self,class_token,fields):
         config=((self.workspace.data.get('maintenance') or {}).get(class_token)
                 if class_token and isinstance(self.workspace.data,dict) else None)
-        report=trace_maintenance(config,class_token,fields,time.monotonic())
+        now=time.monotonic()
+        rows=config.get('rows') if isinstance(config,dict) else None
+        runtime=self.cast_history.state_for_rows(rows,now) if isinstance(rows,dict) else {}
+        report=trace_maintenance(config,class_token,fields,now,runtime_state=runtime)
         lines=['增益维护逐项只读诊断：'+report['reason']]
         control=fields.get('游戏派发控制') if isinstance(fields,dict) else None
         if isinstance(control,dict) and control.get('quality')=='VALID':

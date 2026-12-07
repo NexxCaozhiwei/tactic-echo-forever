@@ -5,9 +5,10 @@ from binding_codes import binding_from_token
 from maintenance_preview import evaluate_row, preview as preview_rows
 from strategy_preview import public_state
 from plan_model import sequence
+from condition_capabilities import MAINTENANCE_SUPPORTED_CLASSES
 
 
-def trace_maintenance(config, class_token, fields, now=None):
+def trace_maintenance(config, class_token, fields, now=None, runtime_state=None):
     """列出每条增益从策略到动作键位的当前证据与首个阻断原因。"""
     now = time.monotonic() if now is None else now
     if not isinstance(config, dict):
@@ -21,9 +22,10 @@ def trace_maintenance(config, class_token, fields, now=None):
     except (ValueError, TypeError):
         return {'status': 'UNKNOWN', 'reason': '增益列表格式无效', 'rows': []}
 
-    state = public_state(fields, now)
+    state = public_state(fields, now, mode='maintenance')
     if state is None:
         return {'status': 'WAITING', 'reason': '等待有效且新鲜的 Format 10 公开帧', 'rows': []}
+    if isinstance(runtime_state,dict): state.update(runtime_state)
     strategy = preview_rows(rows, state, True)
     actions = fields.get('动作目录') if isinstance(fields, dict) else None
     result = []
@@ -44,8 +46,8 @@ def trace_maintenance(config, class_token, fields, now=None):
             continue
 
         blockers = []
-        if class_token != 'MAGE':
-            blockers.append('当前单次维护实验尚只支持法师')
+        if class_token not in MAINTENANCE_SUPPORTED_CLASSES:
+            blockers.append('当前增益维护运行链尚未支持职业 '+str(class_token))
         qualifications = fields.get('当前精确技能资格')
         qualification = qualifications.get(spell_id) if isinstance(qualifications, dict) else None
         if qualification is not True:

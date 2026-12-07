@@ -1,6 +1,7 @@
 """Format 10 公开字段与显式授权光环观察上的只读策略预览，不发送输入。"""
 import math
 from maintenance_preview import aura_presence_state, cdm_state, evaluate_row
+from condition_capabilities import CLASS_TOKENS
 
 
 def _boolean(value):
@@ -55,10 +56,13 @@ def action_public_state(actions):
     return result
 
 
-def public_state(fields, now, *, allow_native_cdm=False, allow_native_aura=False):
+def public_state(fields, now, *, mode='public', allow_native_cdm=False, allow_native_aura=False):
     """默认只转换 PUBLIC；实验 APL 必须分别显式授权 CDM 与光环原生颜色。"""
     if not isinstance(fields, dict) or type(now) not in (int, float) or not math.isfinite(now):
         return None
+    native_visual_mode = mode in ('priority','list')
+    allow_native_cdm = allow_native_cdm is True and native_visual_mode
+    allow_native_aura = allow_native_aura is True and native_visual_mode
     stamp = fields.get('观察帧时间')
     if type(stamp) not in (int, float) or not math.isfinite(stamp) or now < stamp or now - stamp > 0.5:
         return None
@@ -74,7 +78,10 @@ def public_state(fields, now, *, allow_native_cdm=False, allow_native_aura=False
         'cdm_buff_quality': {}, 'cdm_cooldown_quality': {}, 'cdm_identity_quality': {},
         'cdm_buff_reason': {}, 'cdm_cooldown_reason': {}, 'cdm_identity_reason': {},
         'aura_presence': aura_presence_state(fields.get('光环观察'),now),
-        'allow_native_aura': allow_native_aura is True,
+        'allow_native_aura': allow_native_aura,
+        'evaluation_mode': mode,
+        'class_token': CLASS_TOKENS.get(fields.get('职业')) if type(fields.get('职业')) is int else None,
+        'configured_cdm_entries': [], 'configured_cdm_valid': False,
         'observed_at': now,
         'source': 'format10_observed_conditions', 'read_only': True,
     }
@@ -137,6 +144,19 @@ def public_state(fields, now, *, allow_native_cdm=False, allow_native_aura=False
 
     state.update(action_public_state(fields.get('动作目录')))
 
+    # CDM 条件必须依赖完整的 TEFN 配置观察分页；AP 的局部颜色值本身
+    # 不构成身份授权，也不能替代配置中的启用项。
+    metadata=fields.get('配置观察诊断'); configured=fields.get('配置观察')
+    if (fields.get('配置观察质量')=='VALID' and isinstance(metadata,dict)
+            and type(metadata.get('total')) is int and 1<=metadata['total']<=255
+            and type(metadata.get('revision')) is int
+            and isinstance(configured,(list,tuple)) and len(configured)==metadata['total']
+            and all(isinstance(item,dict) and item.get('revision')==metadata['revision']
+                    and type(item.get('index')) is int for item in configured)
+            and {item['index'] for item in configured}==set(range(1,metadata['total']+1))):
+        state['configured_cdm_valid']=True
+        state['configured_cdm_entries']=[item for item in configured if item.get('kind')=='cdm']
+
     records = fields.get('CDM观察')
     if isinstance(records, list):
         normalized = []
@@ -174,8 +194,12 @@ def public_state(fields, now, *, allow_native_cdm=False, allow_native_aura=False
     return state
 
 
-def preview_row(row, fields, now):
-    state = public_state(fields, now)
+def preview_row(row, fields, now, *, mode='public', allow_native_cdm=False, allow_native_aura=False,
+                runtime_state=None):
+    state = public_state(fields, now, mode=mode,
+                         allow_native_cdm=allow_native_cdm,
+                         allow_native_aura=allow_native_aura)
     if state is None:
         return None, '等待有效且新鲜的 Format 10 公开帧'
+    if isinstance(runtime_state,dict): state.update(runtime_state)
     return evaluate_row(row, state)
