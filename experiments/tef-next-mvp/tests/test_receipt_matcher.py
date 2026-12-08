@@ -4,6 +4,18 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tek_next'))
 from receipt_matcher import Attempt, ReceiptMatcher
 
 def attempt(): return Attempt('请求1',7,10,10157,100.0)
+
+def test_auto_attack_success_does_not_require_spell_start():
+    matcher=ReceiptMatcher(); assert matcher.begin(Attempt('攻击',7,14,6603,100.0))
+    result=matcher.observe(7,[event(15,spell=6603,kind=8,token=9)],True,True,2,15)
+    assert matcher.state=='SUCCEEDED'
+    assert result[0]['basis']=='AUTO_ATTACK_PUBLIC_SUCCESS'
+    assert matcher.observe(7,[event(15,spell=6603,kind=8,token=9)],True,True,2,15)==[]
+
+def test_ordinary_spell_success_still_requires_start():
+    matcher=ReceiptMatcher(); assert matcher.begin(attempt())
+    assert matcher.observe(7,[event(11,kind=8)],True,True,2,11)==[]
+    assert matcher.state=='AMBIGUOUS'
 def event(sequence=11,spell=10157,kind=3,token=5):
     return {'status':'EVENT','sequence':sequence,'spellID':spell,'kind':kind,'castToken':token}
 
@@ -51,8 +63,6 @@ def test_unique_same_spell_public_failure_without_start_is_a_failure_not_success
 
 def test_failure_without_start_requires_exact_spell_single_contiguous_event_and_clear_input():
     cases=(
-        (7,[event(11,spell=22783,kind=9)],True,'TERMINAL_SPELL_ID_MISMATCH',11),
-        (7,[event(11,kind=9),event(12,spell=22783,kind=11)],True,'TERMINAL_WITHOUT_MATCHED_START',12),
         (7,[event(12,kind=9)],True,'EVENT_RING_GAP',12),
         (7,[event(11,kind=9)],False,'MANUAL_INPUT_CHANGED',11),
     )
@@ -98,3 +108,14 @@ def test_ambiguous_diagnostic_separates_session_continuity_and_manual_input():
         matcher=ReceiptMatcher(); assert matcher.begin(attempt())
         matcher.observe(session,[event()],continuity,manual,version,11)
         assert matcher.state=='AMBIGUOUS' and matcher.failure_code==code
+
+def test_unrelated_quiet_failure_does_not_hide_requested_failure():
+    matcher=ReceiptMatcher(); assert matcher.begin(attempt())
+    result=matcher.observe(7,[event(11,spell=20415,kind=11),event(12,kind=9)],True,True,2,12)
+    assert matcher.state=='FAILED' and len(result)==1
+    assert result[0]['spellID']==10157
+
+def test_unrelated_failure_alone_waits_for_requested_receipt():
+    matcher=ReceiptMatcher(); assert matcher.begin(attempt())
+    assert matcher.observe(7,[event(11,spell=20415,kind=11)],True,True,2,11)==[]
+    assert matcher.state=='PENDING' and matcher.last_sequence==11

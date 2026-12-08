@@ -44,8 +44,8 @@ local function cooldownReady(row)
   if not (public(duration,"table") or public(duration,"userdata")) then error("UNKNOWN_DURATION") end
   return duration:IsActive()
  end)
- if not ok then return 0 end
- return inverted(active)
+ if not ok then return 0,nil end
+ return inverted(active),active
 end
 local function paintCode(t,value)
  if value==1 then paint(t,true) elseif value==2 then paint(t,false) else paint(t,nil) end
@@ -53,7 +53,7 @@ end
 local function sample(row)
  local state={usable=0,power=0,range=0,cooldown=0}
  if not row or not row.id then return state end
- state.cooldown=cooldownReady(row)
+ state.cooldown,state.nativeCooldownActive=cooldownReady(row)
  local usable,range,id
  if row.item then
   local api=type(C_ActionBar)=="table" and C_ActionBar or {}
@@ -99,6 +99,15 @@ function M.update(dt)
    states[i]=sample(row); ages[i]=0
    local state=states[i]
    paintCode(textures[base+1],state.cooldown)
+   if state.cooldown==0 and type(state.nativeCooldownActive)=="boolean" and type(C_CurveUtil)=="table" and type(C_CurveUtil.EvaluateColorFromBoolean)=="function" and type(CreateColor)=="function" then
+    -- 受限布尔只传入客户端原生颜色API，不在Lua中比较或序列化。
+    pcall(function()
+     local color=C_CurveUtil.EvaluateColorFromBoolean(state.nativeCooldownActive,
+      CreateColor(188/255,204/255,76/255,1),CreateColor(72/255,182/255,85/255,1))
+     textures[base+1]:SetVertexColor(color:GetRGBA())
+    end)
+   end
+   state.nativeCooldownActive=nil
    paintCode(textures[base+2],state.usable)
    paintCode(textures[base+3],state.power)
    paintCode(textures[base+4],state.range)
@@ -110,7 +119,10 @@ end
 function M.write(payload)
  if type(payload)~="table" then return false end
  for i=1,96 do
-  local state=states[i]; if ages[i]>0.5 then state={usable=0,power=0,range=0,cooldown=0} end
+  local state=states[i]; if ages[i]>0.5 then
+   state={usable=0,power=0,range=0,cooldown=0}
+   for j=1,4 do local t=textures[(i-1)*4+j]; if t then paint(t,nil) end end
+  end
   payload[2126+i]=state.usable+state.power*4+state.range*16+state.cooldown*64
  end
  local cat=lab.ActionCatalog

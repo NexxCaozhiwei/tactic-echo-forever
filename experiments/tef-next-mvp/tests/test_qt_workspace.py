@@ -1500,7 +1500,7 @@ def test_qt_priority_continues_only_after_exact_cast_terminal(app,tmp_path,monke
         def clear(self): return True
     protection=Protection(); current_epoch=[1]; protection.guard.epoch=lambda:current_epoch[0]; monkeypatch.setattr(module,'InputProtection',lambda:protection)
     monkeypatch.setattr(module,'MaintenanceLease',Lease); monkeypatch.setattr(module,'PendingJournal',Journal)
-    w=Workbench(tmp_path,observe=False)
+    w=Workbench(tmp_path,observe=False); w.app_settings['diagnostic_manual_receipt_guard']=True
     w.current_class='PALADIN'
     stamp=time.monotonic(); rows={1:{'spellID':20271,'enabled':True,'behavior':{'trigger':trigger}}}
     if trigger=='edge': rows[1]['strategies']={1:{'mode':'use','conditions':{1:{'kind':'combat','value':False}}}}

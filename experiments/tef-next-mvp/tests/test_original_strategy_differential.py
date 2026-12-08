@@ -388,9 +388,9 @@ def test_strategy_and_default_qualification_three_state_precedence_matches_origi
     original_result=custom.Check(custom,state,cleaned,1)[0]
     actual=check(raw,action,{'combat':strategy_combat})
     if (original_result is None and actual is True and strategy_combat is True
-            and known is True and loss_control_clear is True
-            and (usable is None or power_ok is None or in_range is None)):
-        # TEFN 已授权三项未知资格不否决；底层原版 Lua 差分仍记录为 UNKNOWN。
+            and known is True and loss_control_clear is not False
+            and (usable is None or power_ok is None or in_range is None or loss_control_clear is None)):
+        # TEFN三项未知资格及未接入逐技能失控不否决；原版Lua仍记录UNKNOWN。
         assert actual is True
     else:
         assert actual is original_result

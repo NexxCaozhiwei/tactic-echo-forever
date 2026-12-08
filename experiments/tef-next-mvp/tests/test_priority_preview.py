@@ -591,7 +591,7 @@ def test_priority_range_unknown_without_target_passes_but_retains_raw_unknown():
     assert result['candidate']['index']==1 and result['rows'][0]['result'] is True
     assert result['rows'][0]['range_eligibility']=='UNKNOWN'
     assert result['rows'][0]['raw_in_range'] is None
-    assert '未知' in result['rows'][0]['reason']
+    assert '范围' not in result['rows'][0]['reason']
 
 
 def test_invalid_original_apl_row_is_not_a_candidate():

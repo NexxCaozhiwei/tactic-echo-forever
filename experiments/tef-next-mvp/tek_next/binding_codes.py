@@ -7,3 +7,5 @@ def binding_from_token(token):
     if not base: return None
     modifier=('', 'ALT', 'CTRL', 'SHIFT')[token//64]
     return modifier+'+'+base if modifier else base
+
+KEY_CODES.update({21:'MOUSEWHEELUP',22:'MOUSEWHEELDOWN',23:'BUTTON3'})

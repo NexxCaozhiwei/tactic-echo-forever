@@ -39,3 +39,14 @@ def test_paint_does_not_read_state_or_change_recommendation():
         hud.set_mode(mode); assert not hud.grab().isNull()
         assert hud.toolTip()==original
     hud.close()
+
+def test_hud_follows_game_foreground_without_changing_intent(tmp_path):
+    from types import SimpleNamespace
+    app=QApplication.instance() or QApplication([])
+    w=Workbench(tmp_path,observe=False); w.hud_visibility_timer.stop()
+    w.hud_foreground=SimpleNamespace(is_wow_foreground=lambda:True)
+    w.sync_hud_visibility(); assert w.hud.isVisible()
+    w.hud_foreground=SimpleNamespace(is_wow_foreground=lambda:False)
+    w.sync_hud_visibility(); assert not w.hud.isVisible()
+    assert not w.priority_active
+    w.close()

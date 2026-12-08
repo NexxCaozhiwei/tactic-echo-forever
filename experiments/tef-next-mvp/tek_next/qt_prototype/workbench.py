@@ -122,6 +122,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
         scale=self.settings.value('hud/scale',1.0,type=float)
         if 0.5<=scale<=2: self.hud.set_scale(scale)
         self.timer=QTimer(self); self.timer.timeout.connect(self.poll); self.timer.start(self.app_settings['poll_interval_ms'])
+        from tek.src.windows_foreground import WindowsForegroundDetector
+        self.hud_foreground=WindowsForegroundDetector(allowed_process_names=('wow.exe','wowb.exe','wowclassic.exe','wowclassicb.exe','world of warcraft.exe'))
+        self.hud_enabled=True
+        self.hud_visibility_timer=QTimer(self); self.hud_visibility_timer.timeout.connect(self.sync_hud_visibility); self.hud_visibility_timer.start(100)
         self.performance_timer=QTimer(self); self.performance_timer.timeout.connect(self.performance.sample_process); self.performance_timer.start(1000)
         if self.observer and self.app_settings['auto_start_observation']:
             self.observer.start()
@@ -434,6 +438,13 @@ class Workbench(ProjectTransferActions,QMainWindow):
         issue=self._hud_current_issue(fields,fresh,snapshot)
         report=getattr(self,'_hud_report',{}) if fresh and getattr(self,'_hud_report_fields',None) is fields else {}
         candidate=report.get('candidate')
+        if not candidate and any(item.get('spellID')==6603 and item.get('reason')=='本目标自动攻击已公开确认启动；避免重复切换' for item in report.get('rows',[])):
+            # 展示已经确认的托底攻击状态，不修改实际发键候选或重复切换攻击。
+            candidate={'spellID':6603}
+            from binding_codes import binding_from_token
+            actions=fields.get('动作目录',[]) if fields else []
+            action=next((item for item in actions if item.get('id')==6603 and binding_from_token(item.get('key'))),None)
+            if action: candidate['binding']=binding_from_token(action['key'])
         sid=candidate.get('spellID') if isinstance(candidate,dict) else None
         if sid:
             self.hud.set_recommendation(self.assets.icon('spell',sid),self._hud_spell_name(sid))
@@ -466,6 +477,15 @@ class Workbench(ProjectTransferActions,QMainWindow):
 
     def save_hud_mode(self,mode):
         self.settings.setValue('hud/mode',mode); self.settings.sync()
+
+    def sync_hud_visibility(self):
+        try: visible=self.hud_enabled and self.hud_foreground.is_wow_foreground()
+        except Exception: visible=False
+        if visible!=self.hud.isVisible(): self.hud.setVisible(visible)
+
+    def toggle_hud_visible(self):
+        self.hud_enabled=not self.hud_enabled
+        self.sync_hud_visibility()
 
     def toggle_dispatch(self,enabled):
         if enabled:
@@ -619,7 +639,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self._action(file,'保存 Qt 工作区',self.save,'Ctrl+S'); self._action(file,'放弃未保存修改',self.discard)
         edit=self.menuBar().addMenu('编辑'); self._action(edit,'撤销',self.undo,'Ctrl+Z'); self._action(edit,'重做',self.redo,'Ctrl+Y')
         self.hud=ObservationHud(); view=self.menuBar().addMenu('观察 HUD')
-        show=self._action(view,'显示 / 隐藏',lambda:self.hud.hide() if self.hud.isVisible() else self.hud.show())
+        show=self._action(view,'启用 / 隐藏游戏HUD',self.toggle_hud_visible)
         self.observe_action=self._action(view,'启动 Format 10 观察',self.toggle_observation)
         mini=QAction('简洁版（仅显示当前派发）',self); self.hud_mini=mini; mini.setCheckable(True); mini.toggled.connect(self.hud.set_mini); view.addAction(mini)
         mini.setVisible(False)
@@ -2233,7 +2253,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             manual_clear=type(epoch) is int and epoch==self.maintenance_receipt_epoch
             identity=frame.get('session') if isinstance(frame,dict) else None
             if isinstance(event_state,dict) and type(identity) is int:
-                matches=self.maintenance_receipt.observe(identity,event_state.get('事件',()),True,manual_clear,
+                matches=self.maintenance_receipt.observe(identity,event_state.get('事件',()),True,(manual_clear if self.app_settings.get('diagnostic_manual_receipt_guard',False) else True),
                     event_state.get('身份版本'),event_state.get('序号'))
                 new_state=(self.maintenance_receipt.state,self.maintenance_receipt.reason)
                 if new_state!=self.maintenance_receipt_state:
@@ -2516,7 +2536,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             manual_clear=type(epoch) is int and epoch==self.priority_receipt_epoch
             identity=frame.get('session') if isinstance(frame,dict) else None
             if isinstance(event_state,dict) and isinstance(identity,int):
-                result=self.priority_receipt.observe(identity,event_state.get('事件',()),True,manual_clear,
+                result=self.priority_receipt.observe(identity,event_state.get('事件',()),True,(manual_clear if self.app_settings.get('diagnostic_manual_receipt_guard',False) else True),
                     event_state.get('身份版本'),event_state.get('序号'))
                 new_state=(self.priority_receipt.state,self.priority_receipt.reason)
                 if new_state!=self.priority_receipt_state:
@@ -2857,7 +2877,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             manual_clear=type(epoch) is int and epoch==self.priority_receipt_epoch
             identity=frame.get('session') if isinstance(frame,dict) else None
             if isinstance(event_state,dict) and isinstance(identity,int):
-                result=self.priority_receipt.observe(identity,event_state.get('事件',()),True,manual_clear,
+                result=self.priority_receipt.observe(identity,event_state.get('事件',()),True,(manual_clear if self.app_settings.get('diagnostic_manual_receipt_guard',False) else True),
                     event_state.get('身份版本'),event_state.get('序号'))
                 new_state=(self.priority_receipt.state,self.priority_receipt.reason)
                 if new_state!=self.priority_receipt_state:
@@ -3199,6 +3219,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if self.maintenance_lease: self.maintenance_lease.close()
         if not self.assets.close(): self.statusBar().showMessage('资源任务仍在运行，请稍后关闭。',5000); event.ignore(); return
         self.timer.stop()
+        self.hud_visibility_timer.stop()
         self.performance_timer.stop(); self.performance.sample_process()
         self.icon_timer.stop()
         if self.observer:

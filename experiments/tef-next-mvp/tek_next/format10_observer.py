@@ -161,7 +161,13 @@ class Format10Observer:
                 action=action_by_button.get(button)
                 if action is None and any(value for value in values):
                     self.reset(); return 'INVALID',description+' · 空动作槽携带资格状态',None
-                if action is not None: action['public_state']=state
+                if action is not None:
+                    action['public_state']=state
+                    action['qualification_sources']={key:'PUBLIC' if value is not None else 'UNKNOWN' for key,value in state.items()}
+                    visual_ready=(action.get('visual') or {}).get('冷却已就绪')
+                    if state['cooldown_ready'] is None and type(visual_ready) is bool:
+                        state['cooldown_ready']=visual_ready
+                        action['qualification_sources']['cooldown_ready']='NATIVE_VISUAL'
                 action_states.append({'button':button,**state})
             fields['动作公开资格']=action_states
             fields['动作公开资格质量']='VALID' if p[2224]==1 else 'UNAVAILABLE'

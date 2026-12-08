@@ -7,6 +7,7 @@ from pathlib import Path
 
 DEFAULTS = {
     "schema_version": 1,
+    "diagnostic_manual_receipt_guard": False,
     "poll_interval_ms": 200,
     "capture_backend": "gdi",
     "auto_start_observation": True,
@@ -18,6 +19,8 @@ DEFAULTS = {
 def normalize_settings(value):
     source = value if isinstance(value, dict) else {}
     result = dict(DEFAULTS)
+    if type(source.get('diagnostic_manual_receipt_guard')) is bool:
+        result['diagnostic_manual_receipt_guard']=source['diagnostic_manual_receipt_guard']
     poll = source.get("poll_interval_ms", DEFAULTS["poll_interval_ms"])
     if type(poll) is int and poll in (100, 200, 300, 500):
         result["poll_interval_ms"] = poll

@@ -10,7 +10,7 @@ class ObservationHud(QWidget):
     COMPACT_SIZE=(156,60)
     SIZES={'standard':STANDARD_SIZE,'mini':COMPACT_SIZE,'minimal':(44,44)}
     def __init__(self):
-        super().__init__(None,Qt.WindowType.Tool|Qt.WindowType.FramelessWindowHint|Qt.WindowType.WindowStaysOnTopHint)
+        super().__init__(None,Qt.WindowType.Tool|Qt.WindowType.FramelessWindowHint|Qt.WindowType.WindowStaysOnTopHint|Qt.WindowType.WindowDoesNotAcceptFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.display_mode='standard'; self.mini=False; self.scale=1.; self.locked=False; self.drag=None
         self.performance=None; self.mode='未知'; self.run_state='已停止'; self.cast='未知'
@@ -74,13 +74,15 @@ class ObservationHud(QWidget):
         if not minimal:
             if self.preview_enabled:
                 for i,icon in enumerate(self.previews): self._card(p,icon,(178+40*i) if standard else (62+46*i),12 if standard else 10,36)
-            if self.binding:
-                p.fillRect(QRectF(x+3,y+3,38,14),QColor(0,0,0,175)); self._text(p,self.binding,QRectF(x+5,y+2,34,16),8,bold=True)
             p.fillRect(QRectF(6,54,w-12,3),QColor('#233a4b'))
             if isinstance(self.cast_fraction,tuple) and len(self.cast_fraction)==2:
                 low,high=self.cast_fraction
                 p.fillRect(QRectF(6,54,(w-12)*low,3),QColor('#54bfe8'))
                 p.fillRect(QRectF(6+(w-12)*low,54,(w-12)*(high-low),3),QColor('#346479'))
+        if self.binding:
+            # 文字阴影代替整块遮罩；三种模式均保留主键位。
+            self._text(p,self.binding,QRectF(x+5,y+3,34,16),8,color='#000000',bold=True)
+            self._text(p,self.binding,QRectF(x+4,y+2,34,16),8,bold=True)
         danger=any(s in self.run_state+self.issue for s in ('核查','异常锁定'))
         dot='#ed6570' if danger or any(s in self.run_state for s in ('停止','暂停')) else '#32d875' if '运行' in self.run_state else '#399ff3'
         p.setBrush(QColor(dot)); p.setPen(QColor('#101b28')); p.drawEllipse(QRectF(x+4,y+34,7,7))

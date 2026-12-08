@@ -122,6 +122,10 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
             if state.get('combat') is False:
                 trace.append({'index':index,'spellID':row.get('spellID'),'result':False,'reason':'每战斗一次：等待进入战斗'}); continue
         sid=row.get('spellID')
+        if sid==6603 and state.get('succeeded',{}).get(6603) is True:
+            trace.append({'index':index,'spellID':sid,'result':False,
+                          'reason':'本目标自动攻击已公开确认启动；避免重复切换'})
+            continue
         if type(sid) is not int or sid<=0:
             trace.append({'index':index,'result':None,'reason':'技能 ID 未知'}); unknown.append(index); continue
         matches=by_spell.get(sid,[])
@@ -303,7 +307,6 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
         elif strategy_result is True and outcome is None:
             unknown_qualifications=(('known','技能学习状态'),
                                     ('passive','技能被动属性'),
-                                    ('loss_control_clear','逐技能失控资格（当前AP未提供）'),
                                     ('cooldown_active','技能冷却状态'))
             unknown_qualification=next((label for key,label in unknown_qualifications
                           if normalized.get(key) is None and not (key=='in_range' and sid==6603)),None)
@@ -323,7 +326,7 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
                 reason='策略、技能资格及公开状态均满足'
                 if 'CDM 来源 NATIVE_VISUAL' in strategy_reason:
                     reason='策略、技能资格及状态均满足；CDM 来源 NATIVE_VISUAL'
-                passed_unknown=[key for key in UNKNOWN_PASS_FIELDS
+                passed_unknown=[key for key in UNKNOWN_PASS_FIELDS - {'in_range'}
                                 if (normalized.get(key) is None if key!='in_range'
                                     else normalized.get('range_eligibility')=='UNKNOWN')]
                 notes=[]
@@ -349,7 +352,6 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
             elif strategy_result is True and outcome is None:
                 unknown_qualification=next((label for key,label in (
                     ('known','技能学习状态'),('passive','技能被动属性'),
-                    ('loss_control_clear','逐技能失控资格（当前AP未提供）'),
                     ('cooldown_active','技能冷却状态'))
                     if normalized.get(key) is None and not (key=='in_range' and sid==6603)),None)
                 reason=('公开%s未知；保留未知诊断并继续检查下一项' % unknown_qualification

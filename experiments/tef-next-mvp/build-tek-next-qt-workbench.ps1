@@ -19,6 +19,15 @@ if ($LASTEXITCODE -ne 0) { throw 'Qt 回归失败。' }
 & $python -m PyInstaller --noconfirm --clean --onedir --windowed --name TEK-Next-Qt-Workbench --hidden-import windows_capture --hidden-import windows_capture.windows_capture --distpath $output --workpath (Join-Path $build 'work') --specpath $build --paths $repo --paths (Join-Path $lab 'tek_next') --paths (Join-Path $lab 'tek_lab') (Join-Path $lab 'tek_next/qt_workbench.py')
 if ($LASTEXITCODE -ne 0) { throw 'Qt 工作台构建失败。' }
 $exe=Join-Path $output 'TEK-Next-Qt-Workbench/TEK-Next-Qt-Workbench.exe'
+$cascSource=Join-Path $repo 'build/casc-console-v1.0.240'
+if (-not (Test-Path -LiteralPath (Join-Path $cascSource 'CASCConsole.exe'))) {
+    throw '缺少随附资源工具：请将 CASCConsole 1.0.240 完整解压到 build/casc-console-v1.0.240 后重建。'
+}
+$cascTarget=Join-Path (Split-Path -Parent $exe) 'tools/CASCConsole'
+New-Item -ItemType Directory -Force -Path $cascTarget | Out-Null
+Get-ChildItem -LiteralPath $cascSource -File | Where-Object { $_.Extension -in '.exe','.dll','.config' -or $_.Name -match '^(LICENSE|NOTICE|COPYING)' } | ForEach-Object {
+    Copy-Item -LiteralPath $_.FullName -Destination $cascTarget -Force
+}
 & $python -c "import subprocess,sys; subprocess.run([sys.argv[1],'--smoke-test'],check=True,timeout=45)" $exe
 if ($LASTEXITCODE -ne 0) { throw 'Qt 工作台启动检查失败。' }
 Write-Host "Qt 工作台候选：$exe"

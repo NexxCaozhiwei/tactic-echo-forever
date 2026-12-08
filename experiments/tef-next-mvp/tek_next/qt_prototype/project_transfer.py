@@ -74,7 +74,7 @@ class ProjectTransferActions:
     def sync_missing_resources(self):
         tool=self.settings.value('assets/cascTool','')
         bundled=Path(__import__('sys').executable).resolve().parent/'tools'/'CASCConsole'/'CASCConsole.exe'
-        if not tool and bundled.is_file(): tool=str(bundled)
+        if (not tool or not Path(tool).is_file()) and bundled.is_file(): tool=str(bundled)
         if not tool or not Path(tool).is_file():
             QMessageBox.information(self,'需要 CASCConsole','请选择已验证的 CASCConsole 1.0.240。'); self.choose_casc_tool()
             tool=self.settings.value('assets/cascTool','')

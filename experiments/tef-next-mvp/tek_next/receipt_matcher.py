@@ -81,8 +81,9 @@ class ReceiptMatcher:
             if not fresh or fresh[0][0]!=expected or fresh[-1][0]!=latest_sequence or any(b[0]!=a[0]+1 for a,b in zip(fresh,fresh[1:])):
                 return self._ambiguous('EVENT_RING_GAP','施法事件环丢失了在途期间的记录')
         self.last_sequence=latest_sequence
+        relevant=[item for item in fresh if not (item[1] in (9,11) and item[2]!=self.pending.spell_id)]
         result=[]
-        for serial,kind,spell_id,token in fresh:
+        for serial,kind,spell_id,token in relevant:
             if kind in (3,4,6):
                 if spell_id!=self.pending.spell_id:
                     return self._ambiguous('OTHER_CAST_START_SPELL','在途期间观察到其他施法起手')
@@ -93,10 +94,21 @@ class ReceiptMatcher:
                 continue
             if kind in (8,9,10,11):
                 if self.cast_token is None:
+                    # 自动攻击没有普通法术START。只接受当前请求之后、
+                    # 身份完整且本批唯一的6603成功，不推广到其他瞬发技能。
+                    if (self.pending.spell_id==6603 and spell_id==6603 and kind==8
+                            and len(relevant)==1):
+                        self.cast_token=token
+                        self.state='SUCCEEDED'; self.failure_code=None
+                        self.reason='自动攻击公开成功确认；该动作不要求普通施法起手'
+                        result.append({'request_id':self.pending.request_id,'sequence':serial,
+                            'spellID':spell_id,'castToken':token,'kind':kind,
+                            'status':'OBSERVED_SUCCEEDED','basis':'AUTO_ATTACK_PUBLIC_SUCCESS'})
+                        break
                     if kind in (9,11):
                         if spell_id!=self.pending.spell_id:
                             return self._ambiguous('TERMINAL_SPELL_ID_MISMATCH','没有起手身份的公开失败事件与本次请求技能 ID 不一致')
-                        if len(fresh)!=1:
+                        if len(relevant)!=1:
                             return self._ambiguous('TERMINAL_WITHOUT_MATCHED_START','没有起手身份的公开失败事件与其他新事件同时到达，无法唯一关联')
                         self.state='FAILED'; self.failure_code=None
                         self.reason='只观察到与请求技能 ID 一致的公开失败终态；没有起手身份，不推进 APL'

@@ -31,6 +31,7 @@ function C.itemDataLoaded(raw,result)
     end
 end
 local keyCodes={Q=1,E=2,R=3,F=4,["1"]=5,["2"]=6,["3"]=7,["4"]=8,["5"]=9,Z=10,X=11,C=12,V=13,T=14,G=15,F1=16,F2=17,F3=18,F4=19,["`"]=20,["6"]=24,["7"]=25,["8"]=26,["9"]=27,["0"]=28,["-"]=29,["="]=30}
+keyCodes.MOUSEWHEELUP=21; keyCodes.MOUSEWHEELDOWN=22; keyCodes.BUTTON3=23
 local function keyToken(key)
     local modifier=0
     local prefix,base=key:match("^(%u+)%-(.+)$")
@@ -82,6 +83,30 @@ local function collectBindings(get,resolved)
             end
         end
     end end
+    -- 鼠标常绑定到系统“攻击目标”命令，或动作按钮的CLICK命令，
+    -- 不一定绑定到ACTIONBUTTON。只接受当前实际生效且身份精确的命令。
+    if type(GetBindingKey)=="function" and type(GetBindingAction)=="function" then
+        for index,record in pairs(buttons) do
+            if record.id and record.token==0 then
+                local bar=math.floor((index-1)/12)+1; local n=(index-1)%12+1
+                local candidates={"CLICK "..buttonNames[bar]..n..":LeftButton"}
+                if record.id==6603 then candidates[#candidates+1]="ATTACK" end
+                for _,command in ipairs(candidates) do
+                    local ok,a,b=pcall(GetBindingKey,command)
+                    if ok then for k=1,2 do
+                        local key=public(k==1 and a or b,"string")
+                        if key then
+                            local checked,value=pcall(GetBindingAction,key,true)
+                            if checked and public(value,"string")==command then
+                                local token=keyToken(key)
+                                if token and record.token==0 then record.token=token; bySlot[record.slot]=token end
+                            end
+                        end
+                    end end
+                end
+            end
+        end
+    end
     return byID,bySlot,buttons
 end
 function C.refresh()

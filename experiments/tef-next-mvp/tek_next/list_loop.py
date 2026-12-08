@@ -692,8 +692,6 @@ class ListLoopRun:
             }
         if outcome is False:
             return "UNKNOWN", "条目含有无法解释的非默认资格条件", None
-        if outcome is None and normalized["loss_control_clear"] is None:
-            return "UNKNOWN", "逐技能失控资格未知：当前 Format 10 未提供该公开字段（全局失控状态不是逐技能资格）", None
         return "UNKNOWN", "固定列表策略或公开资格未知", None
 
     def _inspect_current(self, fields, actions, now, runtime_state):

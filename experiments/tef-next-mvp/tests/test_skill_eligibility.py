@@ -264,14 +264,16 @@ def test_preview_never_uses_global_control_as_per_spell_loc():
         'CDM观察': [],
     }
     report = preview_priority({1: {'spellID': 101}}, fields, 5.1)
-    assert report['candidate'] is None
-    assert '逐技能失控资格' in report['rows'][0]['reason']
+    assert report['candidate']['spellID']==101
+    assert action_public_state(fields['动作目录'])['loss_control_clear'][101] is None
 
     # 合成输入明确提供逐技能字段时，才按该精确状态求值。
     fields['动作目录'][0]['public_state']['loss_control_clear'] = True
     report = preview_priority({1: {'spellID': 101}}, fields, 5.1)
     assert report['candidate']['spellID'] == 101
     assert action_public_state(fields['动作目录'])['loss_control_clear'][101] is True
+    fields['动作目录'][0]['public_state']['loss_control_clear']=False
+    assert preview_priority({1:{'spellID':101}},fields,5.1)['candidate'] is None
 
 
 def test_self_spell_without_target_and_false_raw_range_is_applicable_in_all_readonly_entries():

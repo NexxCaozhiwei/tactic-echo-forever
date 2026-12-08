@@ -37,10 +37,12 @@ def check(row,action,state,index=None):
         if allowed is not True: return allowed
     if strategy is False: return False
     unknown=strategy is None
-    for key in ('known','usable','power_ok','loss_control_clear'):
+    for key in ('known','usable','power_ok'):
         value=action.get(key)
         if value is False: return False
         if value is not True and not unknown_qualification_passes(key,value): unknown=True
+    # Format 10 尚无逐技能失控字段；缺失不构成默认资格，明确阻断仍保留。
+    if action.get('loss_control_clear') is False: return False
     range_value=action.get('range_eligibility')
     if range_value is None:
         # 旧离线用例仍可直接传原始布尔；真实观察入口总会显式传分类状态。

@@ -95,6 +95,9 @@ class SoftwareSettingsDialog(QDialog):
         page, layout = self._page("日志与诊断", "诊断包只收集TEK Next本地状态摘要及实验日志；不包含策略工作区、原始截图、宏正文或游戏SavedVariables。日志按大小滚动，默认保留30天。")
         form = QFormLayout()
         self.retention = QComboBox()
+        self.manual_receipt_guard = QCheckBox("诊断：人工输入变化时将当前回执判为歧义并暂停")
+        self.manual_receipt_guard.setChecked(settings.get('diagnostic_manual_receipt_guard',False) is True)
+        form.addRow(self.manual_receipt_guard)
         for days in (7, 30, 90):
             self.retention.addItem(f"{days} 天", days)
         index = self.retention.findData(settings.get("log_retention_days", 30))
@@ -170,6 +173,7 @@ class SoftwareSettingsDialog(QDialog):
 
     def values(self):
         return {"poll_interval_ms": int(self.poll_interval.currentData()),
+                "diagnostic_manual_receipt_guard": self.manual_receipt_guard.isChecked(),
                 "capture_backend": self.capture_backend.currentData(),
                 "auto_start_observation": self.auto_observe.isChecked(),
                 "log_retention_days": int(self.retention.currentData()),
