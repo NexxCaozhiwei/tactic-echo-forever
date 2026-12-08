@@ -1,6 +1,6 @@
 # 原版 Studio APL 语义对照矩阵
 
-更新时间：2026-12-07
+更新时间：2026-12-08
 
 ## 目的与结论
 
@@ -8,7 +8,7 @@
 
 当前 Qt 实验版已经具备方案编辑、公开 Format 10 状态求值和连续尝试骨架，但**尚未与原版 Studio APL 的完整策略及生命周期等价**。宏、物品、技能组高级行为、目标策略、抢占、紧急退出、暂停恢复和真实游戏输入仍需按下表理解。
 
-原版语义差分对照基点为 `f6bf57c718638fb48868633dd2baeda97f2f5fe0`。随后 `703896f75d80d65d1f0ef1e9508cf0114e9e7fcf` 加入本矩阵后又新增了原生视觉执行限制；本矩阵的来源规则已由2026-12-07纠偏更新，当前实现状态见[当前状态](CURRENT_STATUS.md)。本轮只修改实验版 Qt 工作台、策略／诊断模块、实验回归及中文文档；不修改正式版插件、正式 TEK、TEAP v3 或 Format 10 线协议。
+原版语义差分对照基点为 `f6bf57c718638fb48868633dd2baeda97f2f5fe0`。随后 `703896f75d80d65d1f0ef1e9508cf0114e9e7fcf` 加入本矩阵后又新增了原生视觉执行限制；本矩阵的来源规则已由2026-12-07纠偏更新。2026-12-08普通APL专项结论和当前实现状态见[当前状态](CURRENT_STATUS.md)。本轮只修改实验版普通 APL 预览／差分模型及其回归文档；不修改正式版插件、正式 TEK、TEAP v3、Format 10 线协议、技能组状态机或 Qt 界面。
 
 ## 对照依据与证据范围
 
@@ -27,7 +27,30 @@ Qt 侧重点：
 - `tek_next/trigger_policy.py`、`list_loop.py`、`cast_history.py`、`maintenance_dispatch.py`、`receipt_matcher.py`、`maintenance_journal.py`：触发额度、技能组/列表、计时、尝试及回执。
 - `tek_next/qt_prototype/workbench.py`、`workspace.py`：草稿、保存方案、实时身份、界面和运行快照协调。
 
-测试依据：`tests/test_original_strategy_differential.py` 直接加载仓库中的原版 Lua 策略函数，与 Qt/Python 公开条件结果作合成状态差分；本轮该文件223项通过。另有 `test_original_sequence_differential.py`、`test_original_runtime_lifecycle.py`、`test_original_queue_differential.py`、`test_original_maintenance_differential.py`，直接执行原版 Lua 相关模块并对照离线模型；五组定向差分共346项通过。实验目录全量测试另验证 Qt 页面、输入保护、观察和配置等模块。本轮没有进行真实客户端输入验收。
+测试依据：`tests/test_original_strategy_differential.py` 直接加载本仓库原版 Lua 的 `Custom.lua`、条件及状态函数，与 Python 普通APL策略和候选模型作合成状态差分；2026-12-08该文件1043项通过。普通策略、优先级、单行预览及固定列表保留回归合计1153项通过；实验目录全量回归1812项通过、2项跳过。其他原版列表、生命周期、队列和维护差分属于独立范围，不作为本次普通APL专属验收数量。本轮没有真实客户端输入验收。
+
+## 2026-12-08 普通 APL 源码语义与整改
+
+本节直接以正式版 `Tactic Echo Forever/APL/Custom.lua`、`Conditions.lua`、`PublicConditions.lua`、`Engine.lua`、`State.lua` 为准。单条策略预览用于解释条件组；完整APL候选还要叠加行状态、技能默认资格和优先级顺序，二者不是同一种入口。
+
+| 原版函数／职责 | 原版确定行为 | TEF Next 对照与整改 | 结论 |
+| --- | --- | --- | --- |
+| `Custom.CleanRows` | 最多16行；默认 `enabled=true`；类型错误、未知字段、非法策略或目标模式会将行标为无效；显式停用行不能候选。`requireReady` 可被清理保存，但不自动成为资格条件。 | `priority_preview` 默认启用缺省值、拒绝错误启用类型和无效行，并验证策略／行为结构；单行输入验证拒绝原版不接受的 `targetType=neutral`。 | 常见合法结构与启用行为对齐；共享配置中保留的固定列表字段按普通APL适配规则不参与求值，和原版原始 `CleanRows` 对含这些额外字段行的拒绝行为有意不同，见字段归属说明。 |
+| `Custom.CleanStrategies` | 最多8组、每组1至8个条件；组和条件只接受白名单字段及合法参数；空条件组和未知条件无效；`rangedEnemies` 清理为 `nearbyEnemies`。 | `strategy_validation.clean_strategies/clean_condition` 使用统一条件能力表验证并保留未知数据边界；原版不接受的中立目标类型不再通过校验。 | 已支持条件结构以 Lua 清理器做合成对照；格式10未提供的条件仍是未知或不支持，不伪造值。 |
+| `Custom.SampleStrategies`、`Custom.Sample`、`State:Sample` | 按当前行采样精确技能动作；相同身份复用读取；按实际条件才采集目标类型、CDM、距离、人数、已学、施法成功及控制探针；采样前后复核代次、回执序号、状态修订号。 | `strategy_preview.public_state` 从新鲜 Format 10 帧及已配置目录构造状态；未知、冲突和过期保持未知；按入口能力表控制 `PUBLIC` 与 `NATIVE_VISUAL`。桌面端没有原版逐法术 `C_Spell.GetSpellLossOfControlCooldownInfo(id)` 字段，当前普通APL使用格式10控制探针汇总值。 | 采样职责与未知处理部分等价；失控默认资格的数据粒度不同，不能宣称该字段来源完全等价。 |
+| `Custom.StrategyCondition`、`CheckStrategies`、`Conditions:All` | 每组条件是 AND；所有有条件的 `use` 组必须都成立；任一完整为真的 `skip` 组立即否决。单组里出现假即可确定该组假，即使同组另有未知；使用组明确假优先于其他组未知。未知不会转成假。`internalCooldown` 从所有策略中取最大阈值并在组条件前复核。 | `maintenance_preview.condition/evaluate_row` 对三态执行相同组合；`test_original_strategy_differential.py` 对多 use 组、skip 组和四个真／假／未知输入做81种原版函数差分，并对策略结果和五项默认资格做729种组合差分。 | 已按合成状态通过原版三态语义差分；具体客户端字段是否能取得仍由数据来源状态决定。 |
+| `Custom.Check` | 行无效、停用、维护占用、动作身份不支持或技能组无步骤先阻断；再检查策略、行为额度及默认技能资格。默认资格为已学、可用、资源足够、范围内、无失控阻断；明确不满足会压过未知。行的移动／旧冷却／距离／CDM／人数字段另行检查。普通预览不要求战斗；战斗是运行派发门禁。`requireReady` 被清理和传给 `Read` 的参数位存在，但 `Sample` 对普通行传 `false`，`Check` 的 `ActionTerms` 也传 `false`，所以不构成原版普通APL候选门槛。 | `offline_priority.check` 与 `priority_preview` 分开应用策略、默认资格和行级条件；未知不满足任何候选但仍保留诊断。现有 `SingleAttempt` 在候选后仍可按显式 `requireReady` 做独立发送前复核。 | 候选解释已对齐；发送前复核属于下游输入保护，不应反写成原版 APL 语义。 |
+| `Custom.Evaluate` | 按配置顺序检查所有行并保留轨迹，选择第一个明确为真的候选。较高行假或未知都不阻止继续检查后续行；仅一项真才能成为候选。 | `priority_preview.preview_priority` 继续扫描并保留每行诊断，选择第一条通过策略和公开资格的候选；没有候选时整体可为 `UNKNOWN`，但存在后续候选时仍返回该候选。 | 顺序及未知回落已通过原版候选差分。 |
+| `ConditionView`、`Audit`、`Explain` | `ConditionView` 展示采样值和三态原因；`Audit` 只查配置矛盾、预算等可静态证明问题；`Explain` 重新采样并逐行调用 `Check`，这些解释功能本身不授权输入。 | 单条 `preview_row` 只解释该行策略；完整 `preview_priority` 才包含启用／身份／默认技能资格／行序。UI单条“策略预览”不得将其显示为完整APL候选。 | 职责差异已记录；合成测试确认策略结果相同而未学技能仍不能进入完整候选。 |
+| `Engine.Refresh`、`Evaluate`、`Ledger`、`Invalidate` 与 `State:Invalidate` | 普通 APL 每约50毫秒有效周期采样并重评；`Evaluate` 委托 `Custom.Evaluate`；`Ledger` 展示已有轨迹；状态失效递增修订并清静态缓存，采样中身份／修订变化则丢弃样本。候选与最终 `Allowed`／运行门禁分层。 | Python预览由Qt现有轮询及新鲜 Format 10帧驱动；运行引擎、请求和输入保护仍是独立层，单纯预览不生成输入。 | 职责边界对齐；Next轮询间隔不等于原版50毫秒采样，见生命周期表。 |
+
+### 字段归属与边界
+
+- 原版 `Profiles.lua`／固定序列步骤及 `Sequence.lua`／`SequenceUsage.lua` 使用 `repeatCount` 和 `usagePolicy` 管理列表步骤的精确成功次数与使用周期；`Custom.CleanRows` 的普通APL白名单不含这两个字段。实验版为兼容共享配置而可保留这类字段，但普通 `selection_mode='priority'` 不读取计数或限制；只有固定列表 `selection_mode='list'` 继续执行对应限制。现有优先级计数器仍可能被兼容路径更新，但不影响普通APL候选。
+- 原版 `requireReady` 不是普通 `Custom.Check` 的默认技能可用条件。用户显式写入 `cooldown` 策略，才会把公开冷却活动作为APL条件；实验版发送前显式 `requireReady` 检查是后续保护，不参与推荐候选。
+- 公开技能身份和资格按精确 SpellID 匹配。默认 `known/usable/power_ok/in_range/loss_control_clear` 与策略条件采用 AND；不允许缺失字段冒充真。原版逐技能失控冷却信息与当前格式10汇总控制探针的来源粒度差异仍待单独解决；本轮未更改 AP 协议，也未从未知值构造逐技能结果。
+- 原版 `targetType` 仅允许 `enemy/friendly/self/none`。尽管格式10可能观测到 `neutral`，该值不能通过原版普通APL条件清理器，实验版校验现已拒绝将它作为可保存条件。
+- 同一普通APL配置字段仍可用于静态审计和已保存结构；`Audit` 警告／错误不等于当前候选，`Ledger` 和 `Explain` 是诊断，不是派发许可。候选之后的运行意图、门禁、前台、输入保护及精确回执按既有独立链路复核。
 
 ## 配置字段归属
 
@@ -35,7 +58,7 @@ Qt 侧重点：
 | --- | --- | --- | --- |
 | 普通优先级条目 | 最多16行；精确 `spellID`、`enabled`、`targetMode`、基础可用/移动/冷却/距离/CDM/敌人数属性、`strategies`、可选 `group`、`behavior` | `plan_model` 保留旧字段、未知字段和精确身份；Qt 活动运行从已保存且启用并选用的方案复制快照 | 常用字段部分等价；未实现属性会保留配置并阻止该行执行，不会静默转成无条件 |
 | 使用/跳过策略 | 每条最多8组，每组1–8条件；组内条件全部满足；所有使用组均须满足；任一跳过组满足即跳过；未知不当作假 | `maintenance_preview.evaluate_row` / `offline_priority.check`；差分测试调用原版 `CheckStrategies` | 覆盖的公开条件在合成输入下通过差分；这不覆盖每个客户端 API 的实机真实性 |
-| 普通 APL 次数 | `repeatCount` 属于固定序列步骤，不是普通 APL 的通用重复次数 | `priority_preview` 只对显式 `usagePolicy=target/combat` 使用次数；普通 `always` 不按 `repeatCount` 限制 | 与原版字段归属一致；`target` 因无稳定目标身份保持未知 |
+| 普通 APL 次数 | `repeatCount`／`usagePolicy` 不属于 `Custom.CleanRows` 普通 APL 白名单；固定序列步骤由 `Profiles.lua`、`Sequence.lua` 与 `SequenceUsage.lua` 处理 | `priority_preview` 的 `priority` 入口忽略共享配置中残留的固定列表次数字段；`list` 入口仍验证并使用次数／使用轮次 | 普通 APL 不按列表字段限次；兼容共享数据时，清理行为与原版拒绝含未知字段的原始 APL 行存在已注明差异 |
 | 固定列表步骤 | `repeatCount` 1–99、`usagePolicy=always/target/combat`、`skipUnavailable`、精确 `matchIDs`、`targetMode`、策略及可选技能组 | Qt `ListLoopRun` 支持已迁移平铺步骤及对应字段；未迁移的组/目标语义明确阻断 | 部分迁移；不得把列表循环字段套用到普通 APL |
 | 技能组 | 最多36个组内步骤、轮次、策略、起手沿用、维持/退出属性及父行身份 | Qt 优先级与列表均有组状态机；本轮修正父行触发额度仅在整组完成后消耗 | 基础路径已有合成覆盖；复杂暂停、目标/维持/退出组合尚未证明等价 |
 | 人工内置 CD | 作为技能策略的独立就绪门；取多条策略中最大的内置秒数；成功事件由施法身份去重 | Qt `CastHistory` 接收公开成功事件，单次成功只记一次；策略检查与运行门禁共用 | 受已观察的公开事件和本地时钟限制；不等同于游戏 CD，也不提供未观测技能的推断 |
@@ -116,10 +139,8 @@ Qt 最近的候选检查还要求唯一的精确 `kind=spell` 动作身份、有
 
 ## 当前验证记录
 
-- 原版 Lua 策略差分：`test_original_strategy_differential.py` 223项通过；包含原版生命周期、固定列表、普通队列及增益维护的五组定向差分共346项通过，均在项目专用 Qt Python 环境执行。
-- TEF Next 实验测试目录：纠偏后 `994 passed`；25条 Pillow `Image.getdata()` 弃用警告，不影响结果。来源策略回归覆盖原生 CDM 使用／跳过、光环候选、技能组父与步骤条件、`edge` 明确变假后重触发及无效状态阻断。
-- Qt候选构建专项：`86 passed`；PyInstaller `onedir` 构建和 `--smoke-test` 通过。候选哈希和完整仓库级检查见[当前状态](CURRENT_STATUS.md)。
-- `git diff --check` 通过。
-- Qt 候选构建和 `--smoke-test` 结果及 SHA-256 记录于 [CURRENT_STATUS.md](CURRENT_STATUS.md)。
-- Qt 界面中的重评提示已明确为“至少等待门槛 + 下一次工作台轮询”，不再把50毫秒门槛误报成50毫秒采样周期。
-- 没有游戏内实机派发、施法成功或性能测试证据；以上全部明确为未验证。
+- 2026-12-08 原版 `Custom.lua` 条件／候选差分：`test_original_strategy_differential.py` 为 `1043 passed`，包括729种策略三态与五项默认技能资格组合、81种多使用组／跳过组状态组合、配置启用清理、优先级回落，以及单条策略预览与完整APL资格区别。
+- 普通 APL／列表保留定向回归：`py -m pytest tests/test_original_strategy_differential.py tests/test_priority_preview.py tests/test_strategy_preview.py tests/test_maintenance_dispatch.py tests/test_list_loop.py -q`，`1153 passed`。
+- 实验目录全量离线回归：`py -m pytest tests -q`，`1812 passed, 2 skipped`，附25条 Pillow 弃用警告；与本任务有关的代码和文档检查见当前状态。
+- Qt候选构建专项：2026-12-07历史记录为 `86 passed`；PyInstaller `onedir` 构建及 `--smoke-test` 当日通过。这些不是本轮重新执行的构建结果。
+- 本轮未构建、部署或启动程序；没有游戏内策略、实际输入、施法成功或性能测试证据。源码差分与离线测试不代表真实客户端数据来源或实际派发已经等价。

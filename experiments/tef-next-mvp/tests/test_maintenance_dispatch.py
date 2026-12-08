@@ -140,7 +140,7 @@ def test_priority_dispatch_does_not_implicitly_require_cooldown_ready():
     decision=run.choose(fields,[action],10.2)
     assert decision is not None and decision.spell_id==20271, run.reason
 
-def test_priority_dispatch_requires_known_cooldown_only_when_explicitly_requested():
+def test_priority_dispatch_preflight_keeps_explicit_ready_gate_separate_from_apl():
     config,fields,_=data(); fields['职业']=2
     row={'spellID':20271,'enabled':True,'requireReady':True}
     action={'kind':'spell','id':20271,'key':6,'learned':True,
@@ -150,7 +150,9 @@ def test_priority_dispatch_requires_known_cooldown_only_when_explicitly_requeste
     fields['环境观察原始页']={0:2,10:0}
     run=SingleAttempt(); assert run.arm_priority({1:row},'PALADIN')
     assert run.choose(fields,[action],10.2) is None
-    assert '公开冷却状态未知' in run.diagnostic['rows'][0]['reason']
+    assert run.diagnostic['stage']=='APL 派发前复核'
+    assert run.diagnostic['field']=='cooldown_active' and run.diagnostic['value'] is None
+    assert '公开冷却状态未知' in run.diagnostic['detail']
 
 def test_priority_dispatch_uses_valid_native_visual_cdm_without_changing_its_provenance():
     _,fields,_=data(); fields['职业']=2

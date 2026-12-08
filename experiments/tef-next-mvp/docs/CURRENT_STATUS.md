@@ -1,6 +1,17 @@
 # TEF Next／TEK Next 当前状态
 
-更新时间：2026-12-07
+更新时间：2026-12-08
+
+## 当前状态：普通 APL 策略语义对照与修正（2026-12-08）
+
+- 本次只施工实验版普通优先级 APL 的配置解释、策略／候选预览及原版 Lua 合成差分；没有重构技能组状态机、运行生命周期、AP协议、Qt界面，也没有扩大输入能力。
+- 对照并实际执行正式源码 `APL/Custom.lua`、`Conditions.lua`、`PublicConditions.lua`、`Engine.lua`、`State.lua`。已覆盖 `CleanRows`、`CleanStrategies`、`SampleStrategies`、`StrategyCondition`、`CheckStrategies`、`Sample`、`Check`、`Evaluate`、`ConditionView`、`Audit`、`Explain` 和引擎 `Refresh/Evaluate/Ledger/Invalidate` 的职责边界；细节见[原版APL语义对照矩阵](ORIGINAL_APL_PARITY_MATRIX.md)。
+- 修正普通 APL 行的缺省启用和无效配置处理、三态未知／假诊断、默认技能资格未知时的顺序回落、无目标但范围状态未知的阻断、原版不接受 `targetType=neutral`，以及优先级入口不把固定列表 `repeatCount/usagePolicy` 当作次数限制。
+- 固定列表末次复核显式使用列表模式，原有列表次数与每目标／每战斗门槛继续保留。APL 候选不再按 `requireReady` 增加原版 `Custom.Check` 未有的硬资格；已有 `SingleAttempt` 发送前显式冷却复核仍作为独立保护。
+- 原版Lua直接差分：`tests/test_original_strategy_differential.py` 当前 `1043 passed`，含多使用组／跳过组状态、策略与默认技能资格的729种三态组合、首个真候选及单条策略预览与完整APL预览差异。普通 APL／优先级／列表相关定向回归最终为 `1153 passed`；全实验目录 `py -m pytest tests -q` 最终为 `1812 passed, 2 skipped`，25条 Pillow 弃用警告。测试均为合成离线状态，不证明游戏内 API 值或派发成功。
+- 仓库 README 检查：基线契约通过；正式 TEF 模拟 `393 passed`；根 pytest `262 passed, 23 subtests passed`；TEK unittest `249` 项通过；TEF 验收包装 `2` 项通过（输入器为模拟对象）；`compileall` 通过；受版本控制的166个 Lua 文件通过 Lua 5.1 解析。259份受版本控制 Markdown 的自然语言启发式扫描未发现英文段落候选，20项命中均为代码命令；`git diff --check` 通过。
+- 尚未等价或受数据来源限制：原版逐技能 `C_Spell.GetSpellLossOfControlCooldownInfo(id)` 与当前格式10全局失控探针的字段粒度不同；AP未提供逐技能公开映射，故不推造结果。指定目标模式、无公开来源的高级状态及真实客户端数据真实性仍不在本任务的已通过范围。
+- 没有部署插件／工作台、替换候选程序、连接游戏或进行实机输入测试；没有修改正式 TEF、正式 TEK、TEAP v3 或 Format 10 协议。本轮变更采用独立本地提交，未推送远端。
 
 ## 当前状态：原生视觉来源策略纠偏完成（2026-12-07）
 

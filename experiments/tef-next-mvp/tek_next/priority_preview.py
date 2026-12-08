@@ -6,6 +6,7 @@ from maintenance_preview import evaluate_row
 from plan_model import sequence
 from strategy_preview import action_public_state, public_state
 from trigger_policy import TriggerPolicyState
+from strategy_validation import clean_behavior, clean_strategies
 
 
 def _control_clear(probe):
@@ -30,11 +31,14 @@ def reset_combat_usage_on_entry(rows, counts, previous_combat, current_combat):
     return result
 
 
-def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None, observe_triggers=False):
-    """按优先级入口能力求值；NATIVE_VISUAL 仍须通过完整身份、质量和新鲜度校验。"""
+def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None, observe_triggers=False,
+                     selection_mode='priority'):
+    """求值优先级 APL；固定列表末次复核可显式选择 list 模式。"""
+    if selection_mode not in ('priority','list'):
+        return {'status':'UNKNOWN','reason':'APL 求值入口未知','candidate':None,'rows':[]}
     try: rows=sequence(rows,16)
     except ValueError: return {'status':'UNKNOWN','reason':'优先级列表格式未知','candidate':None,'rows':[]}
-    state=public_state(fields,now,mode='priority')
+    state=public_state(fields,now,mode=selection_mode)
     if state is None: return {'status':'UNKNOWN','reason':'等待有效且新鲜的 Format 10 公开帧','candidate':None,'rows':[]}
     if not isinstance(fields,dict): return {'status':'UNKNOWN','reason':'观察字段未知','candidate':None,'rows':[]}
     state['read_only']=True; state['engine_available']=False
@@ -51,14 +55,27 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
     for index,row in sorted(rows.items()):
         if not isinstance(row,dict):
             trace.append({'index':index,'result':None,'reason':'条目格式未知'}); unknown.append(index); continue
-        if row.get('enabled',True) is False:
+        enabled=row.get('enabled',True)
+        if enabled is False:
             trace.append({'index':index,'spellID':row.get('spellID'),'result':False,'reason':'条目已停用'}); continue
-        usage_policy=row.get('usagePolicy','always')
-        if usage_policy not in ('always','target','combat'):
-            trace.append({'index':index,'spellID':row.get('spellID'),'result':None,'reason':'使用轮次配置未知'}); unknown.append(index); continue
-        # 普通 APL 每次精确回执后重新求值，不受 Profiles 固定序列的 repeatCount 限制。
-        # 仅显式的 target/combat 轮次策略使用该计数；target 仍因缺少精确目标身份而保持 UNKNOWN。
-        if usage_policy in ('target','combat'):
+        if type(enabled) is not bool:
+            trace.append({'index':index,'spellID':row.get('spellID'),'result':False,'reason':'条目启用配置无效'}); continue
+        if row.get('invalid'):
+            trace.append({'index':index,'spellID':row.get('spellID'),'result':False,'reason':'APL 条目配置无效：'+str(row.get('invalid'))}); continue
+        try:
+            clean_strategies(row.get('strategies'))
+            behavior=clean_behavior(row)
+        except (ValueError,TypeError):
+            trace.append({'index':index,'spellID':row.get('spellID'),'result':False,'reason':'APL 条目配置无效'}); continue
+        # Profiles 的 repeatCount／usagePolicy 只属于固定列表。
+        # 普通 APL 按 Custom.lua 每次重评；不使用这两个列表字段。
+        if selection_mode=='list':
+            usage_policy=row.get('usagePolicy','always')
+            if usage_policy not in ('always','target','combat'):
+                trace.append({'index':index,'spellID':row.get('spellID'),'result':None,'reason':'使用轮次配置未知'}); unknown.append(index); continue
+        else:
+            usage_policy='always'
+        if selection_mode=='list' and usage_policy in ('target','combat'):
             limit=row.get('repeatCount',1)
             counts=state.get('priority_usage_counts',{})
             used=counts.get(index,0) if isinstance(counts,dict) else None
@@ -66,9 +83,9 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
                 trace.append({'index':index,'spellID':row.get('spellID'),'result':None,'reason':'使用次数进度未知'}); unknown.append(index); continue
             if used>=limit:
                 trace.append({'index':index,'spellID':row.get('spellID'),'result':False,'reason':'本方案使用次数已完成'}); continue
-        if usage_policy=='target':
+        if selection_mode=='list' and usage_policy=='target':
             trace.append({'index':index,'spellID':row.get('spellID'),'result':None,'reason':'每目标一次需要精确目标身份；当前 AP 未提供目标身份信号'}); unknown.append(index); continue
-        if usage_policy=='combat':
+        if selection_mode=='list' and usage_policy=='combat':
             if state.get('combat') is None:
                 trace.append({'index':index,'spellID':row.get('spellID'),'result':None,'reason':'战斗状态未知，无法确定每战斗一次的轮次'}); unknown.append(index); continue
             if state.get('combat') is False:
@@ -80,7 +97,7 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
         if len(matches)!=1:
             reason='动作身份缺失' if not matches else '技能动作身份重复，无法确定按键'
             trace.append({'index':index,'spellID':sid,'result':None,'reason':reason}); unknown.append(index); continue
-        behavior=row.get('behavior') or {}
+        behavior=behavior or {}
         trigger=behavior.get('trigger','continuous') if isinstance(behavior,dict) else None
         scope=behavior.get('scope','entry') if isinstance(behavior,dict) else None
         if (not isinstance(behavior,dict) or trigger not in ('continuous','edge','combat')
@@ -89,7 +106,10 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
                 or behavior.get('preemptChannel',False) or behavior.get('emergency',False)
                 or behavior.get('after','resume')!='resume'):
             trace.append({'index':index,'spellID':sid,'result':None,'reason':'触发／抢占生命周期尚未接入'}); unknown.append(index); continue
-        if row.get('targetMode','auto')!='auto':
+        target_mode=row.get('targetMode','auto')
+        if target_mode not in ('auto','self','friendly','enemy','ground'):
+            trace.append({'index':index,'spellID':sid,'result':False,'reason':'APL 目标方式配置无效'}); continue
+        if target_mode!='auto':
             trace.append({'index':index,'spellID':sid,'result':None,'reason':'指定目标方式尚未接入执行候选'}); unknown.append(index); continue
         strategy_result,strategy_reason=evaluate_row(row,state)
         trigger_key=('priority-spell',sid) if scope=='spell' else ('priority',index)
@@ -188,24 +208,17 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
             ('known','技能未学'),('usable','技能当前不可用'),('power_ok','当前资源不足'),('in_range','目标超出技能范围'),
             ('loss_control_clear','自身失控状态不满足'))
             if normalized.get(key) is False and not (key=='in_range' and sid==6603)),None)
-        require_ready=row.get('requireReady') is True
-        if unavailable is None and require_ready and normalized.get('cooldown_active') is True:
-            unavailable='技能冷却中'
         if strategy_result is True and unavailable:
             # 原版 APL 按序扫描规则：单项公开资格不满足时继续评估下一项。
             # skipUnavailable 属于固定序列语义，不改变优先级推荐语义。
             outcome=False
             reason='策略满足，但%s；继续检查下一优先级条目' % unavailable
-        elif strategy_result is True and require_ready and normalized.get('cooldown_active') is None:
-            outcome=None; reason='公开冷却状态未知；保留未知诊断并继续检查下一项'
         elif strategy_result is True and outcome is None:
             unknown_qualifications=(('known','技能学习状态'),('usable','技能可用状态'),
                                     ('power_ok','资源状态'),('in_range','技能范围状态'),
                                     ('loss_control_clear','自身失控状态'))
             unknown_qualification=next((label for key,label in unknown_qualifications
-                          if normalized.get(key) is None and not (
-                              key=='in_range' and (sid==6603 or
-                                  (state.get('target_type')=='none' and row.get('targetMode','auto')=='auto')))),None)
+                          if normalized.get(key) is None and not (key=='in_range' and sid==6603)),None)
             if unknown_qualification:
                 reason='公开%s未知；保留未知诊断并继续检查下一项' % unknown_qualification
         if trigger_allowed is False:
@@ -223,12 +236,18 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
                 if 'CDM 来源 NATIVE_VISUAL' in strategy_reason:
                     reason='策略、技能资格及状态均满足；CDM 来源 NATIVE_VISUAL'
             elif strategy_result is True and unavailable: reason='策略满足，但%s；继续检查下一优先级条目' % unavailable
-            elif strategy_result is True and require_ready and normalized.get('cooldown_active') is None: reason='公开冷却状态未知；保留未知诊断并继续检查下一项'
             elif strategy_result is False: reason=strategy_reason
             elif normalized['known'] is False: reason='技能未学'
             elif normalized['usable'] is False: reason='技能当前不可用'
             elif normalized['power_ok'] is False: reason='当前资源不足'
             elif normalized['in_range'] is False: reason='目标超出技能范围'
+            elif strategy_result is True and outcome is None:
+                unknown_qualification=next((label for key,label in (
+                    ('known','技能学习状态'),('usable','技能可用状态'),('power_ok','资源状态'),
+                    ('in_range','技能范围状态'),('loss_control_clear','自身失控状态'))
+                    if normalized.get(key) is None and not (key=='in_range' and sid==6603)),None)
+                reason=('公开%s未知；保留未知诊断并继续检查下一项' % unknown_qualification
+                        if unknown_qualification else '至少一项公开资格未知')
             elif outcome is False: reason='条目停用或明确不满足'
             else: reason=strategy_reason if strategy_result is None else '至少一项公开资格未知'
         item={'index':index,'spellID':sid,'result':outcome,'reason':reason}

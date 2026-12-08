@@ -245,7 +245,8 @@ class SingleAttempt:
             # 末次复核只传一个条目，求值器的列表索引必须从1开始；
             # 原始序号仍保留在外层用于回执身份和列表进度。
             trial_state['priority_usage_counts']={1:prior_count}
-            report=preview_priority({1:candidate_row},fields,now,runtime_state=trial_state)
+            report=preview_priority({1:candidate_row},fields,now,runtime_state=trial_state,
+                                     selection_mode='list')
             candidate=report.get('candidate')
             if not candidate:
                 detail=report.get('reason','没有明确候选')

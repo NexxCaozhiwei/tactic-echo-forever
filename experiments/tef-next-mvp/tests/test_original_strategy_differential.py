@@ -1,5 +1,6 @@
 """使用合成状态调用仓库中原版 Lua 策略条件；不连接输入。"""
 from pathlib import Path
+import itertools
 import sys
 import pytest
 from lupa.lua51 import LuaRuntime
@@ -9,6 +10,8 @@ from maintenance_preview import condition, evaluate_row
 from strategy_validation import clean_condition, clean_strategies, clean_behavior, upgrade_legacy
 from offline_lifecycle import OfflinePolicy, OfflineLifecycle
 from offline_priority import select, check
+from priority_preview import preview_priority
+from strategy_preview import preview_row
 from profile_validation import clean_profile
 from custom_validation import clean_custom_rows
 
@@ -64,6 +67,25 @@ def test_strategy_combination_matches_original(mode,combat,moving,original):
     state=lua.table_from({'actions':lua.table_from({}),'combat':lua.table_from({'in_combat':combat}),'moving':moving})
     original_result,_=custom.CheckStrategies(custom,state,lrow,1)
     assert evaluate_row(row,{'combat':combat,'moving':moving})[0] is original_result
+
+
+@pytest.mark.parametrize('values',itertools.product((True,False,None),repeat=4))
+def test_multiple_use_and_skip_groups_match_original_and_unknown_semantics(values,original):
+    lua,custom=original
+    custom.ConditionView=lua.eval('function() return "synthetic" end')
+    combat,moving,usable,in_range=values
+    row={'spellID':10157,'strategies':{
+        1:{'mode':'use','conditions':{1:{'kind':'combat','value':True},2:{'kind':'moving','value':True}}},
+        2:{'mode':'use','conditions':{1:{'kind':'usable','value':True}}},
+        3:{'mode':'skip','conditions':{1:{'kind':'range','value':True}}},
+    }}
+    action={'usable':usable,'power_ok':True,'in_range':in_range}
+    state=lua.table_from({'actions':lua.table_from({'custom_1':lua.table_from(action)}),
+                          'combat':lua.table_from({'in_combat':combat}),'moving':moving})
+    original_result,_=custom.CheckStrategies(custom,state,lua.table_from(row,recursive=True),1)
+    python_state={'combat':combat,'moving':moving,'usable':{10157:usable},
+                  'power_ok':{10157:True},'in_range':{10157:in_range}}
+    assert evaluate_row(row,python_state)[0] is original_result
 
 @pytest.mark.parametrize('kind',['range','learned','succeeded'])
 @pytest.mark.parametrize('value',[True,False,None])
@@ -166,7 +188,7 @@ def test_control_match_matches_original(control,types,complete,original):
     {'kind':'rangedEnemies','min':1,'spellID':10157}, {'kind':'lossOfControl','value':True,'control':'stun'},
     {'kind':'internalCooldown','threshold':0}, {'kind':'internalCooldown','threshold':3},
     {'kind':'learned','value':False,'spellID':2147483647}, {'kind':'learned','value':False,'spellID':2147483648},
-    {'kind':'cdmStacks','min':3}, {'kind':'targetType','target':'friendly'}, {'kind':'targetType','target':'bogus'},
+    {'kind':'cdmStacks','min':3}, {'kind':'targetType','target':'friendly'}, {'kind':'targetType','target':'neutral'}, {'kind':'targetType','target':'bogus'},
     {'kind':'combat','value':True,'future':1},
 ])
 def test_condition_cleaning_matches_original(raw,original):
@@ -297,6 +319,111 @@ def test_priority_candidate_selection_matches_original(first_known,second_known,
     actual,results=select(rows,actions,{'combat':combat})
     assert (candidate['spellID'] if candidate else None)==(actual['spellID'] if actual else None)
     assert [trace[i]['result'] for i in (1,2)]==['TRUE' if v is True else 'FALSE' if v is False else 'UNKNOWN' for _,v in results]
+
+
+@pytest.mark.parametrize('enabled',[None,True,False,'invalid'])
+def test_default_enabled_and_invalid_enabled_match_original_clean_rows(enabled,original):
+    lua,custom=original
+    raw={'spellID':10157}
+    if enabled is not None: raw['enabled']=enabled
+    cleaned=custom.CleanRows(lua.table_from({1:raw},recursive=True))[1]
+    action={'spellID':10157,'known':True,'usable':True,'power_ok':True,
+            'in_range':True,'loss_control_clear':True}
+    state=lua.table_from({'actions':lua.table_from({'custom_1':lua.table_from(action)})})
+    original_result=custom.Check(custom,state,cleaned,1)[0]
+    assert check(raw,action,{}) is original_result
+
+
+@pytest.mark.parametrize('values',itertools.product((True,False,None),repeat=6))
+def test_strategy_and_default_qualification_three_state_precedence_matches_original(values,original):
+    lua,custom=original
+    strategy_combat,known,usable,power_ok,in_range,loss_control_clear=values
+    raw={'spellID':10157,'strategies':{1:{'mode':'use','conditions':{
+        1:{'kind':'combat','value':True}}}}}
+    cleaned=custom.CleanRows(lua.table_from({1:raw},recursive=True))[1]
+    action={'spellID':10157,'known':known,'usable':usable,'power_ok':power_ok,
+            'in_range':in_range,'loss_control_clear':loss_control_clear}
+    state=lua.table_from({'actions':lua.table_from({'custom_1':lua.table_from(action)}),
+                          'combat':lua.table_from({'in_combat':strategy_combat})})
+    original_result=custom.Check(custom,state,cleaned,1)[0]
+    actual=check(raw,action,{'combat':strategy_combat})
+    assert actual is original_result
+
+
+def test_single_strategy_preview_matches_original_condition_while_full_apl_checks_qualification(original):
+    lua,custom=original
+    raw={'spellID':10157,'strategies':{1:{'mode':'use','conditions':{
+        1:{'kind':'combat','value':True}}}}}
+    cleaned=custom.CleanRows(lua.table_from({1:raw},recursive=True))[1]
+    action={'spellID':10157,'known':False,'usable':True,'power_ok':True,
+            'in_range':True,'loss_control_clear':True}
+    lua_state=lua.table_from({'maintenanceRows':lua.table_from({1:cleaned}),
+        'actions':lua.table_from({'custom_1':lua.table_from(action)}),
+        'combat':lua.table_from({'in_combat':True}),'moving':False,'readOnly':True})
+    original_strategy=custom.CheckStrategies(custom,lua_state,cleaned,1)[0]
+    original_candidate=custom.Evaluate(custom,lua_state,lua.table_from({'custom':lua.table()}),'MAGE')[0]
+
+    observed={'观察帧时间':5.0,'战斗':1,'移动':0,
+        '环境观察原始页':{0:2,2:12*64+12,3:0,10:0},'CDM观察':[],
+        '动作目录':[{'kind':'spell','id':10157,'key':1,'learned':False,
+            'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}]}
+    single_result,_=preview_row(raw,observed,5.1,mode='priority')
+    full_result=preview_priority({1:raw},observed,5.1)
+    assert single_result is original_strategy is True
+    assert original_candidate is None
+    assert full_result['candidate'] is None and full_result['rows'][0]['result'] is False
+
+
+@pytest.mark.parametrize('combat,wire',[ (True,1),(False,0),(None,255) ])
+def test_full_priority_preview_selects_first_true_after_false_or_unknown_like_original(combat,wire,original):
+    lua,custom=original
+    raw_rows={1:{'spellID':10157,'strategies':{1:{'mode':'use','conditions':{
+                    1:{'kind':'combat','value':True}}}}},
+              2:{'spellID':10220}}
+    cleaned=custom.CleanRows(lua.table_from(raw_rows,recursive=True))
+    actions={1:{'spellID':10157,'known':True,'usable':True,'power_ok':True,
+                'in_range':True,'loss_control_clear':True},
+             2:{'spellID':10220,'known':True,'usable':True,'power_ok':True,
+                'in_range':True,'loss_control_clear':True}}
+    lua_state=lua.table_from({'maintenanceRows':cleaned,
+        'actions':lua.table_from({'custom_1':lua.table_from(actions[1]),'custom_2':lua.table_from(actions[2])}),
+        'combat':lua.table_from({'in_combat':combat})})
+    original_candidate=custom.Evaluate(custom,lua_state,lua.table_from({'custom':lua.table()}),'MAGE')[0]
+    observed={'观察帧时间':5.0,'战斗':wire,'移动':0,
+        '环境观察原始页':{0:2,2:12*64+12,3:0,10:0},'CDM观察':[],
+        '动作目录':[
+            {'kind':'spell','id':10157,'key':1,'learned':True,
+             'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}},
+            {'kind':'spell','id':10220,'key':2,'learned':True,
+             'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}},
+        ]}
+    report=preview_priority(raw_rows,observed,5.1)
+    assert report['candidate']['spellID']==original_candidate['spellID']
+    assert report['candidate']['index']==original_candidate['customIndex']
+
+
+def test_priority_apl_ignores_fixed_list_fields_and_original_custom_readiness_flag(original):
+    lua,custom=original
+    # repeatCount/usagePolicy 不属于 Custom.lua 的普通 APL 行；仅比较其去除列表字段后的原版行。
+    raw={'spellID':10157,'enabled':True,'requireReady':True}
+    cleaned=custom.CleanRows(lua.table_from({1:raw},recursive=True))[1]
+    action={'spellID':10157,'known':True,'usable':True,'power_ok':True,
+            'in_range':True,'loss_control_clear':True,'ready':False}
+    state=lua.table_from({'maintenanceRows':lua.table_from({1:cleaned}),
+        'actions':lua.table_from({'custom_1':lua.table_from(action)}),'combat':lua.table_from({'in_combat':True}),
+        'moving':False,'readOnly':True})
+    original_candidate=custom.Evaluate(custom,state,lua.table_from({'custom':lua.table()}),'MAGE')[0]
+    observed={'观察帧时间':5.0,'战斗':1,'移动':0,
+        '环境观察原始页':{0:2,2:12*64+12,3:0,10:0},'CDM观察':[],
+        '动作目录':[{'kind':'spell','id':10157,'key':1,'learned':True,
+            'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':False}}]}
+    for policy,count in (('always',1),('combat',1),('combat',2),('target',99)):
+        row={**raw,'usagePolicy':policy,'repeatCount':count}
+        original_shared_row=custom.CleanRows(lua.table_from({1:row},recursive=True))[1]
+        assert original_shared_row['invalid']=='CUSTOM_CONDITION_UNSUPPORTED'
+        report=preview_priority({1:row},observed,5.1,runtime_state={'priority_usage_counts':{1:count}})
+        assert (report['candidate']['spellID'] if report['candidate'] else None)==(original_candidate and original_candidate['spellID'])
+        assert report['status']=='CANDIDATE'
 
 
 def test_ordinary_apl_ignores_fixed_sequence_repeat_count_like_original(original):

@@ -7,7 +7,9 @@ def check(row,action,state,index=None):
     if not isinstance(row,dict): return None
     owned=state.get('maintenance_owned',{})
     if row.get('group') is None and isinstance(owned,dict) and owned.get(row.get('spellID')): return False
-    if row.get('invalid') or row.get('enabled') is not True: return False
+    # CleanRows 默认启用；类型异常会被原版清理为 invalid 后阻断。
+    enabled=row.get('enabled',True)
+    if row.get('invalid') or type(enabled) is not bool or enabled is False: return False
     action=action if isinstance(action,dict) else {}
     if action.get('reason') in ('CUSTOM_SPELL_UNSUPPORTED','CUSTOM_PASSIVE_SPELL'): return False
     if action.get('reason') in ('CUSTOM_TARGET_UNKNOWN','CUSTOM_PASSIVE_UNKNOWN','CUSTOM_METADATA_UNKNOWN'): return None
@@ -36,10 +38,6 @@ def check(row,action,state,index=None):
     for key in ('known','usable','power_ok','in_range','loss_control_clear'):
         if key=='in_range' and row.get('spellID')==6603: continue
         value=action.get(key)
-        # 无目标时，客户端范围查询通常返回 UNKNOWN。范围条件若由用户显式加入，
-        # 已在 evaluate_row 中保持 UNKNOWN；这里只跳过默认自动目标的无目标测距。
-        if key=='in_range' and value is None and state.get('target_type')=='none' and row.get('targetMode','auto')=='auto':
-            continue
         if value is False: return False
         if value is not True: unknown=True
     moving=row.get('moving','any')

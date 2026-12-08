@@ -330,12 +330,27 @@ def test_priority_preview_ordinary_apl_rechecks_successful_rows_without_sequence
     assert after_success['rows'][0]['result'] is True
 
 
-def test_priority_preview_keeps_explicit_combat_repeat_limit():
+def test_priority_apl_ignores_fixed_list_repeat_and_usage_fields():
     rows={1:{'spellID':101,'repeatCount':2,'usagePolicy':'combat'},2:{'spellID':102}}
     observed=fields([spell(101,1),spell(102,2)]); observed['战斗']=1
     after_one=preview_priority(rows,observed,5.1,runtime_state={'priority_usage_counts':{1:1}})
     assert after_one['candidate']['index']==1
     after_two=preview_priority(rows,observed,5.1,runtime_state={'priority_usage_counts':{1:2}})
+    assert after_two['candidate']['index']==1
+    assert after_two['rows'][0]['result'] is True
+    rows[1]['usagePolicy']='target'
+    target=preview_priority(rows,fields([spell(101,1),spell(102,2)]),5.1)
+    assert target['candidate']['index']==1
+
+
+def test_fixed_list_recheck_keeps_target_and_combat_usage_fields():
+    rows={1:{'spellID':101,'repeatCount':2,'usagePolicy':'combat'},2:{'spellID':102}}
+    observed=fields([spell(101,1),spell(102,2)]); observed['战斗']=1
+    after_one=preview_priority(rows,observed,5.1,runtime_state={'priority_usage_counts':{1:1}},
+                               selection_mode='list')
+    assert after_one['candidate']['index']==1
+    after_two=preview_priority(rows,observed,5.1,runtime_state={'priority_usage_counts':{1:2}},
+                                selection_mode='list')
     assert after_two['candidate']['index']==2
     assert after_two['rows'][0]['reason']=='本方案使用次数已完成'
 
@@ -366,30 +381,34 @@ def test_priority_preview_falls_through_when_group_step_is_waiting_on_cooldown()
 def test_priority_preview_keeps_target_usage_unknown_without_exact_target_identity():
     rows={1:{'spellID':101,'usagePolicy':'target'},2:{'spellID':102}}
     result=preview_priority(rows,fields([spell(101,1),spell(102,2)]),5.1)
-    assert result['candidate']['index']==2 and result['status']=='CANDIDATE'
-    assert result['rows'][0]['result'] is None
-    assert '精确目标身份' in result['rows'][0]['reason']
+    assert result['candidate']['index']==1 and result['status']=='CANDIDATE'
+    fixed=preview_priority(rows,fields([spell(101,1),spell(102,2)]),5.1,selection_mode='list')
+    assert fixed['candidate']['index']==2 and fixed['status']=='CANDIDATE'
+    assert fixed['rows'][0]['result'] is None
+    assert '精确目标身份' in fixed['rows'][0]['reason']
 
 
 def test_combat_usage_waits_outside_combat_then_uses_repeat_count_inside_combat():
     rows={1:{'spellID':101,'usagePolicy':'combat','repeatCount':2},2:{'spellID':102}}
     actions=[spell(101,1),spell(102,2)]
     outside=fields(actions); outside['战斗']=0
-    waiting=preview_priority(rows,outside,5.1)
+    waiting=preview_priority(rows,outside,5.1,selection_mode='list')
     assert waiting['candidate']['index']==2
     assert waiting['rows'][0]['result'] is False
     assert '等待进入战斗' in waiting['rows'][0]['reason']
     inside=fields(actions); inside['战斗']=1
-    first=preview_priority(rows,inside,5.1,runtime_state={'priority_usage_counts':{1:1}})
+    first=preview_priority(rows,inside,5.1,runtime_state={'priority_usage_counts':{1:1}},
+                           selection_mode='list')
     assert first['candidate']['index']==1
-    second=preview_priority(rows,inside,5.1,runtime_state={'priority_usage_counts':{1:2}})
+    second=preview_priority(rows,inside,5.1,runtime_state={'priority_usage_counts':{1:2}},
+                            selection_mode='list')
     assert second['candidate']['index']==2
 
 
 def test_combat_usage_unknown_is_diagnosed_and_lower_priority_is_checked():
     rows={1:{'spellID':101,'usagePolicy':'combat'},2:{'spellID':102}}
     observed=fields([spell(101,1),spell(102,2)]); observed['战斗']=255
-    result=preview_priority(rows,observed,5.1)
+    result=preview_priority(rows,observed,5.1,selection_mode='list')
     assert result['candidate']['index']==2 and result['status']=='CANDIDATE'
     assert result['rows'][0]['result'] is None
     assert '战斗状态未知' in result['rows'][0]['reason']
@@ -423,8 +442,34 @@ def test_priority_preview_does_not_require_cooldown_state_unless_configured():
     result=preview_priority({1:{'spellID':101}},fields([action]),5.1)
     assert result['status']=='CANDIDATE' and result['candidate']['index']==1
     explicit=preview_priority({1:{'spellID':101,'requireReady':True}},fields([action]),5.1)
-    assert explicit['status']=='UNKNOWN' and explicit['candidate'] is None
-    assert '公开冷却状态未知' in explicit['rows'][0]['reason']
+    assert explicit['status']=='CANDIDATE' and explicit['candidate']['index']==1
+
+
+def test_explicit_cooldown_strategy_requires_public_cooldown_value():
+    row={'spellID':101,'strategies':{1:{'mode':'use','conditions':{
+        1:{'kind':'cooldown','value':False}}}}}
+    active=preview_priority({1:row},fields([spell(101,1,cooldown_ready=False)]),5.1)
+    assert active['status']=='NO_CANDIDATE' and active['rows'][0]['result'] is False
+    missing=spell(101,1); missing.pop('public_state')
+    missing['public_state']={'usable':True,'power_ok':True,'in_range':True}
+    unknown=preview_priority({1:row},fields([missing]),5.1)
+    assert unknown['status']=='UNKNOWN' and unknown['rows'][0]['result'] is None
+
+
+def test_priority_range_unknown_without_target_does_not_pass_default_qualification():
+    rows={1:{'spellID':101},2:{'spellID':102}}
+    observed=fields([spell(101,1,in_range=None),spell(102,2)])
+    observed['环境观察原始页'][0]=0
+    result=preview_priority(rows,observed,5.1)
+    assert result['candidate']['index']==2 and result['rows'][0]['result'] is None
+    assert '范围状态未知' in result['rows'][0]['reason']
+
+
+def test_invalid_original_apl_row_is_not_a_candidate():
+    result=preview_priority({1:{'spellID':101,'invalid':'CUSTOM_CONDITION_INVALID'},
+                             2:{'spellID':102}},fields([spell(101,1),spell(102,2)]),5.1)
+    assert result['candidate']['index']==2
+    assert result['rows'][0]['result'] is False
 
 def test_legacy_activity_condition_uses_public_cooldown_state():
     cooling={1:{'spellID':101,'activity':'active'}}
