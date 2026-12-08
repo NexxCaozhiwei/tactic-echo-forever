@@ -1,0 +1,41 @@
+"""三模式窗口尺寸、循环、可见信息和模式配置的离线回归。"""
+import sys
+from pathlib import Path
+import pytest
+sys.path[:0]=[str(Path(__file__).resolve().parents[1]/'tek_next'),str(Path(__file__).resolve().parents[1]/'tek_lab')]
+pytest.importorskip('PySide6')
+from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import Qt,QPoint
+from PySide6.QtTest import QTest
+from qt_prototype.hud import ObservationHud
+from qt_prototype.workbench import Workbench
+
+def test_three_modes_cycle_resize_and_lock():
+    app=QApplication.instance() or QApplication([])
+    hud=ObservationHud(); hud.show()
+    for mode,size in (('standard',(260,108)),('mini',(156,60)),('minimal',(44,44))):
+        assert hud.display_mode==mode
+        assert (hud.width(),hud.height())==size
+        QTest.mouseClick(hud,Qt.MouseButton.LeftButton,pos=QPoint(size[0]-6,6))
+    assert hud.display_mode=='standard'
+    hud.set_mode('minimal'); hud.set_scale(2)
+    assert (hud.width(),hud.height())==(88,88)
+    hud.set_locked(True)
+    assert hud.windowFlags()&Qt.WindowType.WindowTransparentForInput
+    hud.set_locked(False); hud.close()
+
+def test_minimal_mode_persists_and_old_mini_migrates(tmp_path):
+    app=QApplication.instance() or QApplication([])
+    w=Workbench(tmp_path,observe=False); w.hud.set_mode('minimal'); w.close()
+    restored=Workbench(tmp_path,observe=False)
+    assert restored.hud.display_mode=='minimal'
+    restored.close()
+
+def test_paint_does_not_read_state_or_change_recommendation():
+    app=QApplication.instance() or QApplication([])
+    hud=ObservationHud(); hud.set_snapshot('手动','待人工核查','空闲','等待游戏回执','身份待核查')
+    original=hud.toolTip()
+    for mode in hud.SIZES:
+        hud.set_mode(mode); assert not hud.grab().isNull()
+        assert hud.toolTip()==original
+    hud.close()

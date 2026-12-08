@@ -9,6 +9,12 @@ from asset_manifest import discover_probe_data, discover_probe_manifests, discov
 from blp_poc import convert_blp
 from .casc_resources import CascResourceService, cache_png_path, read_resource_index
 
+# wowdev 公共名称表：interface/glues/charactercreate/ui-charactercreate-classes.blp。
+CLASS_ATLAS_ID=131146
+CLASS_ICON_CELLS={'WARRIOR':(0,0),'MAGE':(1,0),'ROGUE':(2,0),'DRUID':(3,0),
+    'HUNTER':(0,1),'SHAMAN':(1,1),'PRIEST':(2,1),'WARLOCK':(3,1),
+    'PALADIN':(0,2),'DEATHKNIGHT':(1,2),'MONK':(2,2),'DEMONHUNTER':(3,2),'EVOKER':(0,3)}
+
 class _Signals(QObject):
     finished=Signal(str,object)
     failed=Signal(str)
@@ -150,10 +156,10 @@ class AssetService(QObject):
     def sync_resources(self,tool):
         if not self.game_root or not self.local_identity or self.local_identity[0]!='wowf' or not self.local_identity[1]:
             raise ValueError('请先设置并验证 Forever 游戏目录及 Build。')
-        if not self.manifest_entries: raise ValueError('请先从本插件资源清单载入公开 FileDataID。')
         selected=Path(self.game_root)
         storage=selected if (selected/'_forever_'/'.flavor.info').is_file() else selected.parent if selected.name.lower()=='_forever_' else selected
-        self.casc.start(tool,storage,self.local_identity,self.cache,self.manifest_entries,self.file_hashes)
+        entries=list(self.manifest_entries)+[{'quality':'PUBLIC','fileDataID':CLASS_ATLAS_ID}]
+        self.casc.start(tool,storage,self.local_identity,self.cache,entries,self.file_hashes)
     def cancel_sync(self): self.casc.cancel()
     def _finished(self,kind,result):
         if kind=='probe_data':
@@ -235,6 +241,20 @@ class AssetService(QObject):
                 painter=QPainter(pix); painter.setPen(QColor('#738398')); painter.drawText(pix.rect(),0x84,'?'); painter.end()
                 QPixmapCache.insert(placeholder,pix)
         return QIcon(pix)
+    def class_icon(self,class_token):
+        cell=CLASS_ICON_CELLS.get(class_token)
+        if cell is None: return self.icon('placeholder',0)
+        self.mapping[('classAtlas',CLASS_ATLAS_ID)]=CLASS_ATLAS_ID
+        # 复用异步资源读取与按产品／Build隔离的缓存，不在HUD心跳中读文件。
+        self.icon('classAtlas',CLASS_ATLAS_ID)
+        digest=self.file_hashes.get(CLASS_ATLAS_ID)
+        key=f'tefqt:{self.cache}:{self.generation}:{CLASS_ATLAS_ID}:{digest or ""}'
+        atlas=QPixmapCache.find(key)
+        if atlas is None or atlas.isNull(): return self.icon('placeholder',0)
+        x,y=cell
+        return QIcon(atlas.copy(round(x*atlas.width()/4),round(y*atlas.height()/4),
+                                round(atlas.width()/4),round(atlas.height()/4)))
+
     def close(self):
         if self.casc.job: self.casc.cancel()
         return self.pool.waitForDone(3000)

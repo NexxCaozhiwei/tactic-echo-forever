@@ -907,7 +907,7 @@ def test_visual_refresh_keeps_library_selection_and_draft(app,tmp_path):
     action=dict(action,visual={'范围内':False}); w.observer.events.put(('OBSERVING','正常',{'职业':8,'动作目录':[action]})); w.poll()
     assert w.library_model.item(0,0) is item and w.library.currentIndex().isValid() and not w.workspace.dirty
     w.observer.events.put(('DISCONNECTED','未连接',None)); w.poll()
-    assert w.hud.class_name=='未知' and not w.workspace.dirty
+    assert w.current_class is None and not w.workspace.dirty
     w.observer=None; w.close()
 
 def test_plan_toggle_updates_only_draft_and_selection_is_read_only(app,tmp_path):

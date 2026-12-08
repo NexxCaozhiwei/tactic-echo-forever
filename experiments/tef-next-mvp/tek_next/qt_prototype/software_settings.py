@@ -135,19 +135,23 @@ class SoftwareSettingsDialog(QDialog):
         self.tabs.addTab(page, "资源管理")
 
     def _build_hud(self, hud):
-        page, layout = self._page("HUD", "标准版显示模式、启停、当前施法、当前派发和问题；简洁版仅显示当前派发。外观设置立即应用并保存在 TEK Next 窗口设置中。锁定与鼠标穿透状态不改变观察或派发权限。")
+        page, layout = self._page("HUD", "标准、简略、最小三种图标布局；完整施法、派发和问题信息可在悬停提示查看。外观设置立即应用并保存在 TEK Next 窗口设置中。锁定与鼠标穿透状态不改变观察或派发权限。")
         form = QFormLayout()
-        self.hud_mini = QCheckBox("使用简洁版 HUD（仅显示当前派发）")
+        self.hud_mode=QComboBox()
+        for label,mode in (('标准（260×108）','standard'),('简略（156×60）','mini'),('最小（44×44）','minimal')): self.hud_mode.addItem(label,mode)
+        self.hud_preview=QCheckBox('显示后续只读预览图标')
+        self.hud_preview.setChecked(hud.preview_enabled if hud is not None else True)
         self.hud_locked = QCheckBox("锁定并启用鼠标穿透")
         self.hud_scale = QComboBox()
         for value in (50, 75, 100, 125, 150, 175, 200):
             self.hud_scale.addItem(f"{value}%", value)
         if hud is not None:
-            self.hud_mini.setChecked(bool(hud.mini))
+            self.hud_mode.setCurrentIndex(max(0,self.hud_mode.findData(hud.display_mode)))
             self.hud_locked.setChecked(bool(hud.locked))
             index = self.hud_scale.findData(round(hud.scale * 100))
             self.hud_scale.setCurrentIndex(max(0, index))
-        form.addRow("尺寸", self.hud_mini)
+        form.addRow("显示模式",self.hud_mode)
+        form.addRow("预览",self.hud_preview)
         form.addRow("交互", self.hud_locked)
         form.addRow("缩放", self.hud_scale)
         layout.addLayout(form)

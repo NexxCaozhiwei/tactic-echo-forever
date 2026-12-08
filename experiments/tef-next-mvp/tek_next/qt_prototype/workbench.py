@@ -115,6 +115,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if self.settings.value('hud/position') is not None: self.hud.move(self.settings.value('hud/position'))
         mini=self.settings.value('hud/mini',False,type=bool); locked=self.settings.value('hud/locked',False,type=bool)
         self.hud_mini.setChecked(mini); self.hud_lock.setChecked(locked)
+        hud_mode=self.settings.value('hud/mode','mini' if mini else 'standard')
+        self.hud.set_mode(hud_mode if hud_mode in self.hud.SIZES else 'standard')
+        self.hud.preview_enabled=self.settings.value('hud/preview',True,type=bool)
+        self.hud.mode_changed.connect(self.save_hud_mode)
         scale=self.settings.value('hud/scale',1.0,type=float)
         if 0.5<=scale<=2: self.hud.set_scale(scale)
         self.timer=QTimer(self); self.timer.timeout.connect(self.poll); self.timer.start(self.app_settings['poll_interval_ms'])
@@ -428,7 +432,40 @@ class Workbench(ProjectTransferActions,QMainWindow):
             snapshot={'state':'INPUT_UNKNOWN' if callable(exists) and exists() else 'CLEAR'}
         dispatch=self._hud_current_dispatch(snapshot)
         issue=self._hud_current_issue(fields,fresh,snapshot)
+        report=getattr(self,'_hud_report',{}) if fresh and getattr(self,'_hud_report_fields',None) is fields else {}
+        candidate=report.get('candidate')
+        sid=candidate.get('spellID') if isinstance(candidate,dict) else None
+        if sid:
+            self.hud.set_recommendation(self.assets.icon('spell',sid),self._hud_spell_name(sid))
+        else:
+            self.hud.set_recommendation(self.assets.class_icon(self.current_class if fresh else None), '职业图标')
+        preview_ids=[]
+        for item in report.get('rows',[]):
+            other=item.get('spellID')
+            if item.get('result') is True and other and other!=sid and other not in preview_ids: preview_ids.append(other)
+        source=''
+        if self.priority_config and self.priority_active:
+            source=('列表循环' if self.dispatch_kind=='sequence' else '优先级推荐')+' · '+str(self.priority_config[1])
+        elif self.selected: source=str(self.selected[0])+' · '+str(self.selected[2])
+        from binding_codes import binding_from_token
+        binding=(candidate.get('binding') or binding_from_token(candidate.get('key'))) if candidate else ''
+        cast_fraction=None
+        observation=fields.get('施法观察',{}) if fresh and fields else {}
+        total=observation.get('自身总时长'); remaining=observation.get('自身剩余')
+        if (fields and fields.get('施法') in (1,2) and isinstance(total,(tuple,list)) and len(total)==2
+                and isinstance(remaining,(tuple,list)) and len(remaining)==2
+                and all(type(v) in (int,float) and math.isfinite(v) and v>=0 for v in (*total,*remaining))
+                and total[0]>0 and total[1]>=total[0] and remaining[1]>=remaining[0]):
+            low=max(0.,min(1.,1-remaining[1]/total[0])); high=max(low,min(1.,1-remaining[0]/total[1]))
+            cast_fraction=(1-high,1-low) if fields.get('施法')==2 else (low,high)
+            cast+=' · 剩余 %.1f–%.1f秒' % tuple(remaining)
+        self.hud.set_details(previews=[self.assets.icon('spell',other) for other in preview_ids[:2]],
+            binding=binding or '',source=source,cast_fraction=cast_fraction,
+            preview_enabled=self.settings.value('hud/preview',True,type=bool))
         self.hud.set_snapshot(mode,self._hud_run_state(snapshot),cast,dispatch,issue)
+
+    def save_hud_mode(self,mode):
+        self.settings.setValue('hud/mode',mode); self.settings.sync()
 
     def toggle_dispatch(self,enabled):
         if enabled:
@@ -530,10 +567,12 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.observer.capture_backend=self.app_settings['capture_backend']
             self.observer.log_max_bytes=self.app_settings['log_file_size_mb']*1024*1024
             self.observer.log_retention_days=self.app_settings['log_retention_days']
-        self.hud.set_mini(dialog.hud_mini.isChecked())
+        self.hud.set_mode(dialog.hud_mode.currentData())
+        self.settings.setValue('hud/mode',self.hud.display_mode)
+        self.settings.setValue('hud/preview',dialog.hud_preview.isChecked())
         self.hud.set_locked(dialog.hud_locked.isChecked())
         self.hud.set_scale(int(dialog.hud_scale.currentData())/100)
-        self.settings.setValue('hud/position',self.hud.pos()); self.settings.setValue('hud/mini',self.hud.mini)
+        self.settings.setValue('hud/mode',self.hud.display_mode); self.settings.setValue('hud/position',self.hud.pos()); self.settings.setValue('hud/mini',self.hud.mini)
         self.settings.setValue('hud/locked',self.hud.locked); self.settings.setValue('hud/scale',self.hud.scale); self.settings.sync()
         note='工作台刷新设置已立即应用。'
         if old_backend!=self.app_settings['capture_backend']:
@@ -583,6 +622,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
         show=self._action(view,'显示 / 隐藏',lambda:self.hud.hide() if self.hud.isVisible() else self.hud.show())
         self.observe_action=self._action(view,'启动 Format 10 观察',self.toggle_observation)
         mini=QAction('简洁版（仅显示当前派发）',self); self.hud_mini=mini; mini.setCheckable(True); mini.toggled.connect(self.hud.set_mini); view.addAction(mini)
+        mini.setVisible(False)
+        for label,mode in (('标准图标HUD','standard'),('简略图标HUD','mini'),('最小图标HUD','minimal')):
+            action=QAction(label,self); action.triggered.connect(lambda checked=False,m=mode:self.hud.set_mode(m)); view.addAction(action)
         lock=QAction('锁定并鼠标穿透',self); self.hud_lock=lock; lock.setCheckable(True); lock.toggled.connect(self.hud.set_locked); view.addAction(lock)
         scale_menu=view.addMenu('HUD 缩放')
         for percent in (50,75,100,125,150,175,200):
@@ -1134,17 +1176,17 @@ class Workbench(ProjectTransferActions,QMainWindow):
             report=preview_priority(self.selected[3],self.latest_fields,now,runtime_state=runtime,
                                     trigger_policy=self.priority_trigger_policy,
                                     trigger_namespace=(class_token,scene,'apl') if class_token and scene else None)
+            if not self.priority_active:
+                self._hud_report=report; self._hud_report_fields=self.latest_fields
             candidate=report.get('candidate')
             if candidate:
                 title='当前候选：第 %s 项 · ID %s · %s' % (candidate['index'],candidate['spellID'],candidate['binding'])
             else: title='当前候选：'+report.get('status','UNKNOWN')
             lines=['优先级只读预览：'+title,report.get('reason','原因未知')]
             for item in report.get('rows',[])[:8]:
-                lines.append('%s · ID %s · %s · 目标属性 %s / 效果关系 %s / 仅玩家效果 %s / 目标操作 %s / 单位范围 %s（AP原始 %s） · %s' % (
+                lines.append('%s · ID %s · %s · %s' % (
                     item.get('index','?'),item.get('spellID','?'),item.get('result'),
-                    item.get('target_profile','未知'),item.get('effect_relation','未知'),
-                    item.get('self_effect_only','未知'),item.get('target_mode','auto'),
-                    item.get('range_eligibility','未知'),item.get('raw_in_range','未知'),item.get('reason','原因未知')))
+                    item.get('reason','原因未知')))
             lines.append('有效的 CDM／光环 NATIVE_VISUAL 按能力表参与 APL 求值，来源和质量保持原样。')
             lines.append('预览不代表目标选择、输入门禁已放行或已经派发。')
             self.strategy_preview.setText('\n'.join(lines)); return
@@ -2642,6 +2684,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 selection=preview_priority(priority_rows,fields,now,runtime,
                                             trigger_policy=self.priority_trigger_policy,
                                             observe_triggers=True,trigger_namespace=namespace)
+                self._hud_report=selection; self._hud_report_fields=fields
                 record_finished_group_previews(selection,self.priority_group_consumed)
                 selected=selection.get('candidate')
                 if isinstance(selected,dict) and selected.get('trigger') in ('edge','combat'):
@@ -2667,6 +2710,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 adopted_before=self.priority_group_run.adopted_success_count
                 failed_before=self.priority_group_run.adopted_failure_count
                 group_report=self.priority_group_run.prepare(fields,actions,now,group_runtime)
+                self._hud_report=group_report; self._hud_report_fields=fields
                 adopted_success=self.priority_group_run.adopted_success_count>adopted_before
                 adopted_failure=self.priority_group_run.adopted_failure_count>failed_before
                 group_status=group_report.get('status')
@@ -2896,6 +2940,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             adopted_success_before=self.sequence_run.adopted_success_count
             adopted_failure_before=self.sequence_run.adopted_failure_count
             report=self.sequence_run.prepare(fields,actions,now,runtime)
+            self._hud_report=report; self._hud_report_fields=fields
             adopted_success=self.sequence_run.adopted_success_count>adopted_success_before
             adopted_failure=self.sequence_run.adopted_failure_count>adopted_failure_before
             if report['status']=='STOPPED':
@@ -3161,6 +3206,6 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if self.observer.thread: self.observer.thread.join(timeout=1)
         try: self.performance.save()
         except (OSError,ValueError,TypeError): pass
-        self.settings.setValue('hud/position',self.hud.pos()); self.settings.setValue('hud/mini',self.hud.mini); self.settings.setValue('hud/locked',self.hud.locked); self.settings.setValue('hud/scale',self.hud.scale); self.hud.close()
+        self.settings.setValue('hud/mode',self.hud.display_mode); self.settings.setValue('hud/position',self.hud.pos()); self.settings.setValue('hud/mini',self.hud.mini); self.settings.setValue('hud/locked',self.hud.locked); self.settings.setValue('hud/scale',self.hud.scale); self.hud.close()
         self.settings.setValue('window/geometry',self.saveGeometry()); self.settings.setValue('window/splitter',self.split.saveState()); self.settings.sync()
         super().closeEvent(event)
