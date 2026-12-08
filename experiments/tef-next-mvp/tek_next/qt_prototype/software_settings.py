@@ -135,9 +135,9 @@ class SoftwareSettingsDialog(QDialog):
         self.tabs.addTab(page, "资源管理")
 
     def _build_hud(self, hud):
-        page, layout = self._page("HUD", "HUD设置立即应用，并保存在TEK Next自己的窗口设置中。锁定与鼠标穿透状态不改变观察或派发权限。")
+        page, layout = self._page("HUD", "标准版显示模式、启停、当前施法、当前派发和问题；简洁版仅显示当前派发。外观设置立即应用并保存在 TEK Next 窗口设置中。锁定与鼠标穿透状态不改变观察或派发权限。")
         form = QFormLayout()
-        self.hud_mini = QCheckBox("使用迷你HUD")
+        self.hud_mini = QCheckBox("使用简洁版 HUD（仅显示当前派发）")
         self.hud_locked = QCheckBox("锁定并启用鼠标穿透")
         self.hud_scale = QComboBox()
         for value in (50, 75, 100, 125, 150, 175, 200):

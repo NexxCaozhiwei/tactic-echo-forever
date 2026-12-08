@@ -63,6 +63,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         super().__init__(); self.root=Path(root); self.workspace=Workspace(self.root/'workspace.json')
         self.app_settings_store=AppSettingsStore(self.root/'app-settings.json'); self.app_settings=self.app_settings_store.load()
         self.current_class=None; self.historical_class=None; self.browse='自动'; self.plans=[]; self.selected=None; self.actions=[]; self.action_signature=None; self.history=[]; self.future=[]; self.latest_fields=None
+        self.observation_status='DISCONNECTED'; self.observation_reason='等待观察'
         self.protection=None; self.maintenance_run=SingleAttempt(); self.maintenance_config=None; self.maintenance_lease=None; self.maintenance_audit=None; self.maintenance_journal=PendingJournal(); self.maintenance_last_block=None
         self.maintenance_active=False; self.maintenance_receipt=ReceiptMatcher(); self.maintenance_request_id=None
         self.maintenance_receipt_epoch=None; self.maintenance_receipt_state=None; self.maintenance_input_sent=False; self.maintenance_retry_at=None
@@ -306,6 +307,128 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.dispatch_reset_button.setEnabled(not self.maintenance_journal.exists() and
                 (priority_active or self.priority_paused_config is not None or self.sequence_paused_config is not None))
         self.dispatch_toggle.blockSignals(False)
+        if hasattr(self,'hud'):
+            self.sync_hud()
+
+    @staticmethod
+    def _hud_game_mode(fields):
+        control=fields.get('游戏派发控制') if isinstance(fields,dict) else None
+        if not isinstance(control,dict) or control.get('quality')!='VALID': return '未知'
+        return {'manual':'手动','auto':'自动','semi':'半自动','stop':'停止'}.get(control.get('mode'),'未知')
+
+    def _hud_run_state(self,snapshot):
+        if self.maintenance_active: return '运行中 · 增益维护'
+        if self.priority_active:
+            kind='列表循环' if self.dispatch_kind=='sequence' else 'APL优先级'
+            return '运行中 · '+kind
+        pending=snapshot.get('state')
+        if pending in ('INPUT_CALLING','INPUT_UNKNOWN','UNREADABLE'): return '待核查锁定'
+        if self.protection and getattr(self.protection,'error_locked',False): return '异常锁定'
+        if self.sequence_paused_config is not None: return '已暂停 · 列表循环'
+        if self.priority_paused_config is not None: return '已暂停 · APL优先级'
+        return '已停止'
+
+    def _hud_spell_name(self,spell_id):
+        if type(spell_id) is not int or spell_id<=0: return '未知技能'
+        names={action.get('name') for action in self.actions
+               if isinstance(action,dict) and action.get('id')==spell_id
+               and action.get('kind') in ('spell','macro')
+               and isinstance(action.get('name'),str) and action.get('name') not in ('','名称未知')}
+        if len(names)==1: return next(iter(names))
+        if self.selected and len(self.selected)>3 and isinstance(self.selected[3],dict):
+            for row in self.selected[3].values():
+                if isinstance(row,dict) and row.get('spellID')==spell_id:
+                    name=row.get('name')
+                    if isinstance(name,str) and name not in ('','名称未知'): return name
+        return f'法术 {spell_id}'
+
+    def _hud_current_cast(self,fields,fresh):
+        if not fresh or not isinstance(fields,dict): return '未知'
+        state=fields.get('施法')
+        if state==0: return '空闲'
+        if state not in (1,2): return '未知'
+        label='施法中' if state==1 else '引导中'
+        event_state=fields.get('施法事件观察')
+        events=event_state.get('事件') if isinstance(event_state,dict) else None
+        if (isinstance(event_state,dict) and event_state.get('来源')=='PUBLIC'
+                and event_state.get('身份版本')==2 and isinstance(events,(list,tuple)) and events):
+            valid_events=[event for event in events if isinstance(event,dict)
+                          and type(event.get('序号')) is int and type(event.get('类型')) is int]
+            latest=max(valid_events,key=lambda event:event['序号'],default=None)
+            expected_kind=4 if state==1 else 6
+            if (isinstance(latest,dict) and latest.get('类型')==expected_kind
+                    and type(latest.get('技能ID')) is int and latest.get('技能ID')>0):
+                return f'{self._hud_spell_name(latest["技能ID"])}（{label}）'
+        return label
+
+    def _hud_current_dispatch(self,snapshot):
+        stage=snapshot.get('state')
+        if stage=='CLEAR': return '未派发'
+        if stage=='UNREADABLE': return '待核查记录不可读'
+        spell_id=snapshot.get('spellID')
+        name=self._hud_spell_name(spell_id)
+        outcome=snapshot.get('input_outcome')
+        if stage=='PREPARED': state='已封存，尚未调用'
+        elif stage=='INPUT_CALLING': state='输入调用结果待确认'
+        elif outcome=='INTERFACE_ACCEPTED_GAME_PENDING': state='等待游戏回执'
+        elif outcome=='INTERFACE_REJECTED_BEFORE_NATIVE_CALL': state='接口拒绝，未发出'
+        else: state='结果待核查'
+        return f'{name} · {state}'
+
+    def _hud_current_issue(self,fields,fresh,snapshot):
+        stage=snapshot.get('state')
+        outcome=snapshot.get('input_outcome')
+        if stage=='UNREADABLE': return '待核查记录不可读取'
+        if stage=='PREPARED': return '存在尚未调用输入器的封存记录'
+        if stage=='INPUT_CALLING': return '输入调用结果未知，需人工核查'
+        if stage=='INPUT_UNKNOWN':
+            if outcome=='INTERFACE_ACCEPTED_GAME_PENDING': return '等待游戏公开施法回执'
+            if outcome=='INTERFACE_REJECTED_BEFORE_NATIVE_CALL': return '接口发送前拒绝，需核查记录'
+            detail=snapshot.get('input_reason')
+            return ('输入结果未知：'+str(detail)) if detail else '输入结果未知，需人工核查'
+        if self.protection and getattr(self.protection,'error_locked',False): return '输入保护异常锁定，需检查日志'
+        if not fresh:
+            if self.observation_status in ('VALID','OBSERVING'):
+                return 'AP 观察帧已过期'
+            if self.observation_status=='DISCONNECTED': return 'Format 10 观察未启动'
+            return self.observation_reason or '等待新鲜观察帧'
+        if not self.maintenance_active and not self.priority_active: return '无'
+        gate=self._dispatch_game_gate()
+        if gate.startswith(('阻断：','未知：')): return gate
+        if self.maintenance_active:
+            detail=self.maintenance_status.text()
+            prefixes=('增益维护：','增益实验：')
+        elif self.dispatch_kind=='sequence':
+            detail=self.sequence_status.text(); prefixes=('列表循环：','列表循环派发：')
+        else:
+            detail=self.priority_status.text(); prefixes=('优先级派发：','优先级技能组：')
+        for prefix in prefixes:
+            if detail.startswith(prefix):
+                detail=detail[len(prefix):]
+                break
+        if '等待游戏门禁、APL策略与魔兽前台' in detail:
+            return '等待游戏门禁、策略候选或魔兽前台'
+        if '已手动启动连续评估' in detail:
+            return '等待策略条件评估'
+        return detail or '等待策略条件评估'
+
+    def sync_hud(self):
+        fields=self.latest_fields if isinstance(self.latest_fields,dict) else None
+        stamp=fields.get('观察帧时间') if fields else None
+        fresh=(self.observation_status in ('VALID','OBSERVING') and type(stamp) in (int,float)
+               and 0<=time.monotonic()-stamp<=0.5)
+        mode=self._hud_game_mode(fields) if fresh else '未知'
+        cast=self._hud_current_cast(fields,fresh)
+        snapshot_reader=getattr(self.maintenance_journal,'snapshot',None)
+        if callable(snapshot_reader):
+            snapshot=snapshot_reader()
+        else:
+            # 保持较旧测试替身与诊断适配器可用；生产 PendingJournal 提供完整快照。
+            exists=getattr(self.maintenance_journal,'exists',None)
+            snapshot={'state':'INPUT_UNKNOWN' if callable(exists) and exists() else 'CLEAR'}
+        dispatch=self._hud_current_dispatch(snapshot)
+        issue=self._hud_current_issue(fields,fresh,snapshot)
+        self.hud.set_snapshot(mode,self._hud_run_state(snapshot),cast,dispatch,issue)
 
     def toggle_dispatch(self,enabled):
         if enabled:
@@ -459,7 +582,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.hud=ObservationHud(); view=self.menuBar().addMenu('观察 HUD')
         show=self._action(view,'显示 / 隐藏',lambda:self.hud.hide() if self.hud.isVisible() else self.hud.show())
         self.observe_action=self._action(view,'启动 Format 10 观察',self.toggle_observation)
-        mini=QAction('迷你模式',self); self.hud_mini=mini; mini.setCheckable(True); mini.toggled.connect(self.hud.set_mini); view.addAction(mini)
+        mini=QAction('简洁版（仅显示当前派发）',self); self.hud_mini=mini; mini.setCheckable(True); mini.toggled.connect(self.hud.set_mini); view.addAction(mini)
         lock=QAction('锁定并鼠标穿透',self); self.hud_lock=lock; lock.setCheckable(True); lock.toggled.connect(self.hud.set_locked); view.addAction(lock)
         scale_menu=view.addMenu('HUD 缩放')
         for percent in (50,75,100,125,150,175,200):
@@ -560,7 +683,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.advanced_area=QWidget(); advanced_layout=QFormLayout(self.advanced_area); advanced_layout.setContentsMargins(8,2,8,2)
         advanced_layout.addRow('使用额度范围',self.scope); advanced_layout.addRow(self.preempt); advanced_layout.addRow(self.preempt_channel); advanced_layout.addRow(self.emergency); advanced_layout.addRow('紧急后操作',self.after); advanced_layout.addRow('技能组退出',self.group_exit); advanced_layout.addRow(self.group_maintain); advanced_layout.addRow(self.adopt_cast); self.advanced_area.setVisible(False); rv.addWidget(self.advanced_area)
         self.advanced_toggle=advanced_toggle
-        self.advanced_notice=QLabel('能力提示：APL／列表已接入持续、条件重触发和每战斗触发；目标触发、抢占、紧急规则及指定目标方式尚未接入。旧值会保留，但对应候选会被标为未知或阻断。')
+        self.advanced_notice=QLabel('能力提示：APL／列表已接入持续、条件重触发和每战斗触发；目标触发、抢占及紧急规则尚未接入。可用性、资源、范围和目标关系未知时按约束放行但保留未知诊断；技能冷却中或冷却未知默认阻止派发。目标方式只透传动作栏按键，不自动选目标或点地。')
         self.advanced_notice.setWordWrap(True); self.advanced_notice.setObjectName('muted'); rv.addWidget(self.advanced_notice)
         self.strategy=QLabel('所有“使用”策略组都必须满足；任一“跳过”策略组满足时就跳过该技能。组内条件全部满足才算该组满足。'); self.strategy.setWordWrap(True); rv.addWidget(self.strategy)
         self.strategy_preview=QLabel('策略条件预览：等待公开观察'); self.strategy_preview.setWordWrap(True); rv.addWidget(self.strategy_preview)
@@ -861,8 +984,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if item is not None: item.setEnabled(is_mode_value_supported(field,value,mode))
     def select_row(self,current,previous):
         path,row=self.selected_row(); self.enable_editor(row is not None)
-        if row is None: self.row_title.setText('请选择条目'); self.strategy_model.clear(); self.clear_inline(); self.hud.set_action(None,None,None); return
-        self.update_hud_action(row)
+        if row is None: self.row_title.setText('请选择条目'); self.strategy_model.clear(); self.clear_inline(); return
         self.row_title.setText(str(self._display_skill_name(row))+' · '+str(row.get('spellID','—')))
         controls=(self.enabled,self.repeat,self.skip,self.target,self.trigger,self.cd,self.group_name,self.group_rounds,self.scope,self.preempt,self.preempt_channel,self.emergency,self.after,self.group_exit,self.group_maintain,self.adopt_cast)
         for w in controls: w.blockSignals(True)
@@ -1364,17 +1486,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if isinstance(identity,(tuple,list)) and len(identity)==2: item.setIcon(self.assets.icon(identity[0],identity[1]))
             for child in range(item.rowCount()): update_item(item.child(child,0))
         for i in range(self.row_model.rowCount()): update_item(self.row_model.item(i,0))
-        _,row=self.selected_row()
-        if row: self.update_hud_action(row)
         self.statusBar().showMessage('本地资源已更新',4000)
     def queue_icon_refresh(self):
         if not self.icon_timer.isActive(): self.icon_timer.start(50)
-    def update_hud_action(self,row):
-        sid=row.get('spellID'); match=next((a for a in self.actions if a.get('id')==sid and a.get('kind') in ('spell','macro')),None)
-        visual=match.get('visual',{}) if isinstance(match,dict) else {}
-        cooldown=visual.get('冷却已就绪') if isinstance(visual,dict) else None
-        name=self._display_skill_name(row)
-        self.hud.set_action(str(name),self.assets.icon('spell',sid).pixmap(36,36),cooldown)
     def add_library_skill(self,index):
         action=index.data(Qt.ItemDataRole.UserRole)
         if not isinstance(action,dict): return
@@ -2048,7 +2162,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
         else: self.start_observation()
     def start_observation(self):
         if self.observer is None: return
-        self.observer.start(); self.observe_action.setText('停止 Format 10 观察'); self.state.setText('等待 Format 10 观察')
+        self.observer.start(); self.observation_status='CONNECTING'; self.observation_reason='等待 Format 10 观察'
+        self.observe_action.setText('停止 Format 10 观察'); self.state.setText('等待 Format 10 观察'); self.sync_hud()
     def stop_observation(self):
         if self.observer is None: return
         self.stop_maintenance('AP 观察停止')
@@ -2062,7 +2177,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
         while not self.observer.events.empty():
             try: self.observer.events.get_nowait()
             except queue.Empty: break
-        self.observe_action.setText('启动 Format 10 观察'); self.state.setText('观察已停止'+self._identity_summary()); self.hud.update_state('DISCONNECTED',None)
+        self.observe_action.setText('启动 Format 10 观察'); self.state.setText('观察已停止'+self._identity_summary())
+        self.observation_status='DISCONNECTED'; self.observation_reason='观察已停止'; self.sync_hud()
         if self.browse=='自动' and previous_live: self.refresh_plans(preserve=False)
         self.update_strategy_preview()
     def tick_maintenance(self,fields,actions):
@@ -2972,6 +3088,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if not self.observer or self.observer.stop_event.is_set(): self.sync_dispatch_toggle(); return
         try: status,reason,fields=self.observer.events.get_nowait()
         except queue.Empty: self.sync_dispatch_toggle(); return
+        self.observation_status=status; self.observation_reason=reason
         self.latest_fields=fields if status=='OBSERVING' and isinstance(fields,dict) else None
         if status not in ('VALID','OBSERVING') and self.priority_active:
             pending=self.maintenance_journal.exists() or self.priority_run.attempted
@@ -3014,7 +3131,6 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if isinstance(identity,dict): self.protection.observe_frame(identity.get('session'),identity.get('tick'),True,observed_at=identity.get('observed_at'),source_bounds=identity.get('bounds'))
             else: self.protection.observe_frame(None,None,False)
             _,protection_reason=self.protection.preflight('F1'); self.protection_label.setText('半自动输入监控（F1 示例）：'+protection_reason)
-        self.hud.update_state(status,token)
         if self.diag.isVisible():
             data={k:v for k,v in (fields or {}).items() if k not in ('动作目录','技能属性目录')} if isinstance(fields,dict) else {}
             text='状态：'+status+'\n'+reason+'\n动作数量：'+str(len(fields.get('动作目录',[])) if isinstance(fields,dict) else '未知')+'\n'+str(data)
@@ -3026,7 +3142,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if status in ('VALID','OBSERVING') and isinstance(fields,dict):
             self.tick_maintenance(fields,actions); self.tick_priority(fields,actions); self.tick_sequence(fields,actions)
         _,row=self.selected_row()
-        if row: self.update_hud_action(row); self.update_strategy_preview(row)
+        if row: self.update_strategy_preview(row)
         self.sync_dispatch_toggle()
     def closeEvent(self,event):
         if not self.guard(): event.ignore(); return

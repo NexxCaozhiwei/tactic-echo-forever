@@ -12,6 +12,20 @@
 - 仓库基线契约通过；正式 TEF Lua 模拟 `393 passed`；根 pytest `262 passed, 23 subtests passed`；TEK unittest `249 passed`；TEF 验收包装 `2 passed`；Python 编译、`git diff --check` 与 166 个跟踪 Lua 文件的 Lua 5.1 语法检查通过。结果均为离线检查。
 - 本专项没有进行游戏实机或真实输入验收，没有修改 AP 线协议，也没有构建／部署候选程序。正式 TEF、TEK 与 TEAP v3 未改。
 
+## 当前状态：默认冷却门禁 Qt 候选已构建并启动（2026-12-08）
+
+- 独立候选：[`TEK-Next-Qt-Workbench.exe`](../../../dist/tef-next-default-cooldown-20261208/qt-candidate/TEK-Next-Qt-Workbench/TEK-Next-Qt-Workbench.exe)。PyInstaller 6.21.0 `onedir` 构建成功；SHA-256：`DB93C93D664BD611D27143A82524115BFE69CA1B9F697B7B740ACDAF9F089688`。
+- 候选已启动，PID `25684`，进程路径核对与窗口标题“TEK Next Qt · 迁移候选”读取成功；使用默认 `%LOCALAPPDATA%/TEKNextQtWorkspace` 工作区。构建清单：[`candidate-manifest.json`](../../../dist/tef-next-default-cooldown-20261208/qt-candidate/candidate-manifest.json)。
+- 构建过程没有运行自动化测试或 `--smoke-test`；启动后只核对了进程路径和窗口标题。未做游戏内派发验收，正式 TEK 进程未操作，原有 r1/r2 候选文件保留。
+
+## 当前状态：TEK Qt HUD 信息层级优化（2026-12-08）
+
+- 标准版固定三行：游戏模式与 Qt 启停状态、当前施法与当前派发、当前问题。简洁版只显示当前派发；原 `hud/mini` 偏好键保留，旧设置可继续使用。
+- 当前派发来源改为持久待处理尝试记录，不再跟随编辑器选中的技能。输入接口已接受时标为等待游戏回执；输入阶段未确认、结果未知或记录不可读时明确显示核查状态。
+- 当前施法只读取新鲜 Format 10 状态；普通施法／引导状态来自当前字段，技能名称仅在最新公开施法事件与当前施法类型吻合时显示，否则显示通用状态或未知。
+- HUD 问题栏优先呈现待核查锁、输入保护故障、观察未启动／过期及当前运行阻断。固定窗口尺寸、超长文本省略并保留完整 Tooltip；编辑器选中技能不再冒充当前派发。
+- PyInstaller 已生成最终独立 `onedir` 候选：[`TEK-Next-Qt-Workbench.exe`](../../../dist/tef-next-qt-hud-layout-20261208-r2/TEK-Next-Qt-Workbench/TEK-Next-Qt-Workbench.exe)，SHA-256：`5B842511E4542158E2CEF8AC4DA10222C43B4490D9E8D89C8BC53D5894BE8C4A`。候选没有启动；本次没有运行自动化测试或 smoke test。游戏窗口中的实际字号、位置、拖动和长文本显示待用户验收。实现见 [`hud.py`](../tek_next/qt_prototype/hud.py)、[`workbench.py`](../tek_next/qt_prototype/workbench.py) 和 [`software_settings.py`](../tek_next/qt_prototype/software_settings.py)。
+
 ## 当前状态：输入保护与异常管理专项（2026-12-08）
 
 - Qt 普通 APL、固定列表／技能组和增益维护已共用调用前持久标记、调用后接口结果分类、回执状态记录及终态结清服务。漏接调用前持久记录回调时输入器不会调用；漏接调用后记录回调时结果标记为持久化故障并要求核查。
@@ -55,7 +69,7 @@
 - 本次只施工实验版普通优先级 APL 的配置解释、策略／候选预览及原版 Lua 合成差分；没有重构技能组状态机、运行生命周期、AP协议、Qt界面，也没有扩大输入能力。
 - 对照并实际执行正式源码 `APL/Custom.lua`、`Conditions.lua`、`PublicConditions.lua`、`Engine.lua`、`State.lua`。已覆盖 `CleanRows`、`CleanStrategies`、`SampleStrategies`、`StrategyCondition`、`CheckStrategies`、`Sample`、`Check`、`Evaluate`、`ConditionView`、`Audit`、`Explain` 和引擎 `Refresh/Evaluate/Ledger/Invalidate` 的职责边界；细节见[原版APL语义对照矩阵](ORIGINAL_APL_PARITY_MATRIX.md)。
 - 修正普通 APL 行的缺省启用和无效配置处理、三态未知／假诊断、默认技能资格未知时的顺序回落、无目标但范围状态未知的阻断、原版不接受 `targetType=neutral`，以及优先级入口不把固定列表 `repeatCount/usagePolicy` 当作次数限制。
-- 固定列表末次复核显式使用列表模式，原有列表次数与每目标／每战斗门槛继续保留。APL 候选不再按 `requireReady` 增加原版 `Custom.Check` 未有的硬资格；已有 `SingleAttempt` 发送前显式冷却复核仍作为独立保护。
+- 固定列表末次复核显式使用列表模式，原有列表次数与每目标／每战斗门槛继续保留。该次普通 APL 原版差分施工时未加入冷却默认资格；后续 2026-12-08 用户决定已由独立默认冷却门禁覆盖，当前普通 APL 预览和末次派发复核均要求冷却状态明确为就绪。
 - 原版Lua直接差分：`tests/test_original_strategy_differential.py` 当前 `1043 passed`，含多使用组／跳过组状态、策略与默认技能资格的729种三态组合、首个真候选及单条策略预览与完整APL预览差异。普通 APL／优先级／列表相关定向回归最终为 `1153 passed`；全实验目录 `py -m pytest tests -q` 最终为 `1812 passed, 2 skipped`，25条 Pillow 弃用警告。测试均为合成离线状态，不证明游戏内 API 值或派发成功。
 - 仓库 README 检查：基线契约通过；正式 TEF 模拟 `393 passed`；根 pytest `262 passed, 23 subtests passed`；TEK unittest `249` 项通过；TEF 验收包装 `2` 项通过（输入器为模拟对象）；`compileall` 通过；受版本控制的166个 Lua 文件通过 Lua 5.1 解析。259份受版本控制 Markdown 的自然语言启发式扫描未发现英文段落候选，20项命中均为代码命令；`git diff --check` 通过。
 - 尚未等价或受数据来源限制：原版逐技能 `C_Spell.GetSpellLossOfControlCooldownInfo(id)` 与当前格式10全局失控探针的字段粒度不同；AP未提供逐技能公开映射，故不推造结果。指定目标模式、无公开来源的高级状态及真实客户端数据真实性仍不在本任务的已通过范围。
@@ -395,3 +409,16 @@
 - 00:02:39.974 日志记录用户从工作台停止派发。该次测试没有修改方案次数配置，也没有据此声称连续派发通过。
 - 本次成功记录更新了实机结论；此前关于未获得派发回执的历史记录保留为当时状态，不被改写。
 - 回归补充：`maintenance_journal.py` 在损坏旧记录时不再以异常或持久锁阻断新请求；可读的旧未确认请求进入历史，不作为门禁。相关定向测试37项通过。实验测试除需 Qt 原生运行时的 `test_casc_resources.py` 外共856项通过、2项跳过；宿主 Python 无可直接导入的 PySide6 Qt DLL 运行环境，因此 Qt 专项未在本轮执行。正式仓库基线契约检查、TEF Lua模拟/TOC回归及根 pytest 均通过；具体命令结果见本轮提交记录。
+
+## 2026-12-08 技能资格未知放行
+
+- 按用户要求，独立实验中 `in_range`、`usable`、`power_ok` 的 UNKNOWN 不再否决技能候选；显式 `usable`／`range` 条件里的这两项未知也作为无否决项。状态仍保留 UNKNOWN，日志与候选说明会标记按约束放行。
+- 目标方式／目标关系未知不再单独拦截；已知敌友关系冲突仍阻断。普通优先级 APL 和固定列表接受配置目标模式，但执行器只发送已绑定动作按键，不主动切目标或点击地面；增益维护仍只接受 `auto`／`self`。学习状态、冷却要求、失控条件、其他策略条件、精确动作身份、全局运行门禁和输入保护仍遵循原规则。
+- 修改尚未运行自动化测试、启动测试或游戏实机派发；源码通过情况不能替代派发验证。详细约束见 [TEFN／TEK Next 实验项目约束](../AGENTS.md) 和 [技术路线汇总](TECHNICAL_ROUTES.md)。
+
+## 2026-12-08 默认禁止冷却中技能
+
+- 普通优先级 APL 候选现默认要求公开冷却状态明确为未在冷却；冷却中跳过该行并继续检查后续优先级，冷却状态 UNKNOWN 时该行不成为候选。派发末次复核重复执行该门禁。
+- 固定列表／技能组及增益维护原已有冷却检查；统一要求冷却明确就绪，冷却中或 UNKNOWN 都不派发。`requireReady` 仅作为旧配置兼容字段保留，不再负责打开默认冷却检查。
+- 同一工作中补齐列表／技能组未知目标方式透传、增益维护只读诊断的资格拆分，以及 Qt 提示；`usable`、资源、范围和目标关系 UNKNOWN 按用户约束放行但保持未知诊断。有效目标模式不触发自动选目标或地面点击。
+- 本轮未运行测试、未构建、未部署、未启动候选程序，未进行游戏内派发验证；以上是源码实现状态，不代表运行验证通过。

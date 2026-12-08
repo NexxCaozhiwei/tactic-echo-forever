@@ -51,7 +51,7 @@ Format 10 按协议字节编码公开状态；原生视觉格与公开字节分�
 
 `/tef10probe live` 开始公开状态只读观察；`settings` 打开七页设置工作台；`runtime` 打开运行／派发控制；`obsui` 和 `cdmui` 分别进入光环及 CDM 管理。原生光环容器配置在脱战时建立，失败后可执行 `/tef10probe aura retry` 请求重试。Format 9 命令 `/tefstatelab show`、`/tefstatelab live` 与旧 `dist/tek/TEF-Next-MVP.exe` 均为历史入口，不适用于 Format 10。
 
-PySide6 工作台最新候选的固定位置与可执行文件见[当前状态清单](docs/CURRENT_STATUS.md)中的 `dist/tef-next-ui-width-20261206/qt-candidate/TEK-Next-Qt-Workbench`；它独立保存桌面工作区，不会自动启动派发。
+PySide6 工作台最新候选的路径与可执行文件见[当前状态清单](docs/CURRENT_STATUS.md)；它独立保存桌面工作区，不会自动启动派发。
 
 桌面统一显示光环状态；公开查询未知不覆盖有效AP状态。生命、当前资源及法力通过原生颜色曲线输出五个近似区间，公开百分比和原始查询诊断仍独立显示。颜色区间不是精确数值，不表示Lua获得公开的受限数值；颜色不匹配或接口失败显示未知。用户已确认本次生命和法力验证成功，完整边界与其他职业资源待验证。日志记录档位、绘制状态与公开诊断，不记录受限原值。
 
