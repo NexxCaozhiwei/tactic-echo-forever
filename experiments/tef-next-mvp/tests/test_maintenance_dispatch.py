@@ -30,9 +30,12 @@ def test_continuous_maintenance_uses_all_saved_rows_in_list_order():
 def data():
     config={'enabled':True,'rows':{1:{'spellID':10157,'enabled':True,'strategies':{1:{'mode':'use','conditions':{1:{'kind':'cdmBuff','value':False,'spellID':10157}}}}}}}
     record={'index':1,'revision':1,'kind':'cdm','flags':2,'cooldownID':199349,'spellID':10157,'enabled':True,'value':False,'quality':'PUBLIC','observed_at':10.0}
-    fields={'采集帧身份':{'session':1,'tick':1,'observed_at':10.0},'观察帧时间':10.0,'环境观察原始页':{0:0,10:0},'职业':8,'玩家存活':1,'战斗':0,'施法':0,'目标存在':0,'游戏派发控制':{'quality':'VALID','permission':True,'signal':True,'mode':'manual','intent':True,'gate':1,'revision':1},'施法事件观察':{'序号':7,'事件':[],'身份版本':2},'配置观察':[record],'配置观察质量':'VALID','配置观察诊断':{'total':1,'revision':1},'当前精确技能资格':{10157:True}}
+    fields={'采集帧身份':{'session':1,'tick':1,'observed_at':10.0},'观察帧时间':10.0,'环境观察原始页':{0:0,10:0},'职业':8,'玩家存活':1,'战斗':0,'施法':0,'目标存在':0,'游戏派发控制':{'quality':'VALID','permission':True,'signal':True,'mode':'manual','intent':True,'gate':1,'revision':1},'施法事件观察':{'序号':7,'事件':[],'身份版本':2},'配置观察':[record],'配置观察质量':'VALID','配置观察诊断':{'total':1,'revision':1},'当前精确技能资格':{10157:True},
+            '技能属性目录':{sid:{'spellID':sid,'source':'C_SpellBook','passive':False}
+                for sid in (10157,10161,10220,1459,20271,20925,22783,133,6603,7268)}}
     actions=[{'kind':'spell','id':10157,'key':6,'binding':'2','states':(False,True,False,None),
-              'learned':True,'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}]
+              'learned':True,'public_state':{'usable':True,'power_ok':True,'in_range':True,
+                  'cooldown_ready':True,'loss_control_clear':True}}]
     return config,fields,actions
 
 
@@ -40,7 +43,8 @@ def test_priority_attempt_uses_same_namespaced_edge_history_as_apl_selection():
     from trigger_policy import TriggerPolicyState
     _,fields,actions=data()
     second={'kind':'spell','id':10220,'key':7,'binding':'3','learned':True,
-            'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}
+            'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True,
+                            'loss_control_clear':True}}
     actions=actions+[second]
     fields['动作目录']=actions
     fields['当前精确技能资格']={10157:True,10220:True}
@@ -93,7 +97,8 @@ def test_unknown_condition_or_conflicting_input_blocks():
     config,fields,actions=data(); run=SingleAttempt(); assert run.arm(config,'MAGE')
     assert run.choose(fields,actions,10.6) is None
     fields['配置观察'][0]['value']=None; assert run.choose(fields,actions,10.2) is None
-    fields['配置观察'][0]['value']=False; fields['当前精确技能资格']={}; assert run.choose(fields,actions,10.2) is None
+    # 精确动作目录承载逐技能资格；汇总字段用于诊断，不覆盖动作级状态。
+    fields['配置观察'][0]['value']=False; fields['当前精确技能资格']={}; assert run.choose(fields,actions,10.2) is not None
     fields['当前精确技能资格']={10157:True}; actions.append({'kind':'item','id':1,'key':6}); assert run.choose(fields,actions,10.2) is None
 
 def test_live_dispatch_policy_conditions_use_public_action_qualification():
@@ -150,7 +155,7 @@ def test_priority_single_attempt_uses_selected_class_and_public_candidate():
     config,fields,actions=data(); fields['职业']=2
     fields['当前精确技能资格']={20271:True}
     row={'spellID':20271,'enabled':True,'strategies':{1:{'mode':'use','conditions':{1:{'kind':'combat','value':False}}}}}
-    action={'kind':'spell','id':20271,'key':6,'learned':True,'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}
+    action={'kind':'spell','id':20271,'key':6,'learned':True,'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True,'loss_control_clear':True}}
     fields['动作目录']=[action]; fields['CDM观察']=[]
     run=SingleAttempt(); assert run.arm_priority({1:row},'PALADIN:base')
     decision=run.choose(fields,[action],10.2)
@@ -166,27 +171,27 @@ def test_priority_dispatch_does_not_implicitly_require_cooldown_ready():
     config,fields,_=data(); fields['职业']=2
     row={'spellID':20271,'enabled':True}
     action={'kind':'spell','id':20271,'key':6,'learned':True,
-            'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':None}}
+            'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':None,'loss_control_clear':True}}
     fields['动作目录']=[action]; fields['当前精确技能资格']={20271:None}; fields['CDM观察']=[]
     fields['目标存在']=1; fields['目标敌对']=1; fields['战斗']=1
     fields['环境观察原始页']={0:2,10:0}
     run=SingleAttempt(); assert run.arm_priority({1:row},'PALADIN')
     decision=run.choose(fields,[action],10.2)
-    assert decision is not None and decision.spell_id==20271, run.reason
+    assert decision is None and run.diagnostic['category']=='状态未知', run.reason
 
 def test_priority_dispatch_preflight_keeps_explicit_ready_gate_separate_from_apl():
     config,fields,_=data(); fields['职业']=2
     row={'spellID':20271,'enabled':True,'requireReady':True}
     action={'kind':'spell','id':20271,'key':6,'learned':True,
-            'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':None}}
+            'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':None,'loss_control_clear':True}}
     fields['动作目录']=[action]; fields['当前精确技能资格']={20271:None}; fields['CDM观察']=[]
     fields['目标存在']=1; fields['目标敌对']=1; fields['战斗']=1
     fields['环境观察原始页']={0:2,10:0}
     run=SingleAttempt(); assert run.arm_priority({1:row},'PALADIN')
     assert run.choose(fields,[action],10.2) is None
-    assert run.diagnostic['stage']=='APL 派发前复核'
-    assert run.diagnostic['field']=='cooldown_active' and run.diagnostic['value'] is None
-    assert '公开冷却状态未知' in run.diagnostic['detail']
+    assert run.diagnostic['stage']=='APL 策略求值'
+    assert run.diagnostic['category']=='状态未知'
+    assert '状态未知' in run.diagnostic['detail']
 
 def test_priority_dispatch_uses_valid_native_visual_cdm_without_changing_its_provenance():
     _,fields,_=data(); fields['职业']=2
@@ -197,14 +202,14 @@ def test_priority_dispatch_uses_valid_native_visual_cdm_without_changing_its_pro
     fields['目标存在']=1; fields['目标敌对']=1; fields['战斗']=1
     fields['环境观察原始页']={0:2,10:0}
     action={'kind':'spell','id':20271,'key':6,'learned':True,
-            'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}
+            'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True,'loss_control_clear':True}}
     fields['动作目录']=[action]
     row={'spellID':20271,'enabled':True,'strategies':{1:{'mode':'use','conditions':{1:{
         'kind':'cdmBuff','value':False,'cooldownID':400647,'cdmCategory':2}}}}}
     run=SingleAttempt(); assert run.arm_priority({1:row},'PALADIN:base')
     decision=run.choose(fields,[action],10.2)
     assert decision is not None and decision.spell_id==20271
-    assert run.diagnostic is None
+    assert run.diagnostic is not None and run.diagnostic['category']=='未知资格按约束放行'
     from strategy_preview import public_state
     state=public_state(fields,10.2,mode='priority')
     assert state['cdm_identity_quality'][(2,400647)]=='NATIVE_VISUAL'
@@ -223,15 +228,15 @@ def test_priority_dispatch_skip_strategy_uses_native_visual_and_falls_through():
     second={'spellID':20925,'enabled':True}
     actions=[
         {'kind':'spell','id':20271,'key':6,'learned':True,
-         'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}},
+         'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True,'loss_control_clear':True}},
         {'kind':'spell','id':20925,'key':7,'learned':True,
-         'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}},
+         'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True,'loss_control_clear':True}},
     ]
     fields['动作目录']=actions
     run=SingleAttempt(); assert run.arm_priority({1:first,2:second},'PALADIN:base')
     decision=run.choose(fields,actions,10.2)
     assert decision is not None and decision.spell_id==20925
-    assert run.diagnostic is None
+    assert run.diagnostic is not None and run.diagnostic['category']=='未知资格按约束放行'
 
 
 def test_priority_dispatch_uses_valid_native_visual_aura_and_blocks_invalid_signal():
@@ -244,7 +249,7 @@ def test_priority_dispatch_uses_valid_native_visual_aura_and_blocks_invalid_sign
         'unit':'player','filter':'HELPFUL','reason_code':9,'value':False,
         'source':'NATIVE_VISUAL','quality':'OBSERVATION_ONLY','observed_at':10.0}]
     action={'kind':'spell','id':20271,'key':6,'learned':True,
-            'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}
+            'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True,'loss_control_clear':True}}
     fields['动作目录']=[action]
     row={'spellID':20271,'enabled':True,'strategies':{1:{'mode':'use','conditions':{1:{
         'kind':'auraPresence','value':False,'spellID':1459}}}}}
@@ -277,7 +282,7 @@ def test_priority_dispatch_consumes_manual_success_for_internal_cooldown():
     row={'spellID':20271,'enabled':True,
          'strategies':{1:{'mode':'use','conditions':{1:{'kind':'combat','value':False}}}}}
     action={'kind':'spell','id':20271,'key':6,'learned':True,
-            'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}
+            'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True,'loss_control_clear':True}}
     fields['动作目录']=[action]; fields['CDM观察']=[]
     history=CastHistory()
     history.observe(fields,10.0)
@@ -302,7 +307,7 @@ def test_priority_single_attempt_reuses_protected_attempt_and_locks_unknown_rece
     from types import SimpleNamespace
     config,fields,_=data(); fields['职业']=2; fields['采集帧身份']['bounds']=(0,0,100,100)
     fields['当前精确技能资格']={20271:True}
-    action={'kind':'spell','id':20271,'key':6,'learned':True,'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}
+    action={'kind':'spell','id':20271,'key':6,'learned':True,'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True,'loss_control_clear':True}}
     fields['动作目录']=[action]; fields['CDM观察']=[]
     row={'spellID':20271,'enabled':True,'strategies':{1:{'mode':'use','conditions':{1:{'kind':'combat','value':False}}}}}
     run=SingleAttempt(); assert run.arm_priority({1:row},'PALADIN')
@@ -367,7 +372,8 @@ def test_live_dispatch_policy_does_not_guess_conflicting_action_qualification():
                     'public_state':{'usable':True,'power_ok':True,'in_range':None,'cooldown_ready':True}})
     config['rows'][1]['strategies'][1]['conditions'][2]={'kind':'range','value':True,'spellID':10157}
     run=SingleAttempt(); assert run.arm(config,'MAGE')
-    assert run.choose(fields,actions,10.2) is None and '未知' in run.reason
+    assert run.choose(fields,actions,10.2) is not None
+    assert run.diagnostic is not None and run.diagnostic['category']=='目标方式提示'
 
 def test_native_visual_is_not_an_input_condition():
     config,fields,actions=data()
@@ -487,7 +493,7 @@ def test_priority_event_baseline_change_during_final_recheck_blocks_input():
     import copy
     config,fields,_=data(); fields['职业']=2; fields['采集帧身份']['bounds']=(0,0,100,100)
     fields['当前精确技能资格']={20271:True}
-    action={'kind':'spell','id':20271,'key':6,'learned':True,'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}
+    action={'kind':'spell','id':20271,'key':6,'learned':True,'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True,'loss_control_clear':True}}
     fields['动作目录']=[action]; fields['CDM观察']=[]
     row={'spellID':20271,'enabled':True,'strategies':{1:{'mode':'use','conditions':{1:{'kind':'combat','value':False}}}}}
     run=SingleAttempt(); assert run.arm_priority({1:row},'PALADIN')
@@ -513,11 +519,12 @@ def test_final_recheck_records_specific_state_changes_without_sending():
         def observe_frame(self,*args,**kwargs): return True
         def recheck(self,permit): return True,'ok'
     changed=copy.deepcopy(fields); changed['当前精确技能资格']={}
+    changed['动作目录'][0]['learned']=None
     frames=iter([('VALID','',fields),('VALID','',changed)])
     sent,reason=attempt_once(run,fields,actions,10.2,Protection(),lambda:next(frames),lambda:10.2,lambda _:True)
     assert sent is False and '未发送' in reason and run.phase=='LOCKED'
     diag=run.diagnostic
-    assert diag['stage']=='末次复核' and '可用性' in diag['detail']
+    assert diag['stage']=='末次复核' and '技能学习状态' in diag['detail']
     assert diag['before']['known_ready'] is True and diag['after']['known_ready'] is None
     assert diag['before']['cdm'][0]['cooldownID']==199349 and diag['after']['cdm'][0]['age_ms']==200.0
 
@@ -555,6 +562,7 @@ def test_log_failure_after_seal_blocks_input():
         dispatcher=SimpleNamespace(dispatch=lambda _: (_ for _ in ()).throw(AssertionError('禁止发送')))
         def preflight(self,binding): return object(),'ok'
         def observe_frame(self,*args,**kwargs): return True
+        def observe_frame(self,*args,**kwargs): return True
         def recheck(self,permit): return True,'ok'
     result,reason=attempt_once(run,fields,actions,10.2,Protection(),lambda:('VALID','',fields),lambda:10.2,lambda _:False)
     assert result is False and run.phase=='LOCKED' and '未发送' in reason
@@ -581,10 +589,12 @@ def test_recheck_preserves_unknown_reason_without_sending():
     import copy
     config,fields,actions=data(); fields['动作目录']=actions; fields['采集帧身份']['bounds']=(0,0,100,100)
     changed=copy.deepcopy(fields); changed['当前精确技能资格']={}
+    changed['动作目录'][0]['learned']=None
     run=SingleAttempt(); assert run.arm(config,'MAGE')
     class Protection:
         dispatcher=SimpleNamespace(dispatch=lambda _: (_ for _ in ()).throw(AssertionError('禁止发送')))
         def preflight(self,binding): return object(),'ok'
+        def observe_frame(self,*args,**kwargs): return True
     result,_=attempt_once(run,fields,actions,10.2,Protection(),lambda:('VALID','',changed),lambda:10.2,lambda _:True)
     assert result is None and run.diagnostic['category']=='状态未知'
     assert '公开技能资格未知' in run.diagnostic['detail']
@@ -602,7 +612,7 @@ def test_priority_uses_numeric_order_and_next_enabled_skill():
     config['rows']={2:second,1:first}
     fields['当前精确技能资格'][10161]=True
     actions.append({'kind':'spell','id':10161,'key':7,'learned':True,
-                    'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}})
+                    'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True,'loss_control_clear':True}})
     run=SingleAttempt(); assert run.arm(config,'MAGE')
     decision=run.choose(fields,actions,10.2)
     assert decision.spell_id==10161

@@ -11,11 +11,16 @@ from list_loop import ListLoopRun
 def fields(actions, pages=None):
     return {'观察帧时间':5.0,'战斗':1,'移动':0,
             '环境观察原始页':pages or {0:2,2:12*64+12,3:0,10:0},
-            '动作目录':actions,'CDM观察':[]}
+            '动作目录':actions,'CDM观察':[],
+            '技能属性目录':{action['id']:{'spellID':action['id'],'source':'C_SpellBook','passive':False}
+                for action in actions if isinstance(action,dict) and action.get('kind') in ('spell','macro')
+                and type(action.get('id')) is int}}
 
 
 def spell(sid,key,**qualification):
-    public={'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}
+    # 本测试以合成逐技能 LOC 正值隔离被测策略；真实 Format 10 当前不发送此字段。
+    public={'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True,
+            'loss_control_clear':True}
     public.update(qualification)
     return {'kind':'spell','id':sid,'key':key,'learned':True,'public_state':public}
 
@@ -108,7 +113,7 @@ def test_priority_preview_does_not_guess_duplicate_actions_or_key_conflicts():
     rows={1:{'spellID':101},2:{'spellID':102}}
     result=preview_priority(rows,fields([spell(101,1),spell(101,2),spell(102,1)]),5.1)
     assert result['status']=='UNKNOWN' and result['candidate'] is None
-    assert '重复' in result['rows'][0]['reason']
+    assert '重复技能身份' in result['rows'][0]['action_identity_note']
     assert '冲突' in result['rows'][1]['reason']
 
 
@@ -549,21 +554,22 @@ def test_priority_preview_rejects_stale_or_malformed_observation():
     assert preview_priority([],fields([]),5.1)['status']=='UNKNOWN'
 
 
-def test_priority_preview_does_not_implicitly_require_cooldown_ready():
+def test_priority_preview_skips_known_cooldown_and_keeps_lower_priority_candidate():
     rows={1:{'spellID':101,'skipUnavailable':False},2:{'spellID':102}}
     actions=[spell(101,1,cooldown_ready=False),spell(102,2)]
     result=preview_priority(rows,fields(actions),5.1)
-    assert result['status']=='CANDIDATE' and result['candidate']['index']==1
-    assert result['rows'][0]['result'] is True
+    assert result['status']=='CANDIDATE' and result['candidate']['index']==2
+    assert result['rows'][0]['result'] is False
+    assert '冷却中' in result['rows'][0]['reason']
 
 
-def test_priority_preview_does_not_require_cooldown_state_unless_configured():
+def test_priority_preview_requires_public_cooldown_state_even_without_legacy_flag():
     action={'kind':'spell','id':101,'key':1,'learned':True,
             'public_state':{'usable':True,'power_ok':True,'in_range':True}}
     result=preview_priority({1:{'spellID':101}},fields([action]),5.1)
-    assert result['status']=='CANDIDATE' and result['candidate']['index']==1
+    assert result['status']=='UNKNOWN' and result['candidate'] is None
     explicit=preview_priority({1:{'spellID':101,'requireReady':True}},fields([action]),5.1)
-    assert explicit['status']=='CANDIDATE' and explicit['candidate']['index']==1
+    assert explicit['status']=='UNKNOWN' and explicit['candidate'] is None
 
 
 def test_explicit_cooldown_strategy_requires_public_cooldown_value():
@@ -577,13 +583,15 @@ def test_explicit_cooldown_strategy_requires_public_cooldown_value():
     assert unknown['status']=='UNKNOWN' and unknown['rows'][0]['result'] is None
 
 
-def test_priority_range_unknown_without_target_does_not_pass_default_qualification():
+def test_priority_range_unknown_without_target_passes_but_retains_raw_unknown():
     rows={1:{'spellID':101},2:{'spellID':102}}
     observed=fields([spell(101,1,in_range=None),spell(102,2)])
     observed['环境观察原始页'][0]=0
     result=preview_priority(rows,observed,5.1)
-    assert result['candidate']['index']==2 and result['rows'][0]['result'] is None
-    assert '范围状态未知' in result['rows'][0]['reason']
+    assert result['candidate']['index']==1 and result['rows'][0]['result'] is True
+    assert result['rows'][0]['range_eligibility']=='UNKNOWN'
+    assert result['rows'][0]['raw_in_range'] is None
+    assert '未知' in result['rows'][0]['reason']
 
 
 def test_invalid_original_apl_row_is_not_a_candidate():
@@ -597,9 +605,10 @@ def test_legacy_activity_condition_uses_public_cooldown_state():
     ready={1:{'spellID':101,'activity':'inactive'}}
     active_result=preview_priority(cooling,fields([spell(101,1,cooldown_ready=False)]),5.1)
     inactive_result=preview_priority(ready,fields([spell(101,1,cooldown_ready=True)]),5.1)
-    assert active_result['status']=='CANDIDATE' and active_result['candidate']['spellID']==101
+    assert active_result['status']=='NO_CANDIDATE'
     assert inactive_result['status']=='CANDIDATE' and inactive_result['candidate']['spellID']==101
-    assert active_result['rows'][0]['result'] is True
+    assert active_result['rows'][0]['result'] is False
+    assert '冷却中' in active_result['rows'][0]['reason']
     assert inactive_result['rows'][0]['result'] is True
     assert preview_priority(cooling,fields([spell(101,1,cooldown_ready=True)]),5.1)['status']=='NO_CANDIDATE'
     assert preview_priority(ready,fields([spell(101,1,cooldown_ready=False)]),5.1)['status']=='NO_CANDIDATE'

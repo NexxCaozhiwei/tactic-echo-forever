@@ -10,10 +10,12 @@ from list_loop import ListLoopRun
 
 def _skill_group_frame(now,tick):
     actions=[{'kind':'spell','id':101,'key':1,'learned':True,'public_state':{
-        'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}},
+        'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True,'loss_control_clear':True}},
         {'kind':'spell','id':202,'key':2,'learned':True,'public_state':{
-        'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}]
+        'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True,'loss_control_clear':True}}]
     return {'观察帧时间':now,'战斗':1,'移动':0,'环境观察原始页':{0:0,10:0},
+        '技能属性目录':{101:{'source':'C_SpellBook','spellID':101,'passive':False},
+                        202:{'source':'C_SpellBook','spellID':202,'passive':False}},
         '目标代次':7,'采集帧身份':{'session':3,'tick':tick,'observed_at':now},
         '施法事件观察':{'身份版本':2,'序号':tick,'事件':[]},
         '当前精确技能资格':{101:True,202:True},'动作目录':actions}

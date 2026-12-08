@@ -14,6 +14,8 @@ def action(spell_id, key=1, *, learned=True, usable=True, power_ok=True, in_rang
         "public_state": {
             "usable": usable, "power_ok": power_ok,
             "in_range": in_range, "cooldown_ready": True,
+            # 合成精确逐技能 LOC；真实 Format 10 未发送此字段。
+            "loss_control_clear": True,
         },
     }
 
@@ -27,6 +29,9 @@ def frame(now, actions, *, session=3, tick=1, combat=0):
         "施法事件观察": {"身份版本": 2, "序号": tick, "事件": []},
         "当前精确技能资格": {item["id"]: True for item in actions},
         "动作目录": actions,
+        "技能属性目录": {item["id"]: {"spellID": item["id"], "source": "C_SpellBook", "passive": False}
+            for item in actions if isinstance(item, dict) and item.get("kind") in ("spell", "macro")
+            and type(item.get("id")) is int},
     }
 
 

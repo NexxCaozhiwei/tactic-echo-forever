@@ -2,6 +2,7 @@
 from maintenance_preview import evaluate_row, distance_compare
 from plan_model import sequence
 from offline_lifecycle import OfflinePolicy
+from qualification_policy import unknown_qualification_passes, range_qualification_passes
 
 def check(row,action,state,index=None):
     if not isinstance(row,dict): return None
@@ -13,6 +14,7 @@ def check(row,action,state,index=None):
     action=action if isinstance(action,dict) else {}
     if action.get('reason') in ('CUSTOM_SPELL_UNSUPPORTED','CUSTOM_PASSIVE_SPELL'): return False
     if action.get('reason') in ('CUSTOM_TARGET_UNKNOWN','CUSTOM_PASSIVE_UNKNOWN','CUSTOM_METADATA_UNKNOWN'): return None
+    if action.get('passive') is True: return False
     group=row.get('group')
     if group is not None:
         steps=group.get('steps',{}) if isinstance(group,dict) else {}
@@ -35,11 +37,17 @@ def check(row,action,state,index=None):
         if allowed is not True: return allowed
     if strategy is False: return False
     unknown=strategy is None
-    for key in ('known','usable','power_ok','in_range','loss_control_clear'):
-        if key=='in_range' and row.get('spellID')==6603: continue
+    for key in ('known','usable','power_ok','loss_control_clear'):
         value=action.get(key)
         if value is False: return False
-        if value is not True: unknown=True
+        if value is not True and not unknown_qualification_passes(key,value): unknown=True
+    range_value=action.get('range_eligibility')
+    if range_value is None:
+        # 旧离线用例仍可直接传原始布尔；真实观察入口总会显式传分类状态。
+        range_value=action.get('in_range')
+    if row.get('spellID')!=6603:
+        if not range_qualification_passes(range_value): return False
+        if range_value in ('UNKNOWN',None) and not unknown_qualification_passes('in_range',None): unknown=True
     moving=row.get('moving','any')
     if moving!='any':
         actual=state.get('moving')

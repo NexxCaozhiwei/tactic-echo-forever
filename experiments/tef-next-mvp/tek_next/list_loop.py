@@ -1,7 +1,8 @@
 """新版 TEK 固定列表循环执行状态机。
 
 使用能力表允许且经验证的 Format 10 状态来源和精确施法回执。技能组复用同一输入保护链；
-缺少目标代次、施法身份或公开策略状态时失败关闭，不降级为普通按键派发。
+`usable`、`power_ok`、`in_range` 资格未知按用户约束不作否决，且原始值仍为 UNKNOWN；
+缺少目标代次、施法身份或其他公开策略状态时仍失败关闭，不降级为普通按键派发。
 """
 import copy
 import math
@@ -10,8 +11,11 @@ import time
 from offline_priority import check as check_row
 from maintenance_preview import evaluate_row
 from plan_model import sequence
-from strategy_preview import action_public_state, public_state
+from strategy_preview import (action_key_conflicts, action_public_state, public_state,
+                              select_direct_spell_action)
 from trigger_policy import TriggerPolicyState
+from qualification_policy import unknown_qualification_passes, target_mode_decision
+from skill_eligibility import unit_range_eligibility
 
 
 class ListLoopRun:
@@ -392,8 +396,10 @@ class ListLoopRun:
             return "SKIP", "技能组已停用"
         if row.get("unverified") is True:
             return "UNKNOWN", "技能组首个技能身份尚未验证"
-        if row.get("targetMode", "auto") != "auto":
-            return "UNKNOWN", "技能组指定目标方式尚未迁移"
+        target_allowed, _target_mode, target_note = target_mode_decision(
+            row.get("targetMode", "auto"), fields)
+        if not target_allowed:
+            return "UNKNOWN", target_note
         if not self._legacy_defaults(row):
             return "UNKNOWN", "技能组条目含尚未迁移的旧版条件字段"
         behavior_ready, behavior_reason = self._behavior_ready(row)
@@ -552,8 +558,10 @@ class ListLoopRun:
             return "UNKNOWN", "技能身份尚未验证", None
         if row.get("group") is not None:
             return "UNKNOWN", "技能组中不允许嵌套技能组", None
-        if row.get("targetMode", "auto") != "auto":
-            return "UNKNOWN", "指定目标方式尚未迁移", None
+        target_allowed, _target_mode, target_note = target_mode_decision(
+            row.get("targetMode", "auto"), fields)
+        if not target_allowed:
+            return "UNKNOWN", target_note, None
         if not self._legacy_defaults(row):
             return "UNKNOWN", "条目含尚未迁移的旧版条件字段", None
         behavior_ready, behavior_reason = self._behavior_ready(row)
@@ -591,20 +599,32 @@ class ListLoopRun:
 
         if not isinstance(actions, list):
             return "UNKNOWN", "动作目录未知", None
-        matches = [action for action in actions if isinstance(action, dict)
-                   and action.get("kind") == "spell" and action.get("id") == sid]
-        if len(matches) != 1:
-            return "UNKNOWN", "精确技能动作缺失或重复", None
-        qualifications = action_public_state(actions)
-        qualifier_names = ("learned", "usable", "power_ok") + (() if sid == 6603 else ("in_range",))
+        action, identity_note = select_direct_spell_action(actions,sid)
+        if action is None:
+            return "UNKNOWN", identity_note or "精确技能动作缺失或无绑定", None
+        qualifications = action_public_state(actions, fields.get("技能属性目录"))
+        qualifier_names = ("learned", "usable", "power_ok")
         unavailable = []
         unknown = []
         for name in qualifier_names:
             value = qualifications.get(name, {}).get(sid)
             if value is False:
                 unavailable.append(name)
-            elif value is not True:
+            elif value is not True and not unknown_qualification_passes(name,value):
                 unknown.append(name)
+        skill_metadata=(fields.get("技能属性目录",{}).get(sid)
+                        if isinstance(fields.get("技能属性目录"),dict) else None)
+        range_eligibility = unit_range_eligibility(
+            qualifications.get("in_range",{}).get(sid),skill_metadata,sid,
+            target_mode=row.get("targetMode","auto"),target_relation=state.get("target_type"))
+        if sid != 6603:
+            if range_eligibility == "FALSE": unavailable.append("in_range")
+            elif range_eligibility == "UNKNOWN" and not unknown_qualification_passes("in_range", None):
+                unknown.append("in_range")
+        if qualifications.get("passive", {}).get(sid) is True:
+            unavailable.append("passive")
+        elif qualifications.get("passive", {}).get(sid) is not False:
+            unknown.append("passive")
         cooldown_active = qualifications.get("cooldown_active", {}).get(sid)
         if cooldown_active is True:
             unavailable.append("cooldown_active")
@@ -617,13 +637,12 @@ class ListLoopRun:
                 return "WAIT", "技能不可用且未启用跳过：" + ", ".join(unavailable), None
             return "UNKNOWN", "不可用跳过设置未知", None
         if unknown:
-            return "UNKNOWN", "技能学习、可用性、资源或范围状态未知：" + ", ".join(unknown), None
+            return "UNKNOWN", "技能学习、被动、可用性、资源或范围状态未知：" + ", ".join(unknown), None
 
-        action = matches[0]
         key = action.get("key")
         if type(key) is not int or key <= 0:
             return "UNKNOWN", "技能按键身份无效", None
-        if sum(1 for item in actions if isinstance(item, dict) and item.get("key") == key) != 1:
+        if action_key_conflicts(actions,action):
             return "UNKNOWN", "技能按键与其他动作冲突", None
         normalized = {
             "spellID": sid,
@@ -631,8 +650,15 @@ class ListLoopRun:
             "usable": qualifications["usable"][sid],
             "power_ok": qualifications["power_ok"][sid],
             "in_range": qualifications["in_range"].get(sid),
+            "range_eligibility": range_eligibility,
+            "target_profile": qualifications.get("target_profile", {}).get(sid),
+            "effect_relation": qualifications.get("effect_relation", {}).get(sid),
+            "self_effect_only": qualifications.get("self_effect_only", {}).get(sid),
+            "target_mode": row.get("targetMode", "auto"),
+            "passive": qualifications.get("passive", {}).get(sid),
             "cooldown_active": cooldown_active,
-            "loss_control_clear": _loss_control_clear(state.get("control_probe")),
+            # 全局失控类型不能代替原版逐技能失控冷却；Format 10 当前未输出后者。
+            "loss_control_clear": qualifications.get("loss_control_clear",{}).get(sid),
             "active": None, "cdmActive": None, "reason": action.get("reason"),
         }
         evaluation_row = copy.deepcopy(row)
@@ -643,8 +669,14 @@ class ListLoopRun:
             contexts = []
             if group_run and group_run["maintain"]:
                 contexts = [self.rows[group_run["parent_index"]]]
-            return "CANDIDATE", "固定列表当前步骤满足策略与公开资格", {
+            candidate_reason = "固定列表当前步骤满足策略与公开资格"
+            if target_note:
+                candidate_reason += "；" + target_note
+            if identity_note:
+                candidate_reason += "；" + identity_note
+            return "CANDIDATE", candidate_reason, {
                 "index": index, "parent_index": self.index, "spellID": sid, "key": key,
+                "action_identity_note": identity_note,
                 "group_name": group_run.get("name") if group_run else None,
                 "group_round": group_run.get("round") if group_run else None,
                 "target_generation": group_run.get("target_generation") if group_run else None,
@@ -660,6 +692,8 @@ class ListLoopRun:
             }
         if outcome is False:
             return "UNKNOWN", "条目含有无法解释的非默认资格条件", None
+        if outcome is None and normalized["loss_control_clear"] is None:
+            return "UNKNOWN", "逐技能失控资格未知：当前 Format 10 未提供该公开字段（全局失控状态不是逐技能资格）", None
         return "UNKNOWN", "固定列表策略或公开资格未知", None
 
     def _inspect_current(self, fields, actions, now, runtime_state):
@@ -850,14 +884,3 @@ class ListLoopRun:
         if self.phase == "ARMED":
             self.reason = "当前步骤已由精确成功回执推进"
         return True
-
-
-def _loss_control_clear(probe):
-    if not isinstance(probe, dict) or not isinstance(probe.get("types"), dict):
-        return None
-    values = tuple(probe["types"].get(name) for name in ("STUN", "FEAR", "CONFUSE"))
-    if any(value is True for value in values):
-        return False
-    if probe.get("complete") is True and all(value is False for value in values):
-        return True
-    return None

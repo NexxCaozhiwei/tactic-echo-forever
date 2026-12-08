@@ -3,12 +3,15 @@ from dataclasses import dataclass
 import copy
 import math
 from maintenance_preview import evaluate_row, cdm_state
-from strategy_preview import action_public_state, public_state as format10_public_state
+from strategy_preview import (action_key_conflicts, action_public_state,
+                              public_state as format10_public_state, select_direct_spell_action)
 from plan_model import sequence
 from binding_codes import binding_from_token
 from tek.src.input_planner import plan_binding
 from condition_capabilities import CLASS_IDS, MAINTENANCE_SUPPORTED_CLASSES
 from dispatch_outcome import INPUT_NOT_CALLED, INPUT_CALLING, classify_dispatch_result
+from qualification_policy import unknown_qualification_passes, target_mode_decision
+from skill_eligibility import unit_range_eligibility
 
 ALLOWED_FIELDS={'spellID','enabled','activity','behavior','distanceOp','cdmState','moving','cdmKind','experimentalEnemies','strategies','targetMode','name','matchIDs'}
 ALLOWED_BEHAVIOR={'emergency','after','trigger','preemptChannel','preempt','scope'}
@@ -149,6 +152,7 @@ class SingleAttempt:
         return False
     def choose(self,fields,actions,now,verify_locked=False,runtime_state=None,trigger_policy=None,
                trigger_namespace=None):
+        self.diagnostic=None
         if self.phase!='ARMED' and not (verify_locked and self.phase=='LOCKED' and self.attempted): return None
         if not isinstance(fields,dict) or type(now) not in (int,float) or not math.isfinite(now): self.reason='状态未知'; return None
         frame=fields.get('采集帧身份')
@@ -156,7 +160,7 @@ class SingleAttempt:
         stamp=frame.get('observed_at'); session=frame.get('session'); tick=frame.get('tick')
         if type(stamp) not in (int,float) or not math.isfinite(stamp) or now<stamp or now-stamp>0.5 or type(session) is not int or not 1<=session<=0xffffffff or type(tick) is not int or not 0<=tick<=0xffffffff:
             self.reason='观察帧过期或身份未知'; return None
-        if any(type(fields.get(k)) is not int for k in ('职业','玩家存活','战斗','施法','目标存在')) or fields.get('职业')!=CLASS_IDS.get(self.class_token) or fields.get('玩家存活')!=1 or fields.get('战斗') not in (0,1) or fields.get('施法')!=0:
+        if any(type(fields.get(k)) is not int for k in ('职业','玩家存活','战斗','施法')) or fields.get('职业')!=CLASS_IDS.get(self.class_token) or fields.get('玩家存活')!=1 or fields.get('战斗') not in (0,1) or fields.get('施法')!=0:
             self.reason='职业、存活、战斗或施法状态未知／阻断'; return None
         control=fields.get('游戏派发控制')
         if not isinstance(control,dict) or control.get('quality')!='VALID':
@@ -205,7 +209,7 @@ class SingleAttempt:
         if state is None:
             self.reason='Format 10 公开状态帧无效或过期'; return None
         allow_native_cdm=state.get('allow_native_cdm') is True
-        state.update(action_public_state(actions))
+        state.update(action_public_state(actions,fields.get('技能属性目录')))
         if isinstance(runtime_state,dict): state.update(runtime_state)
         # 使用当前配置分页重新确认 CDM 身份与完整性；公开环境条件复用同一份格式化结果。
         if needs_cdm:
@@ -222,8 +226,6 @@ class SingleAttempt:
                     self.reason='技能组维持策略：'+(context_reason or '条件未明确满足')
                     if context_result is False: self.phase='STOPPED'
                     return None
-        known=fields.get('当前精确技能资格',{})
-        if not isinstance(known,dict): known={}
         if self.source=='priority':
             from priority_preview import preview_priority
             report=preview_priority(self.rows,fields,now,runtime_state=runtime_state,
@@ -263,16 +265,11 @@ class SingleAttempt:
             enabled=row.get('enabled',True)
             if enabled is False: continue
             if enabled is not True: self.reason='条目启用状态未知'; return None
-            target_mode=row.get('targetMode','auto')
-            target_exists=fields.get('目标存在'); target_hostile=fields.get('目标敌对')
-            if target_mode not in ('auto','self','friendly','enemy','ground'):
-                self.reason='条目目标模式无效'; return None
-            if target_mode=='enemy' and (target_exists!=1 or target_hostile!=1):
-                self.reason='本条目要求可确认的敌对目标'; return None
-            if target_mode=='friendly' and (target_exists!=1 or target_hostile!=0):
-                self.reason='本条目要求可确认的友方目标'; return None
+            target_allowed,target_mode,target_note=target_mode_decision(row.get('targetMode','auto'),fields)
+            if not target_allowed:
+                self.reason=target_note; return None
             if self.source=='maintenance':
-                if set(row)-ALLOWED_FIELDS or row.get('group') is not None or row.get('activity','any')!='any' or row.get('distanceOp','any')!='any' or row.get('moving','any')!='any' or row.get('cdmKind','none')!='none' or row.get('experimentalEnemies',False) is not False or row.get('targetMode','auto') not in ('auto','self'):
+                if set(row)-ALLOWED_FIELDS or row.get('group') is not None or row.get('activity','any')!='any' or row.get('distanceOp','any')!='any' or row.get('moving','any')!='any' or row.get('cdmKind','none')!='none' or row.get('experimentalEnemies',False) is not False or target_mode not in ('auto','self'):
                     self.reason='条目包含尚未支持的旧版条件或目标'; return None
                 behavior=row.get('behavior') or {}
                 if not isinstance(behavior,dict) or set(behavior)-ALLOWED_BEHAVIOR or behavior.get('trigger','continuous')!='continuous' or behavior.get('scope','entry')!='entry' or behavior.get('after','resume')!='resume' or behavior.get('emergency',False) is not False or behavior.get('preempt',False) is not False or behavior.get('preemptChannel',False) is not False:
@@ -283,45 +280,96 @@ class SingleAttempt:
             if allowed is False: continue
             if allowed is not True: self.reason='条目 %s（技能 ID %s）：%s' % (index,sid,reason); return None
             if self.source=='priority':
-                # 优先级预览默认只要求已学、可用和资源足够；冷却就绪仅在
-                # 用户明确勾选 requireReady 时才是硬门禁。不能复用
-                # “当前精确技能资格”汇总值，因为该汇总还要求 cooldown_ready，
-                # 会把预览已接受、但冷却字段未知的候选在派发复核阶段误拦截。
-                for field,label in (('learned','技能学习状态'),('usable','技能可用性'),('power_ok','资源状态')):
+                # 普通 APL 默认禁止冷却中或冷却状态未知的技能；该默认门禁
+                # 不依赖旧版 requireReady 字段。不得复用汇总资格值，逐项保留
+                # 已学、可用、资源和冷却的原始状态与诊断。
+                passed_unknown=[]
+                qualification_fields=[('learned','技能学习状态'),('usable','技能可用性'),('power_ok','资源状态')]
+                for field,label in qualification_fields:
                     value=state.get(field,{}).get(sid)
-                    if value is not True:
+                    if value is False or (value is not True and not unknown_qualification_passes(field,value)):
                         category='公开资格未通过' if value is False else '公开资格未知'
                         detail=category+'：'+label
                         self.diagnostic={'stage':'APL 派发前复核','category':category,'detail':detail,
                                          'row_index':index,'spellID':sid,'field':field,'value':value}
                         self.reason=detail; return None
-                if row.get('requireReady') is True:
-                    cooldown_active=state.get('cooldown_active',{}).get(sid)
-                    if cooldown_active is True:
-                        detail='方案要求冷却就绪，但技能公开状态为冷却中'
-                        self.diagnostic={'stage':'APL 派发前复核','category':'冷却门禁','detail':detail,
-                                         'row_index':index,'spellID':sid,'field':'cooldown_active','value':True}
+                    if unknown_qualification_passes(field,value): passed_unknown.append(label)
+                if sid!=6603:
+                    metadata=(fields.get('技能属性目录',{}).get(sid)
+                              if isinstance(fields.get('技能属性目录'),dict) else None)
+                    range_status=unit_range_eligibility(state.get('in_range',{}).get(sid),metadata,sid,
+                        target_mode=row.get('targetMode','auto'),target_relation=state.get('target_type'))
+                    if range_status=='FALSE':
+                        detail='公开资格未通过：当前单位超出已确认目标技能范围'
+                        self.diagnostic={'stage':'APL 派发前复核','category':'公开资格未通过','detail':detail,
+                                         'row_index':index,'spellID':sid,'field':'range_eligibility','value':range_status}
                         self.reason=detail; return None
-                    if cooldown_active is not False:
-                        detail='方案要求冷却就绪，但公开冷却状态未知'
-                        self.diagnostic={'stage':'APL 派发前复核','category':'状态未知','detail':detail,
-                                         'row_index':index,'spellID':sid,'field':'cooldown_active','value':None}
+                    if range_status=='UNKNOWN':
+                        if not unknown_qualification_passes('in_range',None):
+                            detail='公开资格未知：单位范围适用性'
+                            self.diagnostic={'stage':'APL 派发前复核','category':'公开资格未知','detail':detail,
+                                             'row_index':index,'spellID':sid,'field':'range_eligibility','value':range_status}
+                            self.reason=detail; return None
+                        passed_unknown.append('单位范围适用性')
+                    elif range_status not in ('TRUE','NOT_APPLICABLE'):
+                        detail='公开资格未知：单位范围适用性状态码异常'
+                        self.diagnostic={'stage':'APL 派发前复核','category':'公开资格未知','detail':detail,
+                                         'row_index':index,'spellID':sid,'field':'range_eligibility','value':range_status}
                         self.reason=detail; return None
+                if state.get('passive',{}).get(sid) is True:
+                    self.reason='法术书公开标记为被动技能'; return None
+                if state.get('passive',{}).get(sid) is not False:
+                    self.reason='法术书被动属性未知；不能确认该项为主动施放技能'; return None
+                cooldown_active=state.get('cooldown_active',{}).get(sid)
+                if cooldown_active is True:
+                    detail='技能处于公开冷却中；默认禁止派发'
+                    self.diagnostic={'stage':'APL 派发前复核','category':'冷却门禁','detail':detail,
+                                     'row_index':index,'spellID':sid,'field':'cooldown_active','value':True}
+                    self.reason=detail; return None
+                if cooldown_active is not False:
+                    detail='公开冷却状态未知；默认阻止派发'
+                    self.diagnostic={'stage':'APL 派发前复核','category':'状态未知','detail':detail,
+                                     'row_index':index,'spellID':sid,'field':'cooldown_active','value':cooldown_active}
+                    self.reason=detail; return None
             else:
-                # 固定列表与增益维护继续沿用各自原有的完整资格和冷却门禁。
-                if known.get(sid) is False: self.reason='公开技能资格未通过：技能未学、冷却中、不可用或资源不足'; return None
-                if known.get(sid) is not True: self.reason='公开技能资格未知：技能学习、可用性、冷却或资源状态不完整'; return None
+                # 固定列表与增益维护保留已知不可用及冷却阻断；指定的三个资格
+                # 字段若为 UNKNOWN 则只作非否决项，不改写其原始状态。
+                if not isinstance(actions,list): self.reason='动作目录未知'; return None
+                qualifications=action_public_state(actions,fields.get('技能属性目录'))
+                passed_unknown=[]
+                for field,label in (('learned','技能学习状态'),('usable','技能可用性'),('power_ok','资源状态')):
+                    value=qualifications.get(field,{}).get(sid)
+                    if value is False or (value is not True and not unknown_qualification_passes(field,value)):
+                        self.reason=('公开技能资格未通过：' if value is False else '公开技能资格未知：')+label
+                        return None
+                    if unknown_qualification_passes(field,value): passed_unknown.append(label)
+                if qualifications.get('passive',{}).get(sid) is True:
+                    self.reason='法术书公开标记为被动技能'; return None
+                if qualifications.get('passive',{}).get(sid) is not False:
+                    self.reason='法术书被动属性未知；不能确认该项为主动施放技能'; return None
                 cooldown_active=state.get('cooldown_active',{}).get(sid)
                 if cooldown_active is True: self.reason='技能公开冷却状态为冷却中'; return None
                 if cooldown_active is not False: self.reason='技能公开冷却状态未知'; return None
             if not isinstance(actions,list): self.reason='动作目录未知'; return None
-            matches=[a for a in actions if isinstance(a,dict) and a.get('id')==sid and a.get('kind')=='spell']
-            if len(matches)!=1: self.reason='直接技能动作身份不唯一'; return None
-            action=matches[0]; token=action.get('key'); binding=binding_from_token(token)
+            action,identity_note=select_direct_spell_action(actions,sid)
+            if action is None: self.reason=identity_note or '直接技能动作身份缺失'; return None
+            token=action.get('key'); binding=binding_from_token(token)
             if type(token) is not int or token<=0 or not isinstance(binding,str) or not binding:
                 self.reason='按键、可用性或资源状态未知'; return None
-            if sum(1 for a in actions if isinstance(a,dict) and a.get('key')==token)!=1:
+            if action_key_conflicts(actions,action):
                 self.reason='动作按键冲突'; return None
+            pass_notes=[]
+            if passed_unknown:
+                pass_notes.append('资格未知按约束放行：'+', '.join(passed_unknown))
+            if target_note:
+                pass_notes.append(target_note)
+            if identity_note: pass_notes.append(identity_note)
+            if pass_notes:
+                pass_category=('未知资格按约束放行'
+                               if passed_unknown or '未知' in target_note
+                               else '目标方式提示')
+                self.diagnostic={'stage':'技能资格复核','category':pass_category,
+                                 'detail':'；'.join(pass_notes),'row_index':index,'spellID':sid}
             self.reason='候选已确认，等待输入保护复核'
             return Decision(sid,token,binding,session,tick,stamp,control['revision'],index,self.source,event_baseline)
         self.reason='没有符合策略的增益'; return None

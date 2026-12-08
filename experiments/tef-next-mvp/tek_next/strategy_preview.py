@@ -2,6 +2,9 @@
 import math
 from maintenance_preview import aura_presence_state, cdm_state, evaluate_row
 from condition_capabilities import CLASS_TOKENS, observation_source_allowed
+from skill_eligibility import (metadata_target_profile, effect_relation,
+                               player_only_effect_status, unit_range_eligibility)
+from binding_codes import binding_from_token
 
 
 def _boolean(value):
@@ -27,13 +30,15 @@ def _bounds(raw, maximum=None):
     return low, high
 
 
-def action_public_state(actions):
-    """读取 Format 10 动作目录中的公开资格；不使用原生视觉字段。"""
-    result={'usable':{},'power_ok':{},'in_range':{},'learned':{},'cooldown_active':{}}
+def action_public_state(actions, skill_metadata=None):
+    """读取 Format 10 资格及与AP帧分离的精确公开技能属性。"""
+    result={'usable':{},'power_ok':{},'in_range':{},'range_eligibility':{},
+            'target_profile':{},'effect_relation':{},'self_effect_only':{},
+            'passive':{},'learned':{},'cooldown_active':{},'loss_control_clear':{}}
     if not isinstance(actions,list): return result
     grouped={}
     for action in actions:
-        if not isinstance(action,dict) or action.get('kind')!='spell': continue
+        if not isinstance(action,dict) or action.get('kind') not in ('spell','macro'): continue
         sid=action.get('id')
         if type(sid) is not int or sid<=0: continue
         grouped.setdefault(sid,[]).append(action)
@@ -43,6 +48,7 @@ def action_public_state(actions):
         first=values[0] if values else None
         return first if type(first) is bool and all(type(value) is bool and value is first for value in values) else None
 
+    skill_metadata=skill_metadata if isinstance(skill_metadata,dict) else {}
     for sid,matches in grouped.items():
         result['learned'][sid]=consistent(matches,lambda action:action.get('learned'))
         def public(action):
@@ -53,7 +59,60 @@ def action_public_state(actions):
         result['in_range'][sid]=consistent(matches,lambda action:public(action).get('in_range'))
         ready=consistent(matches,lambda action:public(action).get('cooldown_ready'))
         result['cooldown_active'][sid]=None if ready is None else not ready
+        result['loss_control_clear'][sid]=consistent(matches,lambda action:public(action).get('loss_control_clear'))
+        metadata=skill_metadata.get(sid)
+        profile=metadata_target_profile(metadata,sid)
+        result['target_profile'][sid]=profile
+        result['effect_relation'][sid]=effect_relation(metadata,sid)
+        result['self_effect_only'][sid]=player_only_effect_status(metadata,sid)
+        passive=(metadata.get('passive') if isinstance(metadata,dict)
+                 and metadata.get('source')=='C_SpellBook' and metadata.get('spellID')==sid else None)
+        result['passive'][sid]=passive if type(passive) is bool else None
+        result['range_eligibility'][sid]=unit_range_eligibility(
+            result['in_range'][sid],metadata,sid)
     return result
+
+
+def select_direct_spell_action(actions, spell_id):
+    """复用原版按动作栏顺序寻找精确法术（含已解析宏）且有绑定的动作。"""
+    matches=[(index,action) for index,action in enumerate(actions if isinstance(actions,list) else [])
+             if isinstance(action,dict) and action.get('kind') in ('spell','macro')
+             and action.get('id')==spell_id]
+    if not matches: return None,'动作目录中没有精确技能身份'
+    matches.sort(key=lambda pair:(pair[1].get('button') if type(pair[1].get('button')) is int else 1_000_000,
+                                  pair[0]))
+    for _,action in matches:
+        token=action.get('key')
+        if type(token) is int and token>0 and binding_from_token(token):
+            return action,('重复技能身份；沿用动作栏中首个有绑定项' if len(matches)>1 else None)
+    return None,'精确技能存在，但没有可用绑定'
+
+
+def action_key_conflicts(actions, selected):
+    """同键的重复同技能身份不算冲突；不同或未知动作身份仍阻断。"""
+    if not isinstance(selected,dict) or type(selected.get('key')) is not int:
+        return True
+    identity=action_identity(selected)
+    if identity is None:
+        return True
+    for action in actions if isinstance(actions,list) else ():
+        if not isinstance(action,dict) or action.get('key')!=selected['key']:
+            continue
+        other=action_identity(action)
+        if other!=identity:
+            return True
+    return False
+
+
+def action_identity(action):
+    if not isinstance(action,dict) or type(action.get('id')) is not int:
+        return None
+    kind=action.get('kind')
+    if kind in ('spell','macro'):
+        return ('spell',action['id'])
+    if kind=='item':
+        return ('item',action['id'])
+    return None
 
 
 def public_state(fields, now, *, mode='public'):
@@ -146,7 +205,7 @@ def public_state(fields, now, *, mode='public'):
                 'complete': all(value is not None for value in values),
             }
 
-    state.update(action_public_state(fields.get('动作目录')))
+    state.update(action_public_state(fields.get('动作目录'),fields.get('技能属性目录')))
 
     # CDM 条件必须依赖完整的 TEFN 配置观察分页；AP 的局部颜色值本身
     # 不构成身份授权，也不能替代配置中的启用项。

@@ -109,7 +109,9 @@ def test_action_qualification_duplicates_with_unknown_or_conflict_remain_unknown
     assert state['in_range'][10157] is None
     assert state['cooldown_active'][10157] is False
     row={'spellID':10157,'strategies':{1:{'mode':'use','conditions':{1:{'kind':'range','value':True}}}}}
-    assert preview_row(row,fields,10.1)[0] is None
+    result,reason=preview_row(row,fields,10.1)
+    # 公开范围原值仍为 UNKNOWN；既有约束允许未知资格不否决，但不改写字段本身。
+    assert result is True and '未知按约束放行' in reason
     fields['动作目录'][1]['public_state']['usable']=False
     assert public_state(fields,10.1)['usable'][10157] is None
 

@@ -78,6 +78,20 @@ def test_reads_only_own_plugin_spellbook_snapshot_and_class_identity(tmp_path):
     assert len(discover_spellbook_snapshots(tmp_path))==1
 
 
+def test_spellbook_metadata_keeps_public_target_attributes_and_source(tmp_path):
+    path=tmp_path/"snapshot.lua"
+    path.write_text('''TEF10SpellbookCharacterDB={schemaVersion=1,catalog={schemaVersion=1,class="MAGE",
+ status="PUBLIC",reason="公开",source="C_SpellBook",capturedAt=1796534400,
+ client={product="wowf",build=71309,version="1.60.1"},character={name="测试角色",realm="测试服务器"},
+ rows={{spellID=10157,actionID=10157,name="奥术智慧",skillLine="法师",slot=1,learned=true,
+ passive=false,lowRank=false,source="C_SpellBook",quality="PUBLIC",minRange=0,maxRange=0,
+ harmful=false,helpful=true,selfBuff=true,hasRange=false,targetProfile="self",targetProfileQuality="PUBLIC",
+ targetProfileSource="C_Spell.GetSpellInfo+C_Spell.IsSpellHarmful+C_Spell.IsSpellHelpful+C_Spell.SpellHasRange"}}}}''',encoding="utf-8")
+    row=read_spellbook_snapshot(path)["rows"][0]
+    assert row["targetProfile"]=="self" and row["selfBuff"] is True
+    assert row["targetProfileSource"]=="C_Spell.GetSpellInfo+C_Spell.IsSpellHarmful+C_Spell.IsSpellHelpful+C_Spell.SpellHasRange"
+
+
 def test_rejects_secret_or_malformed_spellbook_catalog(tmp_path):
     path=tmp_path/"snapshot.lua"
     path.write_text('TEF10SpellbookCharacterDB={schemaVersion=1,catalog=function() end}',encoding="utf-8")

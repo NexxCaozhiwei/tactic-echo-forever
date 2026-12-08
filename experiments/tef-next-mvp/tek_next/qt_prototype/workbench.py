@@ -1018,7 +1018,11 @@ class Workbench(ProjectTransferActions,QMainWindow):
             else: title='当前候选：'+report.get('status','UNKNOWN')
             lines=['优先级只读预览：'+title,report.get('reason','原因未知')]
             for item in report.get('rows',[])[:8]:
-                lines.append('%s · ID %s · %s · %s' % (item.get('index','?'),item.get('spellID','?'),item.get('result'),item.get('reason','原因未知')))
+                lines.append('%s · ID %s · %s · 目标属性 %s / 效果关系 %s / 仅玩家效果 %s / 目标操作 %s / 单位范围 %s（AP原始 %s） · %s' % (
+                    item.get('index','?'),item.get('spellID','?'),item.get('result'),
+                    item.get('target_profile','未知'),item.get('effect_relation','未知'),
+                    item.get('self_effect_only','未知'),item.get('target_mode','auto'),
+                    item.get('range_eligibility','未知'),item.get('raw_in_range','未知'),item.get('reason','原因未知')))
             lines.append('有效的 CDM／光环 NATIVE_VISUAL 按能力表参与 APL 求值，来源和质量保持原样。')
             lines.append('预览不代表目标选择、输入门禁已放行或已经派发。')
             self.strategy_preview.setText('\n'.join(lines)); return
@@ -1291,6 +1295,49 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.library_status.setText(f"法术书快照：{who} · {snapshot.get('class')} · {snapshot.get('status')} · {saved} · {mode}（非实时；游戏重载后更新）")
         else:
             self.library_status.setText('法术书快照：该职业尚未同步；游戏中重载后再同步。')
+    def _skill_attribute_catalog(self,class_token):
+        """只用同一 Forever 产品、Build、职业的本插件公开法术书快照。"""
+        identity=getattr(self.assets,'local_identity',None)
+        if (not isinstance(identity,(tuple,list)) or len(identity)!=2 or not class_token
+                or not isinstance(getattr(self,'spellbook_catalogs',None),list)):
+            return {}
+        product,build=str(identity[0]).lower(),str(identity[1])
+        candidates=[]
+        for entry in self.spellbook_catalogs:
+            snapshot=entry.get('snapshot') if isinstance(entry,dict) else None
+            client=snapshot.get('client') if isinstance(snapshot,dict) else None
+            if (not isinstance(snapshot,dict) or snapshot.get('class')!=class_token
+                    or snapshot.get('status') not in ('PUBLIC','PARTIAL')
+                    or not isinstance(client,dict) or str(client.get('product','')).lower()!=product
+                    or str(client.get('build',''))!=build):
+                continue
+            candidates.append(entry)
+        candidates.sort(key=lambda entry:entry.get('modified',0),reverse=True)
+        if not candidates: return {}
+        rows=candidates[0]['snapshot'].get('rows')
+        if not isinstance(rows,list): return {}
+        grouped={}
+        for row in rows:
+            sid=row.get('spellID') if isinstance(row,dict) else None
+            if type(sid) is not int or sid<=0 or row.get('source')!='C_SpellBook': continue
+            metadata={key:row.get(key) for key in (
+                'spellID','source','passive','minRange','maxRange','harmful','helpful','selfBuff','hasRange','targetProfile',
+                'targetProfileQuality','targetProfileSource') if key in row}
+            previous=grouped.get(sid)
+            if previous is None: grouped[sid]=metadata
+            elif previous!=metadata: grouped[sid]=None
+        return {sid:row for sid,row in grouped.items() if isinstance(row,dict)}
+    def _decorate_observation(self,result):
+        """将本地属性快照作为独立元数据附加；不修改观察器收到的 AP 帧。"""
+        if not isinstance(result,tuple) or len(result)!=3 or result[0] not in ('VALID','OBSERVING') or not isinstance(result[2],dict):
+            return result
+        token=public_class(result[0],result[2])
+        catalog=self._skill_attribute_catalog(token)
+        if not catalog: return result
+        fields=dict(result[2]); fields['技能属性目录']=catalog
+        return result[0],result[1],fields
+    def _latest_observation(self):
+        return self._decorate_observation(self.observer.latest) if self.observer else None
     def on_resource_sync_progress(self,phase,done,total,message):
         progress=self.resource_progress
         if progress is None: return
@@ -2118,7 +2165,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 spellID=self.maintenance_run.attempted_spell_id)
         try:
             runtime=self.cast_history.state_for_rows(self.maintenance_run.rows,time.monotonic(),'MAGE')
-            result,reason=attempt_once(self.maintenance_run,fields,actions,time.monotonic(),self.protection,lambda:self.observer.latest if self.observer else None,time.monotonic,audit,runtime_state=runtime,before_send=before_send,after_input_call=after_input_call)
+            result,reason=attempt_once(self.maintenance_run,fields,actions,time.monotonic(),self.protection,self._latest_observation,time.monotonic,audit,runtime_state=runtime,before_send=before_send,after_input_call=after_input_call)
         except Exception as exc:
             if self.maintenance_run.attempted and not self.maintenance_run.external_call_started:
                 if not settle_not_called_attempt(self.maintenance_run,self.maintenance_journal,
@@ -2588,7 +2635,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                         ('沿用的当前施法已成功；等待至少 50 毫秒及下一次工作台轮询后继续' if adopted_success
                          else '沿用的当前施法失败或被打断；等待至少 150 毫秒及下一次工作台轮询后重评当前步骤'))
                     return
-            result,reason=attempt_once(self.priority_run,fields,actions,time.monotonic(),self.protection,lambda:self.observer.latest if self.observer else None,time.monotonic,audit,runtime_state=runtime,before_send=before_send,after_input_call=after_input_call,
+            result,reason=attempt_once(self.priority_run,fields,actions,time.monotonic(),self.protection,self._latest_observation,time.monotonic,audit,runtime_state=runtime,before_send=before_send,after_input_call=after_input_call,
                                        trigger_policy=self.priority_trigger_policy if self.dispatch_kind=='priority' else None,
                                        trigger_namespace=(self.priority_config[0],self.priority_config[1],'apl')
                                        if self.dispatch_kind=='priority' and self.priority_config else None)
@@ -2794,7 +2841,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 spellID=self.priority_run.attempted_spell_id)
         try:
             result,reason=attempt_once(self.priority_run,fields,actions,time.monotonic(),self.protection,
-                lambda:self.observer.latest if self.observer else None,time.monotonic,audit,
+                self._latest_observation,time.monotonic,audit,
                 runtime_state=runtime,before_send=before_send,after_input_call=after_input_call)
         except Exception as exc:
             if self.priority_run.attempted and not self.priority_run.external_call_started:
@@ -2955,6 +3002,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
         else:
             if previous_live: self.historical_class=previous_live
             self.current_class=None
+        if status in ('VALID','OBSERVING') and isinstance(fields,dict):
+            fields=self._decorate_observation((status,reason,fields))[2]
+            self.latest_fields=fields
         if self.browse=='自动' and token!=previous_live: self.refresh_plans(preserve=False)
         state_text=status+' · '+reason+control_hint+self._identity_summary()
         self.state.setText(state_text); self.state.setToolTip(state_text)
@@ -2966,7 +3016,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             _,protection_reason=self.protection.preflight('F1'); self.protection_label.setText('半自动输入监控（F1 示例）：'+protection_reason)
         self.hud.update_state(status,token)
         if self.diag.isVisible():
-            data={k:v for k,v in (fields or {}).items() if k!='动作目录'} if isinstance(fields,dict) else {}
+            data={k:v for k,v in (fields or {}).items() if k not in ('动作目录','技能属性目录')} if isinstance(fields,dict) else {}
             text='状态：'+status+'\n'+reason+'\n动作数量：'+str(len(fields.get('动作目录',[])) if isinstance(fields,dict) else '未知')+'\n'+str(data)
             if self.diag_text.toPlainText()!=text: self.diag_text.setPlainText(text)
         actions=fields.get('动作目录',[]) if status in ('VALID','OBSERVING') and isinstance(fields,dict) else []

@@ -54,6 +54,33 @@ def test_spellbook_catalog_reads_exact_public_spellbook_ids_and_status():
     ''')
 
 
+def test_target_attributes_are_public_exact_and_do_not_confuse_self_effect_with_target():
+    lua=_runtime()
+    lua.execute('''
+      C_Spell={
+       GetSpellInfo=function(id)
+        if id==10157 then return {spellID=id,minRange=0,maxRange=0} end
+        if id==10161 then return {spellID=id,minRange=0,maxRange=25} end
+        return {spellID=id,minRange=0,maxRange=0}
+       end,
+       IsSpellHarmful=function(id) return id==10161 end,
+       IsSpellHelpful=function(id) return id~=10161 end,
+       IsSelfBuff=function() return true end,
+       SpellHasRange=function(id) return id==10161 end,
+      }
+      lab.SpellbookCatalog.invalidate()
+      assert(lab.SpellbookCatalog.refresh()=="PUBLIC")
+      local self=lab.SpellbookCatalog.rows[1]
+      assert(self.targetProfile=="self" and self.targetProfileQuality=="PUBLIC")
+      assert(self.selfBuff==true and self.source=="C_SpellBook")
+      local harmful=lab.SpellbookCatalog.rows[3]
+      assert(harmful.selfBuff==true)
+      assert(harmful.targetProfile=="enemy" and harmful.targetProfileQuality=="PUBLIC")
+      assert(harmful.harmful==true and harmful.maxRange==25)
+      assert(harmful.targetProfileSource=="C_Spell.GetSpellInfo+C_Spell.IsSpellHarmful+C_Spell.IsSpellHelpful+C_Spell.SpellHasRange")
+    ''')
+
+
 def test_spellbook_snapshot_is_cached_until_explicit_invalidation():
     lua=_runtime()
     lua.execute('''

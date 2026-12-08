@@ -2,6 +2,16 @@
 
 更新时间：2026-12-08
 
+## 当前状态：技能候选资格及适用性专项（2026-12-08）
+
+- `Custom.Read` 的技能目标属性回退已与新版对照：公开 `GetSpellInfo` 范围、`IsSpellHarmful`、`IsSpellHelpful`、`SpellHasRange` 依次区分自身、敌方、友方；`IsSelfBuff` 只描述玩家效果，不当成施法目标。
+- 新增四态单位范围解释 `TRUE/FALSE/UNKNOWN/NOT_APPLICABLE`。自我施法与用户显式 `self/ground` 操作不会把对当前 `target` 的范围颜色解释为真实超距；原始 AP `in_range` 留给显式策略条件，技能目标属性与用户目标操作分别保存。
+- 精确动作身份、法术书公开元数据及产品／Build／职业一致性校验已接入；被动状态、逐技能失控资格、实际目标操作、地面落点、AOE 中心分别处理。全局失控探针没有替代原版逐技能 `GetSpellLossOfControlCooldownInfo(id)`。
+- 尚缺 Format 10 逐技能失控资格字段，因此依现有未知保护规则，技能候选仍可能因该字段 UNKNOWN 而等待／阻断。地面与玩家中心／目标中心 AOE 无通用公开分类字段；有害地面技能也可能按原版 API 回退归为 enemy，不能视为已确认单位目标。
+- 本专项定向差分、公开目录及 Qt 资格回归：`1322 passed, 2 deselected`。TEFN 全量过滤旧 HUD 断言后：`1884 passed, 2 skipped, 2 deselected`；未过滤全量运行则有 2 个与本专项无关的旧 HUD 测试断言失败（`class_name` 字段已随新版 HUD 移除；迷你尺寸断言仍为旧规格）。完整证据和逐项差异见[技能资格与适用性矩阵](SPELL_ELIGIBILITY_MATRIX.md)。
+- 仓库基线契约通过；正式 TEF Lua 模拟 `393 passed`；根 pytest `262 passed, 23 subtests passed`；TEK unittest `249 passed`；TEF 验收包装 `2 passed`；Python 编译、`git diff --check` 与 166 个跟踪 Lua 文件的 Lua 5.1 语法检查通过。结果均为离线检查。
+- 本专项没有进行游戏实机或真实输入验收，没有修改 AP 线协议，也没有构建／部署候选程序。正式 TEF、TEK 与 TEAP v3 未改。
+
 ## 当前状态：输入保护与异常管理专项（2026-12-08）
 
 - Qt 普通 APL、固定列表／技能组和增益维护已共用调用前持久标记、调用后接口结果分类、回执状态记录及终态结清服务。漏接调用前持久记录回调时输入器不会调用；漏接调用后记录回调时结果标记为持久化故障并要求核查。

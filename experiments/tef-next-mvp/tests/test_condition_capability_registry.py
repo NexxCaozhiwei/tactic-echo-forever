@@ -15,7 +15,8 @@ from strategy_validation import KINDS, clean_condition
 
 def _action(spell_id=25780):
     return {'kind':'spell','id':spell_id,'key':1,'learned':True,
-            'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}
+            'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True,
+                            'loss_control_clear':True}}
 
 
 def _fields(*, native=False, with_configuration=True):
@@ -27,6 +28,7 @@ def _fields(*, native=False, with_configuration=True):
     result={'观察帧时间':10.0,'职业':8,'战斗':1,'移动':0,
             '环境观察原始页':{0:2,2:12*64+12,3:0,10:0},
             '动作目录':[action],'CDM观察':[observed],
+            '技能属性目录':{25780:{'spellID':25780,'source':'C_SpellBook','passive':False}},
             '采集帧身份':{'session':9,'tick':1,'observed_at':10.0},
             '目标代次':1,'施法事件观察':{'身份版本':2,'序号':1,'事件':[]},
             '当前精确技能资格':{25780:True}}

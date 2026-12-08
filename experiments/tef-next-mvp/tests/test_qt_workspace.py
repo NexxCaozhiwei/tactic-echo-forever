@@ -19,6 +19,16 @@ from qt_prototype.condition_dialog import ConditionDialog
 @pytest.fixture(scope='module')
 def app(): return QApplication.instance() or QApplication([])
 
+def _set_known_active_skills(fields,actions):
+    """为离线运行测试提供独立、精确身份的技能书与逐技能资格。"""
+    catalog={}
+    for action in actions:
+        if not isinstance(action,dict) or type(action.get('id')) is not int: continue
+        action.setdefault('public_state',{})['loss_control_clear']=True
+        catalog[action['id']]={'source':'C_SpellBook','spellID':action['id'],'passive':False}
+    fields['技能属性目录']=catalog
+    return fields
+
 def test_import_uses_independent_draft_and_preserves_unknown_fields(tmp_path):
     original=tmp_path/'tk.json'; target=tmp_path/'qt'/'workspace.json'
     data={'classProfiles':{'MAGE:base':{'single':{1:{'spellID':10157,'unknownField':{'x':7}}}}}}
@@ -478,6 +488,7 @@ def test_priority_failed_terminal_without_start_retries_same_top_candidate(app,t
               'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}]
     fields.update({'观察帧时间':stamp,'移动':0,'环境观察原始页':{0:0,10:0},'动作目录':actions,
                    '采集帧身份':{'session':7,'tick':13,'observed_at':stamp,'bounds':(0,0,100,100)}})
+    _set_known_active_skills(fields,actions)
     w.priority_retry_at=None
     attempted=[]
     def fake_attempt(run,fields,actions,*args,runtime_state=None,**kwargs):
@@ -722,7 +733,8 @@ def test_qt_maintenance_diagnostic_explains_format10_blockers(app,tmp_path):
     fields={'观察帧时间':time.monotonic(),'战斗':0,'移动':0,'环境观察原始页':{0:0},
             'CDM观察':[{'slot':1,'enabled':True,'category':2,'spellID':10157,'cooldownID':199349,'value':False,'source':'PUBLIC','quality':'PUBLIC'}],
             '动作目录':[{'kind':'spell','id':10157,'key':6,'learned':True,
-                         'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}]}
+                         'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True,'loss_control_clear':True}}]}
+    _set_known_active_skills(fields,fields['动作目录'])
     w.update_maintenance_diagnostic('MAGE',fields)
     text=w.maintenance_diagnostic.toPlainText()
     assert 'TEFN' in text and '配置分页' in text
@@ -789,6 +801,7 @@ def test_exact_cdm_condition_matches_single_priority_offline_editor_and_workspac
             'CDM观察':[{'slot':1,'enabled':True,'category':2,'spellID':None,
                         'cooldownID':199349,'value':False,'source':'PUBLIC','quality':'PUBLIC'}],
             '配置观察质量':'VALID','配置观察诊断':{'revision':4,'total':16},'配置观察':config_page}
+    _set_known_active_skills(fields,[action])
 
     single=preview_row(row,fields,now)
     priority=preview_priority({1:row},fields,now)
@@ -1366,6 +1379,7 @@ def test_qt_maintenance_remains_armed_until_exact_cast_receipt(app,tmp_path,monk
                                'mode':'manual','intent':True,'gate':1,'revision':1},
             '动作目录':[{'kind':'spell','id':10157,'key':6,'learned':True,
                          'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}]}
+    _set_known_active_skills(fields,fields['动作目录'])
     class Protection:
         def __init__(self):
             self.started=False; self.sent=[]
@@ -1446,6 +1460,7 @@ def test_qt_priority_inspector_shows_list_candidate_and_row_reasons(app,tmp_path
     w.latest_fields={'观察帧时间':time.monotonic(),'战斗':1,'移动':0,'环境观察原始页':{0:2,2:12*64+12,3:0,10:0},
                      '动作目录':[{'kind':'spell','id':102,'key':6,'learned':True,'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}],
                      'CDM观察':[]}
+    _set_known_active_skills(w.latest_fields,w.latest_fields['动作目录'])
     w.update_strategy_preview(rows[2])
     text=w.strategy_preview.text()
     assert '第 2 项' in text and 'ID 102' in text and '预览不代表目标选择' in text
@@ -1497,6 +1512,7 @@ def test_qt_priority_continues_only_after_exact_cast_terminal(app,tmp_path,monke
             '施法事件观察':{'序号':4,'事件':[],'身份版本':2},
             '当前精确技能资格':{20271:True},'动作目录':[{'kind':'spell','id':20271,'key':6,'learned':True,
                 'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}],'CDM观察':[]}
+    _set_known_active_skills(fields,fields['动作目录'])
     w.observer=SimpleNamespace(thread=None,start=lambda:None,stop=lambda:None,latest=('OBSERVING','ok',fields))
     w.arm_priority_once(); assert w.priority_run.phase=='ARMED' and protection.started
     w.tick_priority(fields,fields['动作目录'])
@@ -1604,6 +1620,7 @@ def test_qt_priority_executes_skill_group_steps_under_exact_receipts(app,tmp_pat
             '游戏派发控制':{'quality':'VALID','permission':True,'signal':True,'mode':'manual','intent':True,'gate':1,'revision':1},
             '目标代次':9,'施法事件观察':{'序号':4,'事件':[],'身份版本':2},
             '当前精确技能资格':{101:True,202:True},'动作目录':actions,'CDM观察':[]}
+    _set_known_active_skills(fields,actions)
     w.observer=SimpleNamespace(thread=None,start=lambda:None,stop=lambda:None,latest=('OBSERVING','ok',fields))
     w.arm_priority_once(); w.tick_priority(fields,actions)
     assert len(protection.dispatcher.sent)==1, w.priority_status.text()
@@ -1692,6 +1709,7 @@ def test_qt_priority_group_adopts_matching_cast_and_consumes_parent_trigger(app,
             '游戏派发控制':{'quality':'VALID','permission':True,'signal':True,'mode':'manual','intent':True,'gate':1,'revision':1},
             '目标代次':9,'施法事件观察':{'序号':5,'事件':[started],'身份版本':2},
             '当前精确技能资格':{101:True,202:True},'动作目录':actions,'CDM观察':[]}
+    _set_known_active_skills(fields,actions)
     w.cast_history.observe(fields,stamp)
     w.observer=SimpleNamespace(thread=None,start=lambda:None,stop=lambda:None,latest=('OBSERVING','ok',fields))
     w.arm_priority_once(); w.tick_priority(fields,actions)

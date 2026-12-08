@@ -19,9 +19,45 @@ local function sameRows(left,right)
   local old=right[i]
   if not old or row.spellID~=old.spellID or row.name~=old.name or row.skillLine~=old.skillLine
     or row.learned~=old.learned or row.passive~=old.passive or row.lowRank~=old.lowRank
-    or row.slot~=old.slot or row.actionID~=old.actionID or row.itemType~=old.itemType then return false end
+    or row.slot~=old.slot or row.actionID~=old.actionID or row.itemType~=old.itemType
+    or row.minRange~=old.minRange or row.maxRange~=old.maxRange or row.harmful~=old.harmful
+    or row.helpful~=old.helpful or row.selfBuff~=old.selfBuff or row.hasRange~=old.hasRange or row.targetProfile~=old.targetProfile
+    or row.targetProfileQuality~=old.targetProfileQuality then return false end
  end
  return true
+end
+local function spellTargetMetadata(id)
+ local result={targetProfile="unknown",targetProfileQuality="UNKNOWN"}
+ local api=C_Spell
+ if type(api)~="table" or type(api.GetSpellInfo)~="function" then return result end
+ local ok,raw=pcall(api.GetSpellInfo,id)
+ local info,infoPublic=public(raw,"table")
+ if not ok or not infoPublic or not info then return result end
+ local read,rawID,rawMin,rawMax=pcall(function() return info.spellID,info.minRange,info.maxRange end)
+ local infoID,idPublic=public(rawID,"number")
+ local minimum,minPublic=public(rawMin,"number")
+ local maximum,maxPublic=public(rawMax,"number")
+ if not read or not idPublic or infoID~=id or not minPublic or not maxPublic
+  or minimum<0 or maximum<0 or minimum>10000 or maximum>10000 then return result end
+ local function readFlag(name)
+  if type(api[name])~="function" then return nil end
+  local called,rawValue=pcall(api[name],id)
+  local value,known=public(rawValue,"boolean")
+  if called and known then return value end
+ end
+ local harmful=readFlag("IsSpellHarmful")
+ local helpful=readFlag("IsSpellHelpful")
+ local selfBuff=readFlag("IsSelfBuff")
+ local hasRange=readFlag("SpellHasRange")
+ result.minRange,result.maxRange,result.harmful,result.helpful=minimum,maximum,harmful,helpful
+ result.selfBuff,result.hasRange=selfBuff,hasRange
+ if hasRange~=nil and hasRange~=(minimum>0 or maximum>0) then return result end
+ if minimum==0 and maximum==0 and harmful==false then result.targetProfile="self"
+ elseif harmful==true then result.targetProfile="enemy"
+ elseif helpful==true and harmful==false then result.targetProfile="friendly"
+ else return result end
+ result.targetProfileQuality="PUBLIC"
+ return result
 end
 local function playerClass()
  if type(UnitClass)~="function" then return nil end
@@ -113,8 +149,13 @@ local function scan()
         local good,raw=pcall(api.IsSpellKnown,exactID,player); local value,valid=public(raw,"boolean"); if good and valid then learned=value end
        end
        if not name or not skillLine or passive==nil or lowRank==nil or learned==nil then partial=true end
+       local targetMetadata=spellTargetMetadata(exactID)
        rows[#rows+1]={spellID=exactID,actionID=actionID,name=name,skillLine=skillLine,slot=slot,itemType=isFuture and "FUTURE_SPELL" or "SPELL",
-        learned=learned,passive=passive,lowRank=lowRank,source="C_SpellBook",quality=name and skillLine and "PUBLIC" or "UNKNOWN"}
+        learned=learned,passive=passive,lowRank=lowRank,source="C_SpellBook",quality=name and skillLine and "PUBLIC" or "UNKNOWN",
+        minRange=targetMetadata.minRange,maxRange=targetMetadata.maxRange,harmful=targetMetadata.harmful,helpful=targetMetadata.helpful,
+        selfBuff=targetMetadata.selfBuff,hasRange=targetMetadata.hasRange,
+        targetProfile=targetMetadata.targetProfile,targetProfileQuality=targetMetadata.targetProfileQuality,
+        targetProfileSource="C_Spell.GetSpellInfo+C_Spell.IsSpellHarmful+C_Spell.IsSpellHelpful+C_Spell.SpellHasRange"}
        if #rows>=2048 then partial=true; break end
       end
      end

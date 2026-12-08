@@ -21,7 +21,10 @@ def fields():
             'index': 1, 'revision': 1, 'kind': 'cdm', 'enabled': True,
             'flags': 2, 'spellID': 10157, 'cooldownID': 199349,
         }],
-        '动作目录': [{'kind': 'spell', 'id': 10157, 'key': 6, 'learned': True}],
+        '动作目录': [{'kind': 'spell', 'id': 10157, 'key': 6, 'learned': True,
+                      'public_state': {'usable': True, 'power_ok': True, 'in_range': True,
+                                       'cooldown_ready': True}}],
+        '技能属性目录': {10157: {'spellID': 10157, 'source': 'C_SpellBook', 'passive': False}},
     }
 
 
@@ -37,7 +40,7 @@ def test_trace_separates_strategy_success_from_unavailable_input_evidence():
     row = report['rows'][0]
     assert row['status'] == 'UNKNOWN'
     assert row['action_count'] == 1 and row['learned'] is True
-    assert '资格未知' in row['reason']
+    assert '身份未知' in row['reason']
     assert '帧会话' in row['reason']
     assert report['strategy_status'] == 'PREVIEW'
 

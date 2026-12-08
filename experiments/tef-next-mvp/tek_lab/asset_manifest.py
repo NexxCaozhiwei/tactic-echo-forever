@@ -243,7 +243,9 @@ def read_spellbook_snapshot(path: str | Path) -> dict:
     rows = catalog.get("rows")
     if not isinstance(rows, dict) or len(rows) > 2048 or set(rows) != set(range(1, len(rows) + 1)):
         raise ValueError("法术书条目无效或超限")
-    allowed_row = {"spellID", "actionID", "name", "skillLine", "slot", "learned", "passive", "lowRank", "itemType", "source", "quality"}
+    allowed_row = {"spellID", "actionID", "name", "skillLine", "slot", "learned", "passive", "lowRank", "itemType", "source", "quality",
+                   "minRange", "maxRange", "harmful", "helpful", "selfBuff", "hasRange",
+                   "targetProfile", "targetProfileQuality", "targetProfileSource"}
     clean_rows = []
     seen_slots = set()
     for index in range(1, len(rows) + 1):
@@ -262,6 +264,32 @@ def read_spellbook_snapshot(path: str | Path) -> dict:
         for key in ("learned", "passive", "lowRank"):
             if key in row and type(row[key]) is not bool:
                 raise ValueError("法术书状态字段无效")
+        for key in ("harmful", "helpful", "selfBuff", "hasRange"):
+            if key in row and type(row[key]) is not bool:
+                raise ValueError("法术目标属性无效")
+        for key in ("minRange", "maxRange"):
+            if key in row and (type(row[key]) not in (int, float) or not math.isfinite(row[key]) or not 0 <= row[key] <= 10_000):
+                raise ValueError("法术公开范围元数据无效")
+        if "targetProfile" in row and row["targetProfile"] not in ("self", "enemy", "friendly", "unknown"):
+            raise ValueError("法术目标属性分类无效")
+        if "targetProfileQuality" in row and row["targetProfileQuality"] not in ("PUBLIC", "UNKNOWN"):
+            raise ValueError("法术目标属性质量无效")
+        if "targetProfileSource" in row and row["targetProfileSource"] != "C_Spell.GetSpellInfo+C_Spell.IsSpellHarmful+C_Spell.IsSpellHelpful+C_Spell.SpellHasRange":
+            raise ValueError("法术目标属性来源无效")
+        if row.get("targetProfileQuality") == "PUBLIC":
+            if (row.get("targetProfileSource") != "C_Spell.GetSpellInfo+C_Spell.IsSpellHarmful+C_Spell.IsSpellHelpful+C_Spell.SpellHasRange"
+                    or any(key not in row for key in ("minRange", "maxRange", "harmful"))):
+                raise ValueError("公开法术目标属性缺少精确来源或字段")
+            minimum,maximum=row["minRange"],row["maxRange"]
+            harmful,helpful=row["harmful"],row.get("helpful")
+            if row.get("hasRange") is not None and row["hasRange"]!=(minimum>0 or maximum>0):
+                raise ValueError("公开法术目标范围属性互相冲突")
+            derived=("self" if minimum==0 and maximum==0 and harmful is False
+                     else "enemy" if harmful is True
+                     else "friendly" if helpful is True and harmful is False
+                     else "unknown")
+            if derived=="unknown" or row.get("targetProfile")!=derived:
+                raise ValueError("公开法术目标分类与公开 API 元数据不一致")
         if row.get("source") != "C_SpellBook" or row.get("quality") not in ("PUBLIC", "UNKNOWN"):
             raise ValueError("法术书条目来源或质量无效")
         if row.get("itemType", "SPELL") not in ("SPELL", "FUTURE_SPELL"):

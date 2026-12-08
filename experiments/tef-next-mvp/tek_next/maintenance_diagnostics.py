@@ -3,7 +3,7 @@ import time
 
 from binding_codes import binding_from_token
 from maintenance_preview import evaluate_row, preview as preview_rows
-from strategy_preview import public_state
+from strategy_preview import action_public_state, public_state
 from plan_model import sequence
 from condition_capabilities import MAINTENANCE_SUPPORTED_CLASSES
 
@@ -49,12 +49,35 @@ def trace_maintenance(config, class_token, fields, now=None, runtime_state=None)
         if class_token not in MAINTENANCE_SUPPORTED_CLASSES:
             blockers.append('当前增益维护运行链尚未支持职业 '+str(class_token))
         qualifications = fields.get('当前精确技能资格')
-        qualification = qualifications.get(spell_id) if isinstance(qualifications, dict) else None
-        if qualification is not True:
-            blockers.append('公开的已学／可用／资源资格未知' if qualification is not False else '公开技能资格未通过')
-        if not isinstance(fields.get('采集帧身份'), dict):
-            blockers.append('缺少输入保护要求的帧会话、序号或采集窗口身份')
+        qualification = qualifications.get(spell_id) if isinstance(qualifications, dict) and type(spell_id) is int else None
+        action_qualifications = action_public_state(actions,fields.get('技能属性目录'))
+        qualification_components = {
+            field: action_qualifications.get(field, {}).get(spell_id) if type(spell_id) is int else None
+            for field in ('learned', 'usable', 'power_ok', 'in_range', 'passive', 'cooldown_active')
+        }
+        passed_unknown = []
         matches = [a for a in actions if isinstance(a, dict) and a.get('kind') == 'spell' and a.get('id') == spell_id] if isinstance(actions, list) else []
+        if len(matches) == 1:
+            for field, label in (('learned', '技能学习状态'), ('usable', '技能可用性'), ('power_ok', '资源状态')):
+                value = qualification_components[field]
+                if value is False:
+                    blockers.append('公开技能资格未通过：' + label)
+                elif value is not True:
+                    if field in ('usable', 'power_ok'):
+                        passed_unknown.append(label)
+                    else:
+                        blockers.append('公开技能资格未知：' + label)
+            cooldown_active = qualification_components['cooldown_active']
+            if qualification_components['passive'] is True:
+                blockers.append('法术书公开标记为被动技能')
+            elif qualification_components['passive'] is not False:
+                blockers.append('法术书被动属性未知；不能确认该项为主动施放技能')
+            if cooldown_active is True:
+                blockers.append('技能处于公开冷却中；默认禁止派发')
+            elif cooldown_active is not False:
+                blockers.append('公开冷却状态未知；默认阻止派发')
+        if not isinstance(fields.get('采集帧身份'), dict):
+            blockers.append('输入保护要求的帧会话、序号或采集窗口身份未知')
         if len(matches) != 1:
             blockers.append('精确技能动作身份%s' % ('未知' if not matches else '不唯一'))
             key = None
@@ -74,13 +97,20 @@ def trace_maintenance(config, class_token, fields, now=None, runtime_state=None)
                            'reason': '；'.join(blockers), 'binding': binding if len(matches) == 1 and binding else None,
                            'strategy_result': True, 'strategy_reason': strategy_reason,
                            'learned': matches[0].get('learned') if len(matches) == 1 else None,
-                           'qualification': qualification, 'action_count': len(matches), 'key': key})
+                           'qualification': qualification, 'qualification_components': qualification_components,
+                           'passed_unknown': passed_unknown,
+                           'action_count': len(matches), 'key': key})
             continue
+        reason = '策略、必要学习／冷却状态、动作及唯一按键通过；仍需输入保护门禁'
+        if passed_unknown:
+            reason += '；资格未知按约束放行：' + '、'.join(passed_unknown)
         result.append({'index': index, 'spellID': spell_id, 'status': 'READY_FOR_GATES',
-                       'reason': '策略、公开资格、动作及唯一按键通过；仍需输入保护门禁',
+                       'reason': reason,
                        'strategy_result': True, 'strategy_reason': strategy_reason,
                        'binding': binding, 'learned': matches[0].get('learned'),
-                       'qualification': qualification, 'action_count': len(matches), 'key': key})
+                       'qualification': qualification, 'qualification_components': qualification_components,
+                       'passed_unknown': passed_unknown,
+                       'action_count': len(matches), 'key': key})
 
     priority={'status':'NO_CANDIDATE','index':None,'spellID':None,'reason':'没有满足的增益策略'}
     for item in result:

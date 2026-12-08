@@ -2,6 +2,7 @@
 from plan_model import sequence
 from strategy_validation import clean_condition
 from condition_capabilities import CONDITION_CAPABILITIES
+from qualification_policy import UNKNOWN_PASS_CONDITIONS
 import math
 
 def cdm_state(records,now,expected_total=None,*,public_only=False,allow_native_visual=False):
@@ -327,7 +328,7 @@ def evaluate_row(row,state):
     if cds:
         ready,_=condition({'kind':'internalCooldown','threshold':max(cds)},row,state)
         if ready is not True: return ready,'人工内置 CD 未就绪' if ready is False else '人工内置 CD 时间未知'
-    use=[]; skip=[]; reasons=[]
+    use=[]; skip=[]; reasons=[]; passed_unknown=set()
     for strategy in strategies.values():
         if not isinstance(strategy,dict) or strategy.get('mode') not in ('use','skip'): return None,'策略类型未知'
         try: conditions=sequence(strategy.get('conditions'),8)
@@ -341,12 +342,23 @@ def evaluate_row(row,state):
                 normalized=clean_condition(c)
             except (ValueError,TypeError):
                 return None,'条件配置无效'
-            result,reason=condition(normalized,row,state); results.append(result)
+            result,reason=condition(normalized,row,state)
+            if result is None and normalized.get('kind') in UNKNOWN_PASS_CONDITIONS:
+                # 用户要求：技能资格观察未知不否决策略；未知值仍保留在 State 中，
+                # 这里只把该条件作为“无否决项”，不将 UNKNOWN 改写成 TRUE。
+                passed_unknown.add(normalized['kind'])
+                continue
+            results.append(result)
             if reason: reasons.append(reason)
-        if results: (use if strategy['mode']=='use' else skip).append(_and(results))
+        group_result=_and(results) if results else (strategy['mode']=='use')
+        (use if strategy['mode']=='use' else skip).append(group_result)
     source_reasons={reason for reason in reasons if reason.startswith(('CDM 来源 ','光环来源 '))}
     source_detail='；'.join(sorted(source_reasons))
-    suffix='；'+source_detail if source_detail else ''
+    notes=[]
+    if source_detail: notes.append(source_detail)
+    if passed_unknown:
+        notes.append('技能资格条件未知按约束放行：'+', '.join(sorted(passed_unknown)))
+    suffix='；'+'；'.join(notes) if notes else ''
     if True in skip: return False,'跳过策略满足'+suffix
     if False in use: return False,'使用策略未满足'+suffix
     if None in skip or None in use:

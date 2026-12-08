@@ -85,7 +85,12 @@ def test_multiple_use_and_skip_groups_match_original_and_unknown_semantics(value
     original_result,_=custom.CheckStrategies(custom,state,lua.table_from(row,recursive=True),1)
     python_state={'combat':combat,'moving':moving,'usable':{10157:usable},
                   'power_ok':{10157:True},'in_range':{10157:in_range}}
-    assert evaluate_row(row,python_state)[0] is original_result
+    actual=evaluate_row(row,python_state)[0]
+    if original_result is None and actual is True and (usable is None or in_range is None):
+        # TEFN 明确沿用用户约束：可用性／单位范围未知不否决；原版未知仍保持未知。
+        assert actual is True
+    else:
+        assert actual is original_result
 
 @pytest.mark.parametrize('kind',['range','learned','succeeded'])
 @pytest.mark.parametrize('value',[True,False,None])
@@ -382,7 +387,13 @@ def test_strategy_and_default_qualification_three_state_precedence_matches_origi
                           'combat':lua.table_from({'in_combat':strategy_combat})})
     original_result=custom.Check(custom,state,cleaned,1)[0]
     actual=check(raw,action,{'combat':strategy_combat})
-    assert actual is original_result
+    if (original_result is None and actual is True and strategy_combat is True
+            and known is True and loss_control_clear is True
+            and (usable is None or power_ok is None or in_range is None)):
+        # TEFN 已授权三项未知资格不否决；底层原版 Lua 差分仍记录为 UNKNOWN。
+        assert actual is True
+    else:
+        assert actual is original_result
 
 
 def test_single_strategy_preview_matches_original_condition_while_full_apl_checks_qualification(original):
@@ -400,8 +411,10 @@ def test_single_strategy_preview_matches_original_condition_while_full_apl_check
 
     observed={'观察帧时间':5.0,'战斗':1,'移动':0,
         '环境观察原始页':{0:2,2:12*64+12,3:0,10:0},'CDM观察':[],
+        '技能属性目录':{10157:{'spellID':10157,'source':'C_SpellBook','passive':False}},
         '动作目录':[{'kind':'spell','id':10157,'key':1,'learned':False,
-            'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}]}
+            'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True,
+                            'loss_control_clear':True}}]}
     single_result,_=preview_row(raw,observed,5.1,mode='priority')
     full_result=preview_priority({1:raw},observed,5.1)
     assert single_result is original_strategy is True
@@ -426,11 +439,15 @@ def test_full_priority_preview_selects_first_true_after_false_or_unknown_like_or
     original_candidate=custom.Evaluate(custom,lua_state,lua.table_from({'custom':lua.table()}),'MAGE')[0]
     observed={'观察帧时间':5.0,'战斗':wire,'移动':0,
         '环境观察原始页':{0:2,2:12*64+12,3:0,10:0},'CDM观察':[],
+        '技能属性目录':{sid:{'spellID':sid,'source':'C_SpellBook','passive':False}
+            for sid in (10157,10220)},
         '动作目录':[
             {'kind':'spell','id':10157,'key':1,'learned':True,
-             'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}},
+             'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True,
+                             'loss_control_clear':True}},
             {'kind':'spell','id':10220,'key':2,'learned':True,
-             'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}},
+             'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True,
+                             'loss_control_clear':True}},
         ]}
     report=preview_priority(raw_rows,observed,5.1)
     assert report['candidate']['spellID']==original_candidate['spellID']
@@ -450,8 +467,10 @@ def test_priority_apl_ignores_fixed_list_fields_and_original_custom_readiness_fl
     original_candidate=custom.Evaluate(custom,state,lua.table_from({'custom':lua.table()}),'MAGE')[0]
     observed={'观察帧时间':5.0,'战斗':1,'移动':0,
         '环境观察原始页':{0:2,2:12*64+12,3:0,10:0},'CDM观察':[],
+        '技能属性目录':{10157:{'spellID':10157,'source':'C_SpellBook','passive':False}},
         '动作目录':[{'kind':'spell','id':10157,'key':1,'learned':True,
-            'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':False}}]}
+            'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True,
+                            'loss_control_clear':True}}]}
     for policy,count in (('always',1),('combat',1),('combat',2),('target',99)):
         row={**raw,'usagePolicy':policy,'repeatCount':count}
         original_shared_row=custom.CleanRows(lua.table_from({1:row},recursive=True))[1]

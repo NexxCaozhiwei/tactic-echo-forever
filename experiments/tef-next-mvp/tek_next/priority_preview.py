@@ -4,18 +4,12 @@ from binding_codes import binding_from_token
 from offline_priority import check as check_row
 from maintenance_preview import evaluate_row
 from plan_model import sequence
-from strategy_preview import action_public_state, public_state
+from strategy_preview import (action_key_conflicts, action_public_state, public_state,
+                              select_direct_spell_action)
 from trigger_policy import TriggerPolicyState
 from strategy_validation import clean_behavior, clean_strategies
-
-
-def _control_clear(probe):
-    if not isinstance(probe, dict) or not isinstance(probe.get('types'), dict):
-        return None
-    values=tuple(probe['types'].get(name) for name in ('STUN','FEAR','CONFUSE'))
-    if any(value is True for value in values): return False
-    if probe.get('complete') is True and all(value is False for value in values): return True
-    return None
+from qualification_policy import UNKNOWN_PASS_FIELDS, target_mode_decision
+from skill_eligibility import unit_range_eligibility
 
 
 def _trigger_key(scope,index,spell_id,trigger,namespace=None):
@@ -82,12 +76,11 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
     state['read_only']=True; state['engine_available']=False
     if isinstance(runtime_state,dict): state.update(runtime_state)
     trigger_policy = trigger_policy if isinstance(trigger_policy, TriggerPolicyState) else TriggerPolicyState()
-    state['loss_control_clear']=_control_clear(state.get('control_probe'))
-    qualifications=action_public_state(fields.get('动作目录'))
+    qualifications=action_public_state(fields.get('动作目录'),fields.get('技能属性目录'))
     actions=fields.get('动作目录') if isinstance(fields.get('动作目录'),list) else []
     by_spell={}
     for action in actions:
-        if isinstance(action,dict) and action.get('kind')=='spell' and type(action.get('id')) is int:
+        if isinstance(action,dict) and action.get('kind') in ('spell','macro') and type(action.get('id')) is int:
             by_spell.setdefault(action['id'],[]).append(action)
     trace=[]; candidate=None; unknown=[]
     for index,row in sorted(rows.items()):
@@ -132,8 +125,9 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
         if type(sid) is not int or sid<=0:
             trace.append({'index':index,'result':None,'reason':'技能 ID 未知'}); unknown.append(index); continue
         matches=by_spell.get(sid,[])
-        if len(matches)!=1:
-            reason='动作身份缺失' if not matches else '技能动作身份重复，无法确定按键'
+        action,identity_note=select_direct_spell_action(actions,sid)
+        if action is None:
+            reason=identity_note or ('动作身份缺失' if not matches else '精确技能没有有效绑定')
             trace.append({'index':index,'spellID':sid,'result':None,'reason':reason}); unknown.append(index); continue
         behavior=behavior or {}
         trigger=behavior.get('trigger','continuous') if isinstance(behavior,dict) else None
@@ -144,11 +138,9 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
                 or behavior.get('preemptChannel',False) or behavior.get('emergency',False)
                 or behavior.get('after','resume')!='resume'):
             trace.append({'index':index,'spellID':sid,'result':None,'reason':'触发／抢占生命周期尚未接入'}); unknown.append(index); continue
-        target_mode=row.get('targetMode','auto')
-        if target_mode not in ('auto','self','friendly','enemy','ground'):
-            trace.append({'index':index,'spellID':sid,'result':False,'reason':'APL 目标方式配置无效'}); continue
-        if target_mode!='auto':
-            trace.append({'index':index,'spellID':sid,'result':None,'reason':'指定目标方式尚未接入执行候选'}); unknown.append(index); continue
+        target_allowed,_target_mode,target_note=target_mode_decision(row.get('targetMode','auto'),fields)
+        if not target_allowed:
+            trace.append({'index':index,'spellID':sid,'result':False,'reason':target_note}); continue
         strategy_result,strategy_reason=evaluate_row(row,state)
         trigger_key=_trigger_key(scope,index,sid,trigger,trigger_namespace)
         if trigger_key is None:
@@ -212,10 +204,14 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
             if group_status=='CANDIDATE' and isinstance(group_candidate,dict):
                 key=group_candidate.get('key')
                 binding=binding_from_token(key)
+                group_action,_group_identity_note=select_direct_spell_action(actions,group_candidate.get('spellID'))
                 if type(key) is not int or not binding:
                     item={'index':index,'spellID':group_candidate.get('spellID'),'result':None,'reason':'技能组步骤的按键身份未知'}
                     unknown.append(index)
-                elif sum(1 for action in actions if isinstance(action,dict) and action.get('key')==key)!=1:
+                elif group_action is None or group_action.get('key')!=key:
+                    item={'index':index,'spellID':group_candidate.get('spellID'),'result':None,'reason':'技能组步骤与动作栏首个精确绑定身份不一致'}
+                    unknown.append(index)
+                elif action_key_conflicts(actions,group_action):
                     item={'index':index,'spellID':group_candidate.get('spellID'),'result':None,'reason':'技能组步骤按键与其他动作冲突'}
                     unknown.append(index)
                 else:
@@ -250,15 +246,26 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
                 unknown.append(index)
             trace.append(item)
             continue
-        action=matches[0]
+        skill_metadata=(fields.get('技能属性目录',{}).get(sid)
+                        if isinstance(fields.get('技能属性目录'),dict) else None)
+        target_mode=row.get('targetMode','auto')
+        range_status=unit_range_eligibility(qualifications['in_range'].get(sid),skill_metadata,sid,
+            target_mode=target_mode,target_relation=state.get('target_type'))
         normalized={
             'spellID':sid,
             'known':qualifications['learned'].get(sid),
             'usable':qualifications['usable'].get(sid),
             'power_ok':qualifications['power_ok'].get(sid),
             'in_range':qualifications['in_range'].get(sid),
+            'range_eligibility':range_status,
+            'target_profile':qualifications['target_profile'].get(sid),
+            'effect_relation':qualifications['effect_relation'].get(sid),
+            'self_effect_only':qualifications['self_effect_only'].get(sid),
+            'target_mode':target_mode,
+            'passive':qualifications['passive'].get(sid),
             'cooldown_active':qualifications['cooldown_active'].get(sid),
-            'loss_control_clear':state.get('loss_control_clear'),
+            # 当前 AP 只给全局 LOC 类型；逐技能 LOC 冷却缺少独立公开字段。
+            'loss_control_clear':qualifications['loss_control_clear'].get(sid),
             # 旧版 activity 条件表达的是“是否处于冷却”，复用 Format 10
             # 已验证的公开冷却状态，避免 legacy 条件永久落入 UNKNOWN。
             'active':qualifications['cooldown_active'].get(sid),
@@ -271,19 +278,33 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
         elif kind=='cooldown': normalized['cdmActive']=state.get('cdm_cooldown',{}).get(observed_id)
         row_for_eval=copy.deepcopy(row); row_for_eval.setdefault('enabled',True)
         outcome=check_row(row_for_eval,normalized,state,index)
+        cooldown_active=normalized.get('cooldown_active')
+        if outcome is True and cooldown_active is True:
+            outcome=False
+        elif outcome is True and cooldown_active is not False:
+            outcome=None
         unavailable=next((label for key,label in (
-            ('known','技能未学'),('usable','技能当前不可用'),('power_ok','当前资源不足'),('in_range','目标超出技能范围'),
-            ('loss_control_clear','自身失控状态不满足'))
-            if normalized.get(key) is False and not (key=='in_range' and sid==6603)),None)
+            ('known','技能未学'),('usable','技能当前不可用'),('power_ok','当前资源不足'),
+            ('loss_control_clear','该技能逐技能失控资格不满足'))
+            if normalized.get(key) is False),None)
+        if unavailable is None and normalized.get('passive') is True:
+            unavailable='法术书公开标记为被动技能'
+        if outcome is True and normalized.get('passive') is None:
+            outcome=None
+        if unavailable is None and sid!=6603 and normalized.get('range_eligibility')=='FALSE':
+            unavailable='当前单位超出该目标技能范围'
+        if unavailable is None and cooldown_active is True:
+            unavailable='技能处于冷却中'
         if strategy_result is True and unavailable:
             # 原版 APL 按序扫描规则：单项公开资格不满足时继续评估下一项。
             # skipUnavailable 属于固定序列语义，不改变优先级推荐语义。
             outcome=False
             reason='策略满足，但%s；继续检查下一优先级条目' % unavailable
         elif strategy_result is True and outcome is None:
-            unknown_qualifications=(('known','技能学习状态'),('usable','技能可用状态'),
-                                    ('power_ok','资源状态'),('in_range','技能范围状态'),
-                                    ('loss_control_clear','自身失控状态'))
+            unknown_qualifications=(('known','技能学习状态'),
+                                    ('passive','技能被动属性'),
+                                    ('loss_control_clear','逐技能失控资格（当前AP未提供）'),
+                                    ('cooldown_active','技能冷却状态'))
             unknown_qualification=next((label for key,label in unknown_qualifications
                           if normalized.get(key) is None and not (key=='in_range' and sid==6603)),None)
             if unknown_qualification:
@@ -295,29 +316,52 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
         binding=binding_from_token(action.get('key'))
         if outcome is True and (type(action.get('key')) is not int or not binding):
             outcome=None; reason='技能条件满足，但按键身份未知'
-        elif outcome is True and sum(1 for item in actions if isinstance(item,dict) and item.get('key')==action.get('key'))!=1:
+        elif outcome is True and action_key_conflicts(actions,action):
             outcome=None; reason='候选按键与其他动作冲突'
         else:
             if outcome is True:
                 reason='策略、技能资格及公开状态均满足'
                 if 'CDM 来源 NATIVE_VISUAL' in strategy_reason:
                     reason='策略、技能资格及状态均满足；CDM 来源 NATIVE_VISUAL'
+                passed_unknown=[key for key in UNKNOWN_PASS_FIELDS
+                                if (normalized.get(key) is None if key!='in_range'
+                                    else normalized.get('range_eligibility')=='UNKNOWN')]
+                notes=[]
+                if passed_unknown:
+                    notes.append('技能资格未知按约束放行：'+', '.join(sorted(passed_unknown)))
+                if normalized.get('range_eligibility')=='NOT_APPLICABLE':
+                    if target_mode in ('self','ground'):
+                        notes.append('配置目标操作为 %s，单位距离不适用；不证明技能支持该目标操作或已确认真实射程' % target_mode)
+                    else:
+                        notes.append('技能属性显示单位距离不适用；不表示已确认技能真实施法距离')
+                if identity_note:
+                    notes.append(identity_note)
+                if target_note:
+                    notes.append(target_note)
+                if notes:
+                    reason+='；'+'；'.join(notes)
             elif strategy_result is True and unavailable: reason='策略满足，但%s；继续检查下一优先级条目' % unavailable
             elif strategy_result is False: reason=strategy_reason
             elif normalized['known'] is False: reason='技能未学'
             elif normalized['usable'] is False: reason='技能当前不可用'
             elif normalized['power_ok'] is False: reason='当前资源不足'
-            elif normalized['in_range'] is False: reason='目标超出技能范围'
+            elif normalized['range_eligibility']=='FALSE': reason='当前单位超出已确认目标技能范围'
             elif strategy_result is True and outcome is None:
                 unknown_qualification=next((label for key,label in (
-                    ('known','技能学习状态'),('usable','技能可用状态'),('power_ok','资源状态'),
-                    ('in_range','技能范围状态'),('loss_control_clear','自身失控状态'))
+                    ('known','技能学习状态'),('passive','技能被动属性'),
+                    ('loss_control_clear','逐技能失控资格（当前AP未提供）'),
+                    ('cooldown_active','技能冷却状态'))
                     if normalized.get(key) is None and not (key=='in_range' and sid==6603)),None)
                 reason=('公开%s未知；保留未知诊断并继续检查下一项' % unknown_qualification
                         if unknown_qualification else '至少一项公开资格未知')
             elif outcome is False: reason='条目停用或明确不满足'
             else: reason=strategy_reason if strategy_result is None else '至少一项公开资格未知'
-        item={'index':index,'spellID':sid,'result':outcome,'reason':reason}
+        item={'index':index,'spellID':sid,'result':outcome,'reason':reason,
+              'target_profile':normalized.get('target_profile'),'target_mode':target_mode,
+              'effect_relation':normalized.get('effect_relation'),
+              'self_effect_only':normalized.get('self_effect_only'),
+              'range_eligibility':range_status,'raw_in_range':normalized.get('in_range'),
+              'passive':normalized.get('passive'),'action_identity_note':identity_note}
         if outcome is True:
             item['key']=action.get('key'); item['binding']=binding
             if candidate is None:
