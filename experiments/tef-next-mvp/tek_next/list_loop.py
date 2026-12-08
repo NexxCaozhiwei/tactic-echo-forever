@@ -4,6 +4,8 @@
 缺少目标代次、施法身份或公开策略状态时失败关闭，不降级为普通按键派发。
 """
 import copy
+import math
+import time
 
 from offline_priority import check as check_row
 from maintenance_preview import evaluate_row
@@ -37,6 +39,7 @@ class ListLoopRun:
         self.observed_combat = None
         self.adopted_success_count = 0
         self.adopted_failure_count = 0
+        self.session_review_required = False
         self.phase = "STOPPED"
         self.reason = "未启动"
 
@@ -69,8 +72,85 @@ class ListLoopRun:
         self.observed_combat = None
         self.adopted_success_count = 0
         self.adopted_failure_count = 0
+        self.session_review_required = False
         self.phase = "ARMED"
         self.reason = "等待公开状态"
+        return True
+
+    def pause(self, reason="用户暂停"):
+        """暂停保留列表、当前步骤、重复数、额度和技能组游标。"""
+        if self.phase in ("ARMED", "PAUSED"):
+            self.phase = "PAUSED"
+            self.reason = str(reason)
+            return True
+        return False
+
+    def require_session_review(self, fields=None):
+        """会话身份变化时保留进度，但阻止继续使用旧目标／施法代次。"""
+        self.session_review_required = True
+        self.pause("AP 会话变化；目标或施法事件可能在断线期间变化，需人工核查后继续")
+        return True
+
+    def resume(self, fields=None, *, acknowledge_session_change=False):
+        if self.phase != "PAUSED":
+            return False
+        if self.session_review_required:
+            if acknowledge_session_change is not True or not isinstance(fields, dict):
+                self.reason = "AP 会话变化待人工核查；未恢复运行"
+                return False
+            frame = fields.get("采集帧身份")
+            session = frame.get("session") if isinstance(frame, dict) else None
+            observed_at = frame.get("observed_at") if isinstance(frame, dict) else None
+            now = time.monotonic()
+            event_state = fields.get("施法事件观察")
+            event_sequence = event_state.get("序号") if isinstance(event_state, dict) else None
+            if (type(session) is not int or not 1 <= session <= 0xFFFFFFFF
+                    or type(observed_at) not in (int, float) or not math.isfinite(observed_at)
+                    or now < observed_at or now - observed_at > 0.5
+                    or not isinstance(event_state, dict) or event_state.get("身份版本") != 2
+                    or not self._is_counter(event_sequence)):
+                self.reason = "当前 AP 帧过期或施法事件身份无效；不能恢复"
+                return False
+            needs_target = self.group_run is not None or self.loop_mode == "target"
+            target_generation = fields.get("目标代次")
+            if needs_target and not self._is_counter(target_generation):
+                self.reason = "目标代次未知；不能恢复目标相关进度"
+                return False
+            self.session = session
+            self.event_sequence = event_sequence
+            self.target_generation = target_generation if self._is_counter(target_generation) else None
+            self.previous_combat = None
+            self.observed_combat = None
+            self.trigger_policy.invalidate_combat_context()
+            if self.group_run is not None:
+                self.group_run["target_generation"] = target_generation
+                self.group_run["event_sequence"] = event_sequence
+            self.session_review_required = False
+        self.phase = "ARMED"
+        self.reason = "已继续；等待新鲜公开状态"
+        return True
+
+    def prepare_plan_save(self):
+        """保存期间取消未完成组并回到父行；不结算完成额度或清空其余历史。"""
+        if self.group_run is not None:
+            self.stop("保存方案：恢复未完成的父行")
+        self.session_review_required = False
+        self.phase = "PAUSED"
+        self.reason = "方案已保存；运行意图暂停，等待继续"
+        return True
+
+    def reset(self, reason="用户重置运行进度"):
+        rows = copy.deepcopy(self.rows)
+        mode = self.loop_mode
+        if not isinstance(rows, dict) or not rows:
+            self.stop(reason)
+            self.session_review_required = False
+            return False
+        if not self.arm(rows, mode):
+            return False
+        self.phase = "STOPPED"
+        self.reason = reason
+        self.session_review_required = False
         return True
 
     def stop(self, reason="已停止"):
@@ -91,6 +171,7 @@ class ListLoopRun:
             self.candidate_trigger = None
         self.phase = "STOPPED"
         self.reason = reason
+        self.session_review_required = False
 
     @staticmethod
     def _is_counter(value):
@@ -104,8 +185,16 @@ class ListLoopRun:
         if self.session is None:
             self.session = session
         elif self.session != session:
-            self.stop("AP 会话变化，需重新启动列表循环")
-            return "STOPPED", self.reason
+            self.session = session
+            self.event_sequence = None
+            self.target_generation = None
+            self.previous_combat = None
+            self.observed_combat = None
+            self.trigger_policy.invalidate_combat_context()
+            if self.group_run is not None or self.loop_mode == "target":
+                self.require_session_review(fields)
+                return "REVIEW_REQUIRED", self.reason
+            return "UNKNOWN", "AP 会话变化；列表进度保留，等待连续的新鲜观察"
 
         event_state = fields.get("施法事件观察") if isinstance(fields, dict) else None
         event_sequence = event_state.get("序号") if isinstance(event_state, dict) else None

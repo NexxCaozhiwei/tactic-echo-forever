@@ -57,16 +57,20 @@ def test_global_dispatch_toggle_starts_and_stops_the_selected_plan(app,tmp_path)
     calls=[]
     def start_priority():
         calls.append('priority_start'); w.priority_active=True; w.dispatch_kind='priority'; w.sync_dispatch_toggle()
-    def stop_priority(reason='手动停止',**kwargs):
-        calls.append(('stop',reason,kwargs.get('preserve_group',False))); w.priority_active=False; w.sync_dispatch_toggle()
-    w.arm_priority_once=start_priority; w.stop_priority=stop_priority; w.sync_dispatch_toggle()
+    def pause_priority(reason='手动暂停',**kwargs):
+        calls.append(('pause',reason,kwargs.get('clear_group_consumed',False))); w.priority_active=False; w.sync_dispatch_toggle()
+    w.arm_priority_once=start_priority; w.pause_priority=pause_priority; w.sync_dispatch_toggle()
     assert w.dispatch_toggle.isEnabled() and not w.dispatch_toggle.isChecked()
     assert w.dispatch_toggle.text()=='启动优先级派发'
     w.dispatch_toggle.click()
     assert calls==['priority_start'] and w.dispatch_toggle.isChecked()
-    assert w.dispatch_toggle.text()=='停止派发'
+    assert w.dispatch_toggle.text()=='暂停派发'
     w.dispatch_toggle.click()
-    assert calls[-1]==('stop','从工作台开关停止',True) and not w.dispatch_toggle.isChecked()
+    assert calls[-1]==('pause','手动暂停',False) and not w.dispatch_toggle.isChecked()
+    w.dispatch_toggle.click()
+    assert calls[-1]=='priority_start' and w.dispatch_toggle.isChecked()
+    w.dispatch_toggle.click()
+    assert calls[-1]==('pause','手动暂停',False) and not w.dispatch_toggle.isChecked()
     sequence_rows={1:{'spellID':10157,'enabled':True}}
     w.workspace.data['classProfiles']={'MAGE:base':{'single':sequence_rows}}
     w.workspace.data['selectedPlans']={'apl':'single','manual':'single'}
@@ -76,7 +80,7 @@ def test_global_dispatch_toggle_starts_and_stops_the_selected_plan(app,tmp_path)
     assert w.dispatch_toggle.text()=='启动列表循环派发'
     w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
 
-def test_unresolved_attempt_does_not_block_priority_readiness(app,tmp_path):
+def test_unresolved_attempt_blocks_all_runtime_readiness(app,tmp_path):
     import copy
     from maintenance_journal import PendingJournal
     from types import SimpleNamespace
@@ -93,9 +97,9 @@ def test_unresolved_attempt_does_not_block_priority_readiness(app,tmp_path):
     assert w.maintenance_journal.mark_input_calling('old-request')
     assert w.maintenance_journal.exists()
     w.sync_dispatch_toggle()
-    assert w._dispatch_start_readiness()[0] is True
-    assert w.dispatch_toggle.isEnabled()
-    assert w.dispatch_toggle.text()=='启动优先级派发'
+    assert w._dispatch_start_readiness()[0] is False
+    assert not w.dispatch_toggle.isEnabled()
+    assert '待人工核查' in w._dispatch_start_readiness()[1]
     # 同一条未知记录仍继续保护列表循环入口。
     sequence_rows={1:{'spellID':10157,'enabled':True}}
     w.workspace.data['classProfiles']={'MAGE:base':{'single':sequence_rows}}
@@ -841,6 +845,176 @@ def test_qt_explicit_priority_stop_cancels_group_progress(app,tmp_path):
     assert w.priority_group_step_index is None and w.priority_pending_trigger is None
     assert w.priority_paused_config is None
     w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
+
+def test_qt_pause_preserves_group_quota_and_stop_is_not_reset(app,tmp_path):
+    from trigger_policy import TriggerPolicyState
+    from types import SimpleNamespace
+    w=Workbench(tmp_path,observe=False)
+    rows={1:{'spellID':101,'enabled':True}}
+    w.dispatch_kind='priority'; w.priority_active=True
+    w.priority_config=('MAGE','single',rows,'MAGE:base')
+    w.priority_group_consumed={1}; w.priority_group_consumed_target=9
+    w.priority_usage_counts={1:2}
+    policy=TriggerPolicyState(); key=('priority','MAGE','single','apl',1)
+    policy.succeeded(key,'edge'); w.priority_trigger_policy=policy
+    group=SimpleNamespace(phase='ARMED',pause=lambda reason:setattr(group,'phase','PAUSED'),
+                          stop=lambda reason:setattr(group,'phase','STOPPED'))
+    w.priority_group_run=group
+
+    assert w.pause_priority('测试暂停')
+    assert not w.priority_active and w.priority_group_run is group and group.phase=='PAUSED'
+    assert not w.priority_group_consumed and w.priority_group_consumed_target==9
+    assert w.priority_usage_counts=={1:2} and key in w.priority_trigger_policy.consumed
+
+    w.priority_active=True
+    assert w.stop_priority('测试结束')
+    assert not w.priority_active and w.priority_group_run is None
+    assert not w.priority_group_consumed and w.priority_group_consumed_target is None
+    assert w.priority_usage_counts=={1:2} and key in w.priority_trigger_policy.consumed
+    w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
+
+def test_qt_priority_target_boundary_uses_fresh_same_session_data_and_keeps_manual_cd(app,tmp_path):
+    import time
+    from maintenance_journal import PendingJournal
+    from trigger_policy import TriggerPolicyState
+    w=Workbench(tmp_path,observe=False)
+    w.maintenance_journal=PendingJournal(tmp_path/'pending.json')
+    rows={1:{'spellID':10157,'enabled':True}}
+    w.dispatch_kind='priority'; w.priority_active=True
+    w.priority_config=('MAGE','single',rows,'MAGE:base')
+    w.priority_combat_session=7; w.priority_target_generation=4
+    w.priority_usage_counts={1:2}; w.priority_group_consumed={1}; w.priority_group_consumed_target=4
+    policy=TriggerPolicyState(); key=('priority','MAGE','single','apl',1)
+    policy.succeeded(key,'edge'); w.priority_trigger_policy=policy
+    w.priority_pending_trigger={'key':key,'trigger':'edge','index':1}
+    w.cast_history.runtime_class='MAGE'; w.cast_history.strategy_success_known=True
+    w.cast_history.strategy_successes={10157}
+    w.cast_history.last_success={10157:time.monotonic()}
+    internal_cd_history=dict(w.cast_history.last_success)
+    w.priority_run.arm_priority(rows,'MAGE')
+
+    stale={'采集帧身份':{'session':7,'observed_at':time.monotonic()-1},'目标代次':5}
+    assert not w.observe_priority_target_generation(stale)
+    assert w.priority_target_generation==4 and w.priority_trigger_policy.consumed
+    missing={'采集帧身份':{'session':7,'observed_at':time.monotonic()},'目标代次':None}
+    assert not w.observe_priority_target_generation(missing)
+    same={'采集帧身份':{'session':7,'observed_at':time.monotonic()},'目标代次':4}
+    assert not w.observe_priority_target_generation(same)
+
+    changed={'采集帧身份':{'session':7,'observed_at':time.monotonic()},'目标代次':5}
+    assert w.observe_priority_target_generation(changed)
+    w.priority_run.attempted=True
+    assert not w.apply_priority_target_boundary()
+    assert w.priority_target_change_pending==5 and w.priority_usage_counts=={1:2}
+    w.priority_run.attempted=False
+    assert w.apply_priority_target_boundary()
+    assert w.priority_target_change_pending is None
+    assert w.priority_trigger_policy.consumed==set() and w.priority_pending_trigger is None
+    assert w.priority_usage_counts=={} and w.priority_group_consumed==set()
+    assert w.cast_history.strategy_successes==set()
+    assert w.cast_history.last_success==internal_cd_history
+    assert w.priority_run.phase=='ARMED'
+    w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
+
+def test_qt_ap_session_rebase_does_not_reset_target_scoped_run_history(app,tmp_path):
+    import time
+    from maintenance_journal import PendingJournal
+    from trigger_policy import TriggerPolicyState
+    w=Workbench(tmp_path,observe=False)
+    w.maintenance_journal=PendingJournal(tmp_path/'pending.json')
+    rows={1:{'spellID':10157,'enabled':True}}
+    w.dispatch_kind='priority'; w.priority_active=True
+    w.priority_config=('MAGE','single',rows,'MAGE:base')
+    w.priority_combat_session=7; w.priority_target_generation=4
+    w.priority_group_consumed={1}; w.priority_group_consumed_target=4
+    w.priority_usage_counts={1:1}
+    policy=TriggerPolicyState(); key=('priority','MAGE','single','apl',1)
+    policy.succeeded(key,'edge'); w.priority_trigger_policy=policy
+
+    reconnected={'采集帧身份':{'session':8,'observed_at':time.monotonic()},'战斗':0,'目标代次':1}
+    assert not w.update_priority_combat_lifecycle(reconnected)
+    assert w.priority_target_generation is None and w.priority_target_rebase_pending
+    assert w.priority_group_consumed=={1} and w.priority_usage_counts=={1:1}
+    assert key in w.priority_trigger_policy.consumed
+    assert not w.observe_priority_target_generation(reconnected)
+    assert w.priority_target_generation==1 and not w.priority_target_rebase_pending
+    assert w.priority_group_consumed=={1} and w.priority_group_consumed_target==1
+    assert key in w.priority_trigger_policy.consumed
+    w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
+
+def test_qt_stopped_plan_ignores_target_generation_changes(app,tmp_path):
+    import time
+    from maintenance_journal import PendingJournal
+    from trigger_policy import TriggerPolicyState
+    w=Workbench(tmp_path,observe=False)
+    w.maintenance_journal=PendingJournal(tmp_path/'pending.json')
+    w.priority_combat_session=3; w.priority_target_generation=10
+    w.priority_usage_counts={1:2}
+    policy=TriggerPolicyState(); key=('priority','MAGE','single','apl',1)
+    policy.succeeded(key,'edge'); w.priority_trigger_policy=policy
+    fields={'采集帧身份':{'session':3,'observed_at':time.monotonic()},'目标代次':11}
+
+    assert not w.observe_priority_target_generation(fields)
+    assert w.priority_target_generation==10 and w.priority_target_change_pending is None
+    assert w.priority_usage_counts=={1:2} and key in w.priority_trigger_policy.consumed
+    w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
+
+def test_qt_reset_progress_button_clears_run_history_but_keeps_manual_cd(app,tmp_path,monkeypatch):
+    import time
+    from maintenance_journal import PendingJournal
+    from trigger_policy import TriggerPolicyState
+    from PySide6.QtWidgets import QMessageBox
+    w=Workbench(tmp_path,observe=False)
+    w.maintenance_journal=PendingJournal(tmp_path/'pending.json')
+    w.current_class='MAGE'; w.dispatch_kind='priority'; w.priority_active=True
+    rows={1:{'spellID':10157,'enabled':True}}
+    w.priority_config=('MAGE','single',rows,'MAGE:base')
+    w.priority_group_consumed={1}; w.priority_group_consumed_target=4
+    w.priority_usage_counts={1:2}
+    policy=TriggerPolicyState(); policy.succeeded(('row-1',),'edge')
+    w.priority_trigger_policy=policy
+    w.priority_pending_trigger={'key':('row-1',),'trigger':'edge','index':1}
+    w.cast_history.strategy_successes={10157}; w.cast_history.strategy_success_known=True
+    w.cast_history.last_success={10157:time.monotonic()}
+    internal_cd=dict(w.cast_history.last_success)
+    monkeypatch.setattr(QMessageBox,'question',lambda *args,**kwargs: QMessageBox.StandardButton.Yes)
+    w.sync_dispatch_toggle()
+    assert w.dispatch_reset_button.isEnabled()
+
+    w.dispatch_reset_button.click()
+    assert not w.priority_active and w.priority_config is None
+    assert w.priority_usage_counts=={} and not w.priority_group_consumed
+    assert w.priority_trigger_policy.consumed==set() and w.priority_pending_trigger is None
+    assert w.cast_history.strategy_successes==set()
+    assert w.cast_history.last_success==internal_cd
+    assert w.priority_target_generation is None and w.priority_target_change_pending is None
+    w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
+
+def test_qt_workspace_save_pauses_and_keeps_resume_identity_only_when_unchanged(app,tmp_path):
+    import copy
+    w=Workbench(tmp_path,observe=False)
+    rows={1:{'spellID':10157,'enabled':True}}
+    data={'apl':{'custom':{'MAGE':{'single':rows}}},
+          'selectedPlans':{'apl':'single'},'enabledPlans':{'apl':{'single':True}}}
+    w.workspace.data=copy.deepcopy(data); w.workspace.saved=copy.deepcopy(data)
+    w.selected=('优先级推荐','MAGE:base','single',rows)
+    w.dispatch_kind='priority'; w.priority_active=True
+    w.priority_config=('MAGE','single',copy.deepcopy(rows),'MAGE:base')
+
+    transition=w.prepare_workspace_save()
+    assert transition and not w.priority_active
+    assert w.priority_paused_config==('MAGE','single',rows)
+    w.finish_workspace_save(transition,True)
+    assert w.priority_paused_config==('MAGE','single',rows)
+
+    w.priority_active=True; w.priority_config=('MAGE','single',copy.deepcopy(rows),'MAGE:base')
+    transition=w.prepare_workspace_save()
+    w.workspace.data['selectedPlans']['apl']='multi'
+    w.workspace.saved=copy.deepcopy(w.workspace.data)
+    w.finish_workspace_save(transition,True)
+    assert w.priority_paused_config is None
+    assert '身份变化' in w.priority_paused_reason
+    w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
 
 def test_live_profession_restores_per_class_plan_and_disconnect_keeps_historical_editing(app,tmp_path):
     import copy, queue, threading

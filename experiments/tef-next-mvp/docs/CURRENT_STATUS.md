@@ -2,6 +2,16 @@
 
 更新时间：2026-12-08
 
+## 当前状态：原版 Runtime 生命周期专项（2026-12-08）
+
+- Qt 运行流程区分新启动、暂停、继续、停止、显式重置、保存、方案／职业切换、AP 状态失效、目标代次变化、异常停止及人工核查。保存／运行身份变化不会悄悄套用旧方案历史。
+- AP 会话变化不清除普通 APL 的触发、使用及方案身份；它重置目标代次比较基线并让每战斗额度等待明确脱战基线。目标代次重新绑定时不把会话计数器归零误认作目标切换。
+- 同一 AP 会话内只有新鲜、有效的目标代次变化才会清除目标作用域的 APL 历史。存在未决输入时等待精确回执；未知结果继续受持久人工核查锁保护。人工内置 CD 历史单独保留。
+- 离线事件回放和 Qt offscreen 操作覆盖暂停／继续、保存、停止、重置、草稿身份、AP 断线恢复、会话重建、目标切换、目标变化期间的未决尝试及人工核查。对照及操作矩阵见[Runtime 生命周期对照与验收记录](TEFN_RUNTIME_LIFECYCLE_MATRIX_2026-12-08.md)。
+- Qt 当前无法从 Format 10 独立确认游戏世界代次；AP 会话变化不作为世界变化。目标代次是 `PLAYER_TARGET_CHANGED` 计数而非目标 GUID，不能提供严格每目标语义。
+- 实验项目完整回归：`1856 passed, 1 skipped`，27 条 pytest／Pillow 弃用警告；生命周期定向回归 `180 passed`。仓库 README 检查：基线契约通过、TEF Lua 模拟 `393 passed`、根 pytest `262 passed, 23 subtests passed`、TEK unittest `249 passed`、TEF 验收包装 `2 passed`、Python 编译通过，166 个跟踪 Lua 文件通过 Lua 5.1 语法解析，`git diff --check` 通过。
+- 以上为离线、原版 Lua 差分、Qt offscreen 或测试桩结果；验收包装没有连接真实游戏输入。未进行真实客户端生命周期验收，未修改正式 TEF、正式 TEK、TEAP v3 或 Format 10 协议。详细步骤及边界见[Runtime 生命周期对照与验收记录](TEFN_RUNTIME_LIFECYCLE_MATRIX_2026-12-08.md)。
+
 ## 当前状态：原版技能组生命周期专项（2026-12-08）
 
 - 对照实际原版 `SkillGroups.lua`、`APL/Custom.lua`、`Sequence.lua`、`Runtime.lua`，分别处理父策略额度、组内步骤历史、组轮次、组消费、暂停和取消；没有把技能组当成普通固定列表循环。

@@ -40,14 +40,20 @@ class ProjectTransferActions:
         try: self.workspace.import_tef(path); self.history.clear(); self.future.clear(); self.refresh_plans(); self.statusBar().showMessage('已只读导入原版 TEF_DB；请另存为 Qt 独立工作区。',7000)
         except (ValueError,OSError,TypeError) as e: QMessageBox.warning(self,'导入失败',str(e))
     def save(self):
+        prepare=getattr(self,'prepare_workspace_save',None)
+        finish=getattr(self,'finish_workspace_save',None)
+        transition=prepare() if callable(prepare) else None
+        saved=False
         try:
             # 保存按钮可能在 QDoubleSpinBox 通过箭头步进后直接触发；
             # 先收尾人工内置 CD 编辑，避免控件值尚未进入工作区草稿。
             commit_cd=getattr(self,'commit_cd',None)
             if callable(commit_cd): commit_cd()
-            self.workspace.save(); self.refresh_rows()
+            self.workspace.save(); saved=True; self.refresh_rows()
             self.statusBar().showMessage('已保存 Qt 独立工作区',5000)
         except (ValueError,OSError,TypeError) as e: QMessageBox.warning(self,'保存失败',str(e))
+        finally:
+            if callable(finish): finish(transition,saved)
     def load_assets(self):
         path,_=QFileDialog.getOpenFileName(self,'选择实验资源清单','','Lua 配置 (*.lua)')
         if path: self.assets.load_manifest(path); self.statusBar().showMessage('正在后台读取资源清单…')

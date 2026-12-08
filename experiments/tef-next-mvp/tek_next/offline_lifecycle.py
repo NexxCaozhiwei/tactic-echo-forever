@@ -1,6 +1,7 @@
 """只用于离线差分的请求和精确回执模型；不连接观察器或输入。"""
 from dataclasses import dataclass
 import math
+import copy
 from offline_maintenance import OfflineMaintenance
 
 def timing_phase(*,intent,queue,retry,channel,channel_tail,initiation,pending,state,reason):
@@ -187,7 +188,10 @@ class OfflineUsage:
 class OfflineLifecycle:
     def __init__(self):
         self.intent=False; self.session=1; self.generation=1; self.index=1; self.request=0; self.receipt_serial=0; self.attack_streak=0
-        self.pending=None; self.started=False; self.blocked=None; self.world_seen=False; self.manual_intent=False; self.target_pending=False
+        self.pending=None; self.started=False; self.input_call_state=None; self.blocked=None; self.world_seen=False; self.manual_intent=False; self.target_pending=False
+        self.pending_review=None; self.manual_review_history=[]
+        self.saved_plan_identity=None; self.draft_plan_identity=None
+        self.active_plan_identity=None; self.class_token=None; self.observation_status='DISCONNECTED'
         self.steps=None; self.step_casts=0; self.completed=False; self.loop=False; self.group=None; self.group_blocked=None; self.priority=False; self.policy_successes=0; self.group_consumed=False
         self.group_consumed_serial=None; self.group_consumed_target=None
         self.maintenance=OfflineMaintenance(); self.maintenance_active=False; self.maintenance_base=None; self.maintenance_behavior=None; self.maintenance_index=None; self.emergency_exit_group=False
@@ -235,6 +239,7 @@ class OfflineLifecycle:
     def _retire_pending(self):
         if self.cast_guid is not None: self._retire_guid(self.cast_guid)
         self.pending=None; self.started=False; self.cast_guid=None; self.pending_policy=None; self.pending_usage=None
+        self.input_call_state=None
 
     def _retire_guid(self,guid):
         if guid in self.seen_guids: return
@@ -264,9 +269,15 @@ class OfflineLifecycle:
         if not valid: self.steps=None; self.index=1; self.completed=False; self.step_casts=0
         return True
 
-    def start(self,manual=True):
+    def start(self,manual=True,config_identity=None):
+        if self.pending_review is not None:
+            self.blocked='PENDING_MANUAL_REVIEW'; self.intent=False
+            return False
         if self.identity_saturated: self.intent=False; return False
-        fresh_start=not self.intent or self.completed
+        config_changed=(config_identity is not None and self.active_plan_identity is not None
+                        and config_identity!=self.active_plan_identity)
+        if config_identity is not None: self.active_plan_identity=config_identity
+        fresh_start=not self.intent or self.completed or config_changed
         if fresh_start:
             self.maintenance.done.clear()
             # 与原版 Engine:Start/ClearUsage 一致：额度及精确 succeeded 清空，独立内置 CD 历史保留。
@@ -278,29 +289,168 @@ class OfflineLifecycle:
         if self.completed: self.completed=False; self.index=1; self.step_casts=0
         self.intent=True; self.blocked=None; self.manual_intent=manual is True; return True
 
-    def suspend(self,reason):
-        if not isinstance(reason,str) or not reason: raise ValueError('阻断原因未知')
+    def _preserve_pending_review(self,reason):
+        if (self.pending is None or self.input_call_state not in
+                ('INPUT_CALLING','INPUT_UNKNOWN','CAST_STARTED')):
+            return
+        self.pending_review={'identity':self.pending,'spell_id':self.pending.spell_id,
+            'generation':self.pending.generation,'index':self.pending.index,
+            'session':self.pending.session,'reason':str(reason),'outcome':'UNKNOWN'}
+
+    def pause(self,reason='USER_PAUSE'):
+        """暂停保留意图与运行历史；已发输入转为待人工核查。"""
+        if not isinstance(reason,str) or not reason: raise ValueError('暂停原因未知')
+        self._preserve_pending_review(reason)
         self._retire_pending(); self.drop_queue()
         if self.intent and self.blocked is None: self.generation+=1
-        self.blocked=reason
+        self.blocked='PENDING_MANUAL_REVIEW' if self.pending_review is not None else reason
+        self.observation_status='PAUSED'
+        # 原版 Runtime:Stop 的手动暂停保留组步骤及额度，但清空已完成组消费标记。
+        self.group_consumed=False
+        return True
 
-    def stop(self,*,restore_group=False):
+    def resume(self,config_identity=None,*,observation_valid=True):
+        if self.pending_review is not None: return False
+        if config_identity is not None and self.active_plan_identity not in (None,config_identity): return False
+        if observation_valid is not True: return False
+        if self.intent is not True: return False
+        resumed=self.start(manual=self.manual_intent,config_identity=config_identity)
+        if resumed: self.observation_status='VALID'
+        return resumed
+
+    def reset(self,reason='USER_RESET'):
+        """重置运行进度和额度，保留已保存方案、草稿及人工内置 CD 历史。"""
+        self._preserve_pending_review(reason)
+        if self.pending_review is not None: return False
+        rows=self.steps; loop=self.loop
+        self.stop(restore_group=True)
+        self.index=1; self.step_casts=0; self.completed=False; self.group=None; self.group_blocked=None
+        self.policy=OfflinePolicy(); self.usage=OfflineUsage(); self.usage_progress=None
+        self.successes.clear(); self.success_saturated=False; self.pending_policy=None; self.pending_usage=None
+        if rows is not None: self.steps=rows; self.loop=loop
+        self.blocked=str(reason); self.observation_status='PAUSED'
+        return True
+
+    def suspend(self,reason):
+        if not isinstance(reason,str) or not reason: raise ValueError('阻断原因未知')
+        self._preserve_pending_review(reason)
+        self._retire_pending(); self.drop_queue()
+        if self.intent and self.blocked is None: self.generation+=1
+        self.blocked='PENDING_MANUAL_REVIEW' if self.pending_review is not None else reason
+        self.observation_status='INVALID'
+        return True
+
+    def stop(self,*,restore_group=True):
+        self._preserve_pending_review('RUNTIME_STOP')
         if self.maintenance_active: self.restore_maintenance()
         if restore_group and self.group is not None: self._restore_group_unfinished()
-        self.intent=False; self.blocked=None; self.manual_intent=False
-        self._retire_pending(); self.drop_queue(); self.target_pending=False; self.group_consumed=False
+        self.intent=False; self.blocked='PENDING_MANUAL_REVIEW' if self.pending_review is not None else None; self.manual_intent=False
+        self._retire_pending(); self.drop_queue(); self.target_pending=False
+        self.group_consumed=False; self.group_consumed_serial=None; self.group_consumed_target=None
         self.generation+=1
 
-    def edit(self):
+    def edit(self,draft_identity=None):
+        # 配置编辑结束运行意图；若已有已发送尝试，stop 会保留独立待核查记录。
         self.stop(restore_group=True)
-        self.index=1; self.step_casts=0; self.completed=False; self.group=None; self.group_blocked=None; self.policy=OfflinePolicy(); self.usage=OfflineUsage(); self.usage_progress=None; self.successes.clear(); self.success_saturated=False
+        self.index=1; self.step_casts=0; self.completed=False; self.group=None; self.group_blocked=None
+        self.policy=OfflinePolicy(); self.usage=OfflineUsage(); self.usage_progress=None
+        self.successes.clear(); self.success_saturated=False
+        if draft_identity is not None:
+            if not isinstance(draft_identity,str) or not draft_identity or len(draft_identity)>256:
+                raise ValueError('草稿方案身份无效')
+            self.draft_plan_identity=draft_identity
+        return True
+
+    def switch_plan(self,identity):
+        if identity==self.active_plan_identity or self.pending_review is not None: return False
+        self.stop(restore_group=True)
+        self.active_plan_identity=identity
+        self.index=1; self.step_casts=0; self.completed=False; self.group=None; self.group_blocked=None
+        self.policy=OfflinePolicy(); self.usage=OfflineUsage(); self.usage_progress=None
+        self.successes.clear(); self.success_saturated=False
+        return True
+
+    def switch_class(self,class_token,plan_identity=None):
+        if class_token==self.class_token or self.pending_review is not None: return False
+        self.stop(restore_group=True)
+        self.class_token=class_token
+        self.active_plan_identity=plan_identity
+        self.draft_plan_identity=None
+        if plan_identity is not None: self.saved_plan_identity=plan_identity
+        self.index=1; self.step_casts=0; self.completed=False; self.group=None; self.group_blocked=None
+        self.policy=OfflinePolicy(); self.usage=OfflineUsage(); self.usage_progress=None
+        self.successes.clear(); self.success_saturated=False; self.cooldowns=OfflineCooldowns()
+        self.target_identity=None; self.live_combat=None
+        return True
+
+    def invalidate_client(self,reason='CLIENT_STATE_INVALID'):
+        self.observation_status='INVALID'
+        return self.suspend(reason)
+
+    def abnormal_stop(self,reason='RUNTIME_ERROR'):
+        self._preserve_pending_review(reason)
+        self.stop(restore_group=True)
+        self.blocked='PENDING_MANUAL_REVIEW' if self.pending_review is not None else reason
+
+    def manual_review_recover(self,*,confirmed=False):
+        if confirmed is not True or self.pending_review is None: return False
+        # 人工核查只解除当前门禁；保留历史记录，不创建成功回执或推进任何游标。
+        record=copy.deepcopy(self.pending_review)
+        record['outcome']='MANUALLY_REVIEWED_NO_SUCCESS_INFERRED'
+        self.manual_review_history.append(record)
+        if len(self.manual_review_history)>64: del self.manual_review_history[:-64]
+        self.pending_review=None; self.blocked='MANUAL_REVIEW_COMPLETE'
+        return True
+
+    def snapshot(self):
+        return {'intent':self.intent,'manual_intent':self.manual_intent,
+            'plan_identity':self.active_plan_identity,'class_token':self.class_token,
+            'saved_plan_identity':self.saved_plan_identity,'draft_plan_identity':self.draft_plan_identity,
+            'index':self.index,'step_casts':self.step_casts,'completed':self.completed,
+            'group':copy.deepcopy(self.group),'trigger_records':copy.deepcopy(self.policy.records),
+            'usage_combat':set(self.usage.combat_used),'usage_targets':copy.deepcopy(self.usage.targets),
+            'internal_cooldowns':copy.deepcopy(self.cooldowns.times),
+            'strategy_successes':set(self.successes),'group_consumed':self.group_consumed,
+            'pending_identity':copy.deepcopy(self.pending),'input_call_state':self.input_call_state,
+            'pending_review':copy.deepcopy(self.pending_review),
+            'manual_review_history':copy.deepcopy(self.manual_review_history),
+            'observation_status':self.observation_status,'blocked':self.blocked}
+
+    def replay(self,events):
+        """离线回放生命周期事件；仅操作内存状态，不连接观察器或输入器。"""
+        snapshots=[]
+        for event in events:
+            if not isinstance(event,dict): raise ValueError('生命周期事件格式无效')
+            operation=event.get('operation')
+            if operation=='start': self.start(event.get('manual',True),event.get('plan'))
+            elif operation=='input_call_started': self.mark_input_calling(self.pending)
+            elif operation=='edit': self.edit(event.get('draft'))
+            elif operation=='pause': self.pause(event.get('reason','USER_PAUSE'))
+            elif operation=='resume': self.resume(event.get('plan'),observation_valid=event.get('observation_valid',True))
+            elif operation=='stop': self.stop(restore_group=event.get('restore_group',True))
+            elif operation=='reset': self.reset(event.get('reason','USER_RESET'))
+            elif operation=='save': self.save_plan(event.get('plan'),changed=event.get('changed',False))
+            elif operation=='switch_plan': self.switch_plan(event.get('plan'))
+            elif operation=='switch_class': self.switch_class(event.get('class_token'),event.get('plan'))
+            elif operation=='invalidate': self.invalidate_client(event.get('reason','CLIENT_STATE_INVALID'))
+            elif operation=='world': self.world(auto_start=event.get('auto_start',False),gate_key=event.get('gate_key',''))
+            elif operation=='reload': self.reload()
+            elif operation=='target': self.target_changed(event.get('initiation'),event.get('cast_idle'),event.get('target'))
+            elif operation=='error': self.abnormal_stop(event.get('reason','RUNTIME_ERROR'))
+            elif operation=='manual_recover': self.manual_review_recover(confirmed=event.get('confirmed',False))
+            else: raise ValueError('未知生命周期事件：'+str(operation))
+            snapshots.append(self.snapshot())
+        return snapshots
 
     def world(self,auto_start=False,gate_key=''):
         first=not self.world_seen; self.world_seen=True
         self.stop(restore_group=True); self.policy=OfflinePolicy(); self.usage=OfflineUsage(); self.usage_progress=None; self.successes.clear(); self.success_saturated=False; self.target_identity=None; self.live_combat=None
+        self.observation_status='INVALID'
         if first and auto_start is True and gate_key=='': self.start(manual=False)
 
     def reload(self):
+        self._preserve_pending_review('PROCESS_RELOAD')
+        pending_review=copy.deepcopy(self.pending_review)
         self._retire_pending(); self.drop_queue()
         if self.maintenance_active: self.restore_maintenance()
         if self.group is not None: self.steps=self.group['steps']; self.loop=self.group['loop']
@@ -308,6 +458,8 @@ class OfflineLifecycle:
         self.step_casts=0; self.completed=False; self.blocked=None; self.group=None; self.group_blocked=None; self.world_seen=False; self.manual_intent=False; self.target_pending=False
         self.group_consumed=False; self.group_consumed_serial=None; self.group_consumed_target=None
         self.seen_guids.clear(); self.identity_saturated=False; self.cooldowns=OfflineCooldowns(); self.policy=OfflinePolicy(); self.usage=OfflineUsage(); self.maintenance=OfflineMaintenance(); self.usage_progress=None; self.successes.clear(); self.success_saturated=False; self.target_identity=None; self.live_combat=None
+        self.pending_review=pending_review; self.blocked='PENDING_MANUAL_REVIEW' if pending_review is not None else None
+        self.observation_status='DISCONNECTED'
 
     def target_changed(self,initiation,cast_idle,target_identity=None):
         self.target_identity=target_identity
@@ -316,10 +468,22 @@ class OfflineLifecycle:
             self.target_pending=True; self.blocked='TARGET_WAIT_CURRENT_RECEIPT'
         else:
             self.target_pending=False; self.suspend('RUNTIME_TARGET_CHANGED')
+            if self.group is not None: self._restore_group_unfinished()
+            self._clear_target_scoped_runtime_history()
 
     def target_reconciled(self):
-        if self.pending is not None: return False
-        self.target_pending=False; self.blocked=None; return True
+        if self.pending is not None or not self.target_pending: return False
+        self.target_pending=False
+        if self.group is not None: self._restore_group_unfinished()
+        self._clear_target_scoped_runtime_history()
+        self.blocked='RUNTIME_TARGET_CHANGED' if self.intent else None
+        return True
+
+    def _clear_target_scoped_runtime_history(self):
+        """对应原版非目标循环的 ClearUsage；人工内置 CD 时间独立保留。"""
+        self.policy=OfflinePolicy(); self.usage=OfflineUsage(); self.usage_progress=None
+        self.successes.clear(); self.success_saturated=False
+        self.group_consumed=False; self.group_consumed_serial=None; self.group_consumed_target=None
 
     def prepare_usage(self,allowed,context,alternatives=None):
         if allowed is None: return None,'SEQUENCE_USAGE_CONTEXT_UNKNOWN'
@@ -422,10 +586,21 @@ class OfflineLifecycle:
         elif self.loop: self.index=1; self.step_casts=0
         else: self.completed=True
 
-    def save_plan(self):
+    def save_plan(self,plan_identity=None,*,changed=False):
+        self._preserve_pending_review('PLAN_SAVED')
         if self.maintenance_active: self.restore_maintenance()
         if self.group is not None: self._restore_group_unfinished()
-        self._retire_pending(); self.drop_queue(); self.blocked=None; self.generation+=1
+        self._retire_pending(); self.drop_queue()
+        if plan_identity is not None:
+            self.saved_plan_identity=plan_identity; self.draft_plan_identity=None
+        if changed:
+            self.active_plan_identity=plan_identity
+            self.policy=OfflinePolicy(); self.usage=OfflineUsage(); self.usage_progress=None
+            self.successes.clear(); self.success_saturated=False
+        self.blocked='PENDING_MANUAL_REVIEW' if self.pending_review is not None else 'PLAN_SAVE_PAUSED'
+        self.observation_status='PAUSED'
+        self.group_consumed=False; self.group_consumed_serial=None; self.group_consumed_target=None
+        self.generation+=1
 
     def begin_maintenance(self,spell_id,behavior=None):
         if self.maintenance_active or self.pending is not None or type(spell_id) is not int or not 1<=spell_id<=2147483647: return False
@@ -473,8 +648,18 @@ class OfflineLifecycle:
             except TypeError: return None
             if allowed is not True: return None
         self.request+=1
-        self.pending=Identity(self.generation,self.index,self.request,spell_id,self.session); self.started=False; self.pending_policy=dict(policy) if policy is not None else None; self.pending_usage=dict(usage_context) if usage_context is not None else None
+        self.pending=Identity(self.generation,self.index,self.request,spell_id,self.session); self.started=False; self.input_call_state='PREPARED'; self.pending_policy=dict(policy) if policy is not None else None; self.pending_usage=dict(usage_context) if usage_context is not None else None
         return self.pending
+
+    def mark_input_calling(self,identity):
+        if self.pending is None or identity!=self.pending or self.input_call_state!='PREPARED': return False
+        self.input_call_state='INPUT_CALLING'
+        return True
+
+    def mark_input_unknown(self,identity):
+        if self.pending is None or identity!=self.pending or self.input_call_state not in ('INPUT_CALLING','INPUT_UNKNOWN'): return False
+        self.input_call_state='INPUT_UNKNOWN'
+        return True
 
     def reserve_queue(self,identity,next_index,spell_id,*,window_open,usage_context=None,usage_allowed=None):
         if window_open is not True or not self.intent or self.blocked is not None or self.queued is not None or self.pending is None or identity!=self.pending or not self.started or self.steps is None: return False
@@ -516,7 +701,7 @@ class OfflineLifecycle:
         if self.completed or self.index!=q['next_index'] or not self.usage.same_context(q['usage_context'],usage_context): self.drop_queue(); return False
         next_guid=q['guid']; self.queued=None
         if not next_guid or next_guid in self.seen_guids: return False
-        self.pending=Identity(self.generation,self.index,q['request'],q['spellID'],self.session); self.pending_usage=q['usage_context']; self.cast_guid=next_guid; self.started=True
+        self.pending=Identity(self.generation,self.index,q['request'],q['spellID'],self.session); self.pending_usage=q['usage_context']; self.cast_guid=next_guid; self.started=True; self.input_call_state='CAST_STARTED'
         return True
 
     def sent(self,identity,guid):
@@ -524,7 +709,7 @@ class OfflineLifecycle:
         if not isinstance(guid,str) or not 1<=len(guid.encode('utf-8'))<=128 or guid in self.seen_guids: return False
         if len(self.seen_guids)>=4096: self.identity_saturated=True; return False
         if self.started: return self.cast_guid==guid
-        self.started=True; self.cast_guid=guid; return True
+        self.started=True; self.cast_guid=guid; self.input_call_state='CAST_STARTED'; return True
 
     def receipt(self,identity,success,guid,now=None,usage_context=None):
         if self.pending is None or type(success) is not bool or identity!=self.pending or not self.started or guid!=self.cast_guid: return False

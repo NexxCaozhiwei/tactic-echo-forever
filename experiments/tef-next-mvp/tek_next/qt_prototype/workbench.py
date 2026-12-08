@@ -67,10 +67,14 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.priority_receipt=ReceiptMatcher(); self.priority_request_id=None; self.priority_receipt_epoch=None; self.priority_receipt_state=None; self.priority_input_sent=False
         self.priority_active=False; self.priority_retry_at=None; self.priority_usage_counts={}; self.priority_row_index=None
         self.priority_group_run=None; self.priority_group_index=None; self.priority_group_step_index=None
-        self.priority_paused_config=None
+        self.priority_paused_config=None; self.priority_paused_reason=None
+        self.sequence_paused_config=None; self.sequence_paused_reason=None
+        self._save_runtime_snapshot=None
         self.priority_group_consumed=set(); self.priority_group_consumed_target=None
         self.priority_trigger_policy=TriggerPolicyState(); self.priority_pending_trigger=None
         self.priority_combat_state=None; self.priority_combat_session=None
+        self.priority_target_generation=None; self.priority_target_change_pending=None
+        self.priority_target_rebase_pending=False
         self.sequence_config_mode=None
         self.dispatch_kind='priority'; self.sequence_run=ListLoopRun(); self.sequence_last_block=None
         self.cast_history=CastHistory()
@@ -141,6 +145,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if self.maintenance_active: return True,'持续增益维护已手动启动'
         if self.priority_active: return True,'派发已启动'
         if self.protection and getattr(self.protection,'error_locked',False): return False,'输入异常达到保护阈值；请核查日志并手动恢复'
+        if self.maintenance_journal.exists(): return False,'存在输入结果待人工核查；核查前禁止启动或继续'
         if self.workspace.error: return False,'工作区读取失败'
         if self.workspace.dirty: return False,'草稿未保存，请先保存工作区'
         if not isinstance(self.workspace.saved,dict): return False,'工作区尚未保存'
@@ -203,7 +208,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if not hasattr(self,'dispatch_toggle'): return
         ready,reason=self._dispatch_start_readiness()
         selected_kind=self.selected[0] if self.selected else None
-        pending=self.maintenance_journal.exists() and selected_kind!='优先级推荐'
+        pending=self.maintenance_journal.exists()
         error_locked=bool(self.protection and getattr(self.protection,'error_locked',False))
         maintenance_active=bool(self.maintenance_active)
         priority_active=bool(self.priority_active)
@@ -216,13 +221,13 @@ class Workbench(ProjectTransferActions,QMainWindow):
             short_state='运行中：持续增益维护'+('（等待精确施法回执）' if waiting_receipt else '')
             tooltip='停止后不再发起新尝试；在途尝试仍等待精确回执，未决持久锁不会自动解除。'
         elif priority_active:
-            label='停止派发'
+            label='暂停派发'
             kind='列表循环' if self.dispatch_kind=='sequence' else '优先级推荐'
             detail=self.sequence_status.text() if self.dispatch_kind=='sequence' else self.priority_status.text()
             prefix='列表循环派发：' if self.dispatch_kind=='sequence' else '优先级派发：'
             if isinstance(detail,str) and detail.startswith(prefix): detail=detail[len(prefix):]
             short_state='运行中：'+kind+(' · '+detail if detail else '')
-            tooltip='停止当前派发；方案和已保存配置不会被修改。'
+            tooltip='暂停当前派发并保留运行进度；使用“继续派发”恢复。'
         elif pending:
             label='待核查输入已锁定'; short_state='输入结果未知；派发已停止'
             tooltip='请检查游戏状态和实验日志，并确认相关按键已释放，再使用界面顶部“核查并解除旧锁定”。'
@@ -237,13 +242,17 @@ class Workbench(ProjectTransferActions,QMainWindow):
             short_state='增益与紧急：'+('可启动' if ready else reason)
             tooltip='手动启动持续评估；候选按列表顺序逐项复核，且每次输入都需精确施法回执。'
         elif selected_kind=='列表循环':
-            label='启动列表循环派发' if ready else '列表循环不可启动'
+            resume=(self.sequence_paused_config is not None and self.selected and
+                self.sequence_paused_config[:3]==(self.selected[1].split(':')[0],self.selected[2],self.selected[3]))
+            label=('继续列表循环' if resume else '启动列表循环派发') if ready else '列表循环不可启动'
             short_state='列表循环：'+('可启动' if ready else reason)
-            tooltip='启动当前选中的已保存列表循环方案。'+('' if ready else ' '+reason)
+            tooltip=('继续同一已保存方案并保留列表进度。' if resume else '启动当前选中的已保存列表循环方案。')+('' if ready else ' '+reason)
         elif selected_kind=='优先级推荐':
-            label='启动优先级派发' if ready else 'APL 派发不可启动'
+            resume=(self.priority_paused_config is not None and self.selected and
+                self.priority_paused_config==(self.selected[1].split(':')[0],self.selected[2],self.selected[3]))
+            label=('继续优先级派发' if resume else '启动优先级派发') if ready else 'APL 派发不可启动'
             short_state='APL 优先级：'+('可启动' if ready else reason)
-            tooltip='启动当前选中的已保存优先级方案。'+('' if ready else ' '+reason)
+            tooltip=('继续同一已保存方案并保留策略历史。' if resume else '启动当前选中的已保存优先级方案。')+('' if ready else ' '+reason)
         else:
             label='先选择可派发方案'; short_state='请选择增益与紧急、APL 或列表循环方案'
             tooltip=reason
@@ -277,6 +286,12 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 message='输入保护处于异常锁定。请先核查实验日志和按键状态；手动恢复不会自动派发。'
             self.pending_lock_label.setText(message)
             self.pending_lock_action.setEnabled(not maintenance_active and not priority_active)
+        if hasattr(self,'dispatch_stop_button'):
+            self.dispatch_stop_button.setEnabled(maintenance_active or priority_active or
+                self.priority_paused_config is not None or self.sequence_paused_config is not None)
+        if hasattr(self,'dispatch_reset_button'):
+            self.dispatch_reset_button.setEnabled(not self.maintenance_journal.exists() and
+                (priority_active or self.priority_paused_config is not None or self.sequence_paused_config is not None))
         self.dispatch_toggle.blockSignals(False)
 
     def toggle_dispatch(self,enabled):
@@ -289,7 +304,39 @@ class Workbench(ProjectTransferActions,QMainWindow):
         elif self.maintenance_active:
             self.stop_maintenance('从工作台开关停止')
         elif self.priority_active:
-            self.stop_priority('从工作台开关停止',preserve_group=True)
+            self.pause_priority('手动暂停')
+        self.sync_dispatch_toggle()
+
+    def stop_current_dispatch(self):
+        if self.maintenance_active:
+            self.stop_maintenance('用户结束运行意图')
+        elif self.priority_active or self.priority_paused_config is not None or self.sequence_paused_config is not None:
+            self.stop_priority('用户结束运行意图')
+
+    def reset_dispatch_progress(self):
+        if self.maintenance_journal.exists():
+            self.statusBar().showMessage('存在待人工核查的输入尝试；先核查，不清除运行记录。',8000)
+            return
+        if not (self.priority_active or self.priority_paused_config is not None or self.sequence_paused_config is not None):
+            return
+        answer=QMessageBox.question(self,'重置运行进度','重置当前运行游标、技能组、触发额度及精确成功历史？已保存方案、工作区草稿和人工内置 CD 观察历史会保留。',
+            QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No)
+        if answer!=QMessageBox.StandardButton.Yes: return
+        kind=self.dispatch_kind
+        self.stop_priority('用户重置运行进度')
+        if kind=='sequence':
+            if self.sequence_run.rows: self.sequence_run.reset('用户重置运行进度')
+            self.sequence_paused_config=None; self.sequence_paused_reason=None
+        elif kind=='priority':
+            self.priority_group_run=None; self.priority_group_index=None; self.priority_group_step_index=None
+            self.priority_group_consumed.clear(); self.priority_group_consumed_target=None
+            self.priority_trigger_policy=TriggerPolicyState(); self.priority_pending_trigger=None
+            self.priority_usage_counts={}; self.priority_combat_state=None; self.priority_combat_session=None
+            self.priority_target_generation=None; self.priority_target_change_pending=None
+            self.priority_paused_config=None; self.priority_paused_reason=None
+            if self.current_class: self.cast_history.begin_runtime(self.current_class)
+        self.priority_run=SingleAttempt(); self.priority_config=None; self.priority_request_id=None
+        self.priority_receipt=ReceiptMatcher(); self.priority_input_sent=False; self.priority_retry_at=None
         self.sync_dispatch_toggle()
 
     def _action(self,menu,name,handler,shortcut=None):
@@ -427,8 +474,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea,self.diag); self.diag.hide(); diagnostic.toggled.connect(self.diag.setVisible); self.diag.visibilityChanged.connect(diagnostic.setChecked)
         base=QWidget(); layout=QVBoxLayout(base); top=QHBoxLayout(); self.title=QLabel('TEK Next Qt · 独立草稿'); self.title.setObjectName('heading'); top.addWidget(self.title)
         self.dispatch_toggle=QPushButton('启动当前方案'); self.dispatch_toggle.setObjectName('dispatchToggle'); self.dispatch_toggle.setCheckable(True)
-        self.dispatch_toggle.setToolTip('启动当前选中的优先级推荐或列表循环；停止操作会保留方案配置。')
+        self.dispatch_toggle.setToolTip('启动或暂停当前选中的优先级推荐或列表循环。暂停会保留运行进度。')
         self.dispatch_toggle.toggled.connect(self.toggle_dispatch); top.addWidget(self.dispatch_toggle)
+        self.dispatch_stop_button=QPushButton('结束运行'); self.dispatch_stop_button.clicked.connect(self.stop_current_dispatch); top.addWidget(self.dispatch_stop_button)
+        self.dispatch_reset_button=QPushButton('重置进度'); self.dispatch_reset_button.clicked.connect(self.reset_dispatch_progress); top.addWidget(self.dispatch_reset_button)
         self.dispatch_state=QLabel('工作台：未启动'); self.dispatch_state.setObjectName('dispatchState'); top.addWidget(self.dispatch_state)
         self.state=QLabel('等待观察'); self.state.setMaximumWidth(300); self.state.setToolTip('等待观察'); top.addStretch(); top.addWidget(self.state); save=QPushButton('保存工作区'); save.clicked.connect(self.save); top.addWidget(save); layout.addLayout(top)
         self.dispatch_readiness=QLabel('本地启停：等待方案  ｜  游戏门禁：等待有效观察')
@@ -1384,7 +1433,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         # APL 优先级派发可以在 Qt 后台保持待命；每次输入仍由 InputProtection 要求游戏处于前台。
         # 列表循环保留原有焦点停止行为。
         if self.dispatch_kind=='sequence' and self.priority_active and new is not None and new.window() is self:
-            self.stop_priority('工作台获得焦点')
+            self.pause_priority('工作台获得焦点')
     def start_protection(self):
         try:
             if self.protection is None: self.protection=InputProtection()
@@ -1456,6 +1505,15 @@ class Workbench(ProjectTransferActions,QMainWindow):
             selected=(self.workspace.saved.get('selectedPlans') or {}).get('apl','single')
             if enabled.get(scene,scene=='single') is not True or selected!=scene: raise ValueError('请先启用并设为当前使用的优先级方案')
             if self.maintenance_run.phase=='ARMED' or self.priority_active or self.priority_run.phase=='ARMED': raise ValueError('已有实验正在等待输入')
+            if resume_paused and self.priority_group_run is not None and self.priority_group_run.session_review_required:
+                answer=QMessageBox.question(self,'核查技能组目标上下文',
+                    'Format 10 会话已变化，断线期间可能发生目标切换。确认已核查当前目标，并继续保留的技能组步骤？',
+                    QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No)
+                if answer!=QMessageBox.StandardButton.Yes: return
+                if not self.priority_group_run.resume(self.latest_fields,acknowledge_session_change=True):
+                    raise ValueError(self.priority_group_run.reason)
+            elif resume_paused and self.priority_group_run is not None and self.priority_group_run.phase=='PAUSED':
+                if not self.priority_group_run.resume(): raise ValueError(self.priority_group_run.reason)
             self.priority_run=SingleAttempt()
             if not self.priority_run.arm_priority(rows,class_token): raise ValueError(self.priority_run.reason)
             if self.maintenance_lease is None: self.maintenance_lease=MaintenanceLease()
@@ -1467,30 +1525,38 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if not self.protection.start():
                 self.protection.stop(); raise ValueError('输入监控启动失败')
             self.priority_config=(class_token,scene,copy.deepcopy(rows),class_ref)
-            self.cast_history.begin_runtime(class_token)
+            if not resume_paused: self.cast_history.begin_runtime(class_token)
             self.dispatch_kind='priority'; self.sequence_run.stop('优先级方案运行中')
             self.priority_receipt=ReceiptMatcher(); self.priority_request_id=uuid.uuid4().hex
             self.priority_receipt_epoch=None; self.priority_receipt_state=None; self.priority_input_sent=False
-            self.priority_usage_counts={}; self.priority_row_index=None
+            if not resume_paused: self.priority_usage_counts={}
+            self.priority_row_index=None
             if not resume_paused:
                 self.priority_group_run=None; self.priority_group_index=None; self.priority_group_step_index=None
                 self.priority_trigger_policy=TriggerPolicyState(); self.priority_pending_trigger=None
             else:
                 self.priority_group_step_index=None
-            self.priority_group_consumed=set(); self.priority_group_consumed_target=None
-            self.priority_combat_state=None; self.priority_combat_session=None
+            if not resume_paused:
+                self.priority_group_consumed=set(); self.priority_group_consumed_target=None
+                self.priority_combat_state=None; self.priority_combat_session=None
+                self.priority_target_generation=None; self.priority_target_change_pending=None
+                self.priority_target_rebase_pending=False
             self.priority_active=True; self.priority_retry_at=None
             if self.observer and (not self.observer.thread or not self.observer.thread.is_alive()): self.observer.start()
-            self.priority_paused_config=None
-            self.priority_last_block=None; self.priority_audit.write('priority_ready')
-            self.priority_status.setText('优先级派发：已手动启动连续评估；等待游戏门禁、APL策略与魔兽前台')
+            self.priority_paused_config=None; self.priority_paused_reason=None
+            self.priority_last_block=None; self.priority_audit.write('priority_resumed' if resume_paused else 'priority_ready')
+            self.priority_status.setText(('优先级派发：已继续；运行历史与技能组进度已保留' if resume_paused else
+                '优先级派发：已手动启动连续评估；等待游戏门禁、APL策略与魔兽前台'))
             self.sync_dispatch_toggle()
         except (ValueError,TypeError,RuntimeError) as exc:
             if self.priority_audit: self.priority_audit.write('priority_start_failed',reason=str(exc))
-            if locals().get('resume_paused') is False: self.priority_paused_config=None
+            if locals().get('resume_paused') is False: self.priority_paused_config=None; self.priority_paused_reason=None
             elif locals().get('resume_paused') is True:
                 self.priority_paused_config=(class_token,scene,copy.deepcopy(rows))
+                self.priority_paused_reason='继续失败；原运行状态仍保留'
             self.priority_active=False; self.priority_run.stop(); self.priority_config=None
+            if locals().get('resume_paused') is True and self.priority_group_run is not None:
+                self.priority_group_run.pause('继续失败；保留技能组进度')
             if self.maintenance_lease and not self.priority_run.attempted: self.maintenance_lease.close()
             self.priority_status.setText('优先级派发未启动：'+str(exc))
             self.sync_dispatch_toggle()
@@ -1498,8 +1564,6 @@ class Workbench(ProjectTransferActions,QMainWindow):
         try:
             if self.maintenance_journal.exists(): raise ValueError('存在输入结果未知的待核查尝试；请先检查日志并手动解除锁定')
             if self.priority_active: raise ValueError('已有派发运行正在启动')
-            self.priority_group_run=None; self.priority_group_index=None; self.priority_group_step_index=None
-            self.priority_paused_config=None
             self.dispatch_kind='sequence'
             if self.workspace.error or self.workspace.dirty or not isinstance(self.workspace.saved,dict): raise ValueError('请先保存工作区草稿，再启动列表循环')
             if not self.selected or self.selected[0]!='列表循环': raise ValueError('请先选择列表循环方案')
@@ -1512,8 +1576,20 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if enabled.get(scene,scene=='single') is not True or selected!=scene: raise ValueError('请先启用并设为当前使用的列表循环方案')
             if self.maintenance_run.phase=='ARMED' or self.priority_active or self.priority_run.phase=='ARMED': raise ValueError('已有实验正在等待输入')
             mode=self._read_loop_mode(self.workspace.saved)
-            self.sequence_run=ListLoopRun()
-            if not self.sequence_run.arm(rows,mode): raise ValueError(self.sequence_run.reason)
+            resume_sequence=(self.sequence_paused_config==(class_token,scene,rows,class_ref,mode))
+            if resume_sequence:
+                if self.sequence_run.session_review_required:
+                    answer=QMessageBox.question(self,'核查列表目标上下文',
+                        'Format 10 会话已变化，断线期间可能发生目标切换。确认已核查当前目标，并继续保留的列表步骤？',
+                        QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No)
+                    if answer!=QMessageBox.StandardButton.Yes: return
+                    if not self.sequence_run.resume(self.latest_fields,acknowledge_session_change=True):
+                        raise ValueError(self.sequence_run.reason)
+                elif not self.sequence_run.resume():
+                    raise ValueError('当前列表进度不能继续；请显式重置或重新启动')
+            else:
+                self.sequence_run=ListLoopRun()
+                if not self.sequence_run.arm(rows,mode): raise ValueError(self.sequence_run.reason)
             self.sequence_config_mode=mode
             self.priority_run=SingleAttempt()
             if self.maintenance_lease is None: self.maintenance_lease=MaintenanceLease()
@@ -1526,39 +1602,125 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if not self.protection.start():
                 self.protection.stop(); raise ValueError('输入监控启动失败')
             self.priority_config=(class_token,scene,copy.deepcopy(rows),class_ref)
-            self.cast_history.begin_runtime(class_token)
+            if not resume_sequence: self.cast_history.begin_runtime(class_token)
             self.dispatch_kind='sequence'; self.priority_receipt=ReceiptMatcher(); self.priority_request_id=uuid.uuid4().hex
             self.priority_receipt_epoch=None; self.priority_receipt_state=None; self.priority_input_sent=False
             self.priority_usage_counts={}; self.priority_row_index=None; self.priority_retry_at=None
             self.priority_combat_state=None; self.priority_combat_session=None; self.priority_active=True
+            self.priority_group_run=None; self.priority_group_index=None; self.priority_group_step_index=None
+            self.priority_paused_config=None; self.priority_paused_reason=None
+            self.sequence_paused_config=None; self.sequence_paused_reason=None
             if self.observer and (not self.observer.thread or not self.observer.thread.is_alive()): self.observer.start()
-            self.sequence_last_block=None; self.priority_audit.write('list_ready')
-            self.sequence_status.setText('列表循环派发：已手动启动；等待游戏门禁、当前步骤策略与输入保护')
+            self.sequence_last_block=None; self.priority_audit.write('list_resumed' if resume_sequence else 'list_ready')
+            self.sequence_status.setText(('列表循环派发：已继续；当前步骤、重复数和额度已保留' if resume_sequence else
+                '列表循环派发：已手动启动；等待游戏门禁、当前步骤策略与输入保护'))
             self.sync_dispatch_toggle()
         except (ValueError,TypeError,RuntimeError) as exc:
             if self.priority_audit and self.dispatch_kind=='sequence': self.priority_audit.write('list_start_failed',reason=str(exc))
-            self.priority_active=False; self.sequence_run.stop('启动失败'); self.priority_run.stop(); self.priority_config=None
+            self.priority_active=False
+            if locals().get('resume_sequence') is not True: self.sequence_run.stop('启动失败')
+            else:
+                self.sequence_run.pause('继续失败；保留列表进度')
+                self.sequence_paused_config=(class_token,scene,copy.deepcopy(rows),class_ref,mode)
+            self.priority_run.stop(); self.priority_config=None
             if self.maintenance_lease and not self.priority_run.attempted: self.maintenance_lease.close()
             self.sequence_status.setText('列表循环未启动：'+str(exc))
             self.sync_dispatch_toggle()
-    def stop_priority(self,reason='手动停止',*,preserve_group=False):
-        was_active=self.priority_active or self.priority_run.phase=='ARMED'; kind=self.dispatch_kind; self.priority_active=False; self.priority_run.stop()
-        preserve_runtime=(preserve_group and kind=='priority' and isinstance(self.priority_config,tuple)
-            and len(self.priority_config)>=3 and isinstance(self.priority_config[0],str)
-            and isinstance(self.priority_config[1],str) and isinstance(self.priority_config[2],dict))
-        if preserve_runtime:
+    def pause_priority(self,reason='手动暂停'):
+        """暂停派发并保留相同配置下的额度、成功历史与技能组游标。"""
+        kind=self.dispatch_kind
+        if not self.priority_active and self.priority_run.phase not in ('ARMED','LOCKED') and not self.priority_run.attempted: return False
+        self.priority_active=False
+        self.priority_run.stop()
+        if kind=='priority' and isinstance(self.priority_config,tuple) and len(self.priority_config)>=3:
             self.priority_paused_config=(self.priority_config[0],self.priority_config[1],copy.deepcopy(self.priority_config[2]))
-        else:
-            self.priority_group_run=None; self.priority_group_index=None; self.priority_group_step_index=None
-            self.priority_pending_trigger=None; self.priority_trigger_policy=TriggerPolicyState()
-            self.priority_paused_config=None
-        self.priority_group_consumed.clear(); self.priority_group_consumed_target=None
-        if kind=='sequence': self.sequence_run.stop(reason)
-        if was_active and self.priority_audit: self.priority_audit.write('list_stopped' if kind=='sequence' else 'priority_stopped',reason=reason)
+            self.priority_paused_reason=str(reason)
+            # 原版 Runtime:Stop 在用户暂停时保留组游标和额度，但清空组消费标记。
+            self.priority_group_consumed.clear()
+            if self.priority_group_run is not None:
+                pause=getattr(self.priority_group_run,'pause',None)
+                if callable(pause): pause(reason)
+            if self.priority_audit: self.priority_audit.write('priority_paused',reason=reason)
+            self.priority_status.setText('优先级派发：已暂停；策略历史与匹配方案的技能组进度已保留')
+        elif kind=='sequence' and isinstance(self.priority_config,tuple) and len(self.priority_config)>=4:
+            self.sequence_paused_config=(self.priority_config[0],self.priority_config[1],
+                copy.deepcopy(self.priority_config[2]),self.priority_config[3],self.sequence_config_mode)
+            self.sequence_paused_reason=str(reason)
+            self.sequence_run.pause(reason)
+            if self.priority_audit: self.priority_audit.write('list_paused',reason=reason,index=self.sequence_run.index,
+                step_successes=self.sequence_run.step_successes)
+            self.sequence_status.setText('列表循环派发：已暂停；当前步骤、重复数、额度和技能组进度已保留')
         if self.maintenance_lease: self.maintenance_lease.close()
-        if kind=='sequence': self.sequence_status.setText('列表循环派发：'+str(reason))
-        elif preserve_runtime: self.priority_status.setText('优先级派发：已暂停；技能组进度已保留，重新启动后继续')
-        else: self.priority_status.setText('优先级派发：'+self.priority_run.reason)
+        self.sync_dispatch_toggle()
+        return True
+
+    def stop_priority(self,reason='手动停止',*,preserve_group=False):
+        if preserve_group:
+            return self.pause_priority(reason)
+        was_active=self.priority_active or self.priority_run.phase in ('ARMED','LOCKED') or self.priority_run.attempted
+        kind=self.dispatch_kind; self.priority_active=False; self.priority_run.stop()
+        unresolved=self.priority_run.attempted or self.maintenance_journal.exists()
+        if self.priority_group_run is not None:
+            if unresolved:
+                pause=getattr(self.priority_group_run,'pause',None)
+                if callable(pause): pause('停止时存在未决输入；组进度保留供人工核查')
+            else:
+                stop=getattr(self.priority_group_run,'stop',None)
+                if callable(stop): stop(reason)
+        if not unresolved:
+            self.priority_group_run=None; self.priority_group_index=None; self.priority_group_step_index=None
+        # 与原版 Runtime:Stop 一样，结束意图会取消技能组消费标记，但不伪装成 Reset。
+        # 额度、触发记录和精确成功历史保留在内存中供诊断；新的 Start(true) 或显式重置再清理。
+        self.priority_pending_trigger=None
+        self.priority_group_consumed.clear(); self.priority_group_consumed_target=None
+        self.priority_target_change_pending=None; self.priority_target_rebase_pending=False
+        self.priority_paused_config=None; self.priority_paused_reason=None
+        self.sequence_paused_config=None; self.sequence_paused_reason=None
+        if kind=='sequence': self.sequence_run.stop(reason)
+        if was_active and self.priority_audit:
+            self.priority_audit.write('list_stopped' if kind=='sequence' else 'priority_stopped',reason=reason)
+        if self.maintenance_lease: self.maintenance_lease.close()
+        if kind=='sequence': self.sequence_status.setText('列表循环：运行意图已结束；本次历史保留，重新启动将重新初始化')
+        else: self.priority_status.setText('优先级派发：运行意图已结束；本次历史保留，重新启动将重新初始化')
+        self.sync_dispatch_toggle()
+        return True
+
+    def prepare_workspace_save(self):
+        """保存前收住当前尝试；保留未变更运行身份的暂停快照。"""
+        if not self.priority_active:
+            return None
+        kind=self.dispatch_kind
+        identity=copy.deepcopy(self.priority_config)
+        unresolved=self.priority_run.attempted or self.maintenance_journal.exists()
+        self.pause_priority('保存工作区')
+        if not unresolved and kind=='priority' and self.priority_group_run is not None:
+            self.priority_group_run.prepare_plan_save()
+            self.priority_group_run=None; self.priority_group_index=None; self.priority_group_step_index=None
+        elif not unresolved and kind=='sequence':
+            self.sequence_run.prepare_plan_save()
+        self._save_runtime_snapshot=(kind,identity)
+        return self._save_runtime_snapshot
+
+    def finish_workspace_save(self,transition,saved):
+        if not transition: return
+        kind,identity=transition
+        unchanged=(self.saved_run_configuration_matches('list' if kind=='sequence' else 'priority')
+                   if saved else False)
+        if not saved:
+            reason='工作区未保存；运行保持暂停'
+        elif unchanged:
+            reason='工作区已保存；运行意图与运行配置保留为暂停状态，可手动继续'
+        else:
+            if kind=='sequence':
+                self.sequence_paused_config=None
+                self.sequence_paused_reason='保存后配置身份变化；再次启动将从新配置起点开始'
+            else:
+                self.priority_paused_config=None
+                self.priority_paused_reason='保存后配置身份变化；再次启动将从新配置起点开始'
+            reason='保存后活动方案或启用状态变化；旧运行历史不会套用到新配置'
+        if kind=='sequence': self.sequence_status.setText('列表循环：'+reason)
+        else: self.priority_status.setText('优先级派发：'+reason)
+        self._save_runtime_snapshot=None
         self.sync_dispatch_toggle()
     def saved_run_configuration_matches(self,kind=None):
         """核对运行快照与已保存的活动方案；不依赖当前浏览选择或工作区草稿状态。"""
@@ -1609,11 +1771,12 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 reason=str(reason),event_sequence=event_sequence,
                 **self.priority_receipt.diagnostic_fields(),
                 note='输入函数已调用但精确回执未知；停止运行，不自动重发')
-        status='回执未确认（'+str(reason)+'）；已停止且不重发，请核查日志后解除锁定'
+        status='回执未确认（'+str(reason)+'）；已暂停且不重发，运行进度保留；请核查日志后解除锁定'
+        self.pause_priority('输入结果未知；待人工核查')
+        self.priority_input_sent=False; self.priority_retry_at=None
+        if self.dispatch_kind=='sequence': self.sequence_run.pause('输入结果未知；不自动重发')
         if kind=='list': self.sequence_status.setText('列表循环：'+status)
         else: self.priority_status.setText('优先级派发：'+status)
-        self.priority_active=False; self.priority_input_sent=False; self.priority_retry_at=None
-        if self.dispatch_kind=='sequence': self.sequence_run.stop('输入结果未知；不自动重发')
         if self.maintenance_lease: self.maintenance_lease.close()
         self.sync_dispatch_toggle()
         return False
@@ -1777,7 +1940,13 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if not ok: self.maintenance_status.setText('输入异常状态恢复失败：'+reason); return
         self.maintenance_run=SingleAttempt(); self.maintenance_active=False; self.maintenance_receipt=ReceiptMatcher(); self.maintenance_request_id=None
         self.maintenance_receipt_epoch=None; self.maintenance_receipt_state=None; self.maintenance_input_sent=False; self.maintenance_retry_at=None
-        self.priority_run=SingleAttempt(); self.priority_config=None; self.priority_active=False; self.sequence_run.stop('旧锁已解除'); self.maintenance_lease.close()
+        self.priority_run=SingleAttempt(); self.priority_active=False
+        if self.dispatch_kind=='sequence': self.sequence_run.pause('旧锁已由用户核查解除；等待显式继续')
+        if self.dispatch_kind=='priority' and self.priority_config and self.priority_paused_config:
+            self.priority_paused_reason='旧锁已由用户核查解除；等待显式继续'
+        elif self.dispatch_kind=='sequence' and self.sequence_paused_config:
+            self.sequence_paused_reason='旧锁已由用户核查解除；等待显式继续'
+        self.priority_input_sent=False; self.priority_retry_at=None; self.maintenance_lease.close()
         self.maintenance_status.setText('旧尝试已由用户手动核查并解除；未推断成功')
         self.sync_dispatch_toggle()
     def toggle_observation(self):
@@ -1791,7 +1960,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
     def stop_observation(self):
         if self.observer is None: return
         self.stop_maintenance('AP 观察停止')
-        self.stop_priority('AP 观察停止')
+        self.pause_priority('AP 观察停止')
         if self.protection and self.protection.started: self.protection.observe_frame(None,None,False)
         self.observer.stop()
         self.latest_fields=None
@@ -1926,27 +2095,135 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 self.maintenance_active=False
                 self.maintenance_status.setText('增益维护已锁定：本次输入结果未知，持久锁保留；需人工核查')
     def update_priority_combat_lifecycle(self,fields):
-        if not isinstance(fields,dict): return
+        if not isinstance(fields,dict): return True
         frame=fields.get('采集帧身份')
         session=frame.get('session') if isinstance(frame,dict) else None
         combat=fields.get('战斗')
-        if combat not in (0,1) or type(combat) is not int: return
-        if type(session) is not int: return
+        if type(session) is not int: return True
         if self.priority_combat_session is not None and session!=self.priority_combat_session:
-            self.stop_priority('AP 会话变化')
-            self.priority_status.setText('优先级派发已停止：AP 会话变化，轮次和施法身份需重新确认')
-            return
+            self.priority_combat_session=session
+            self.priority_combat_state=None
+            # 会话重建会令目标代次重新计数；会话变化本身不证明目标变化。
+            self.priority_target_generation=None
+            self.priority_target_rebase_pending=True
+            if self.dispatch_kind=='priority':
+                self.priority_trigger_policy.invalidate_combat_context()
+                unresolved=(self.priority_run.attempted or self.maintenance_journal.exists())
+                if unresolved:
+                    if self.priority_group_run is not None: self.priority_group_run.require_session_review(fields)
+                    self.pause_priority('AP 会话变化；输入尝试保留待人工核查')
+                    self.priority_status.setText('优先级派发已暂停：AP 会话变化且存在未决尝试；核查后可继续原步骤')
+                    return False
+                if self.priority_group_run is not None:
+                    self.priority_group_run.require_session_review(fields)
+                    self.pause_priority('AP 会话变化；技能组目标上下文待人工核查')
+                    self.priority_status.setText('优先级派发已暂停：AP 会话变化，技能组目标代次已重置；核查后才能继续')
+                    return False
+                if self.priority_active and self.priority_config:
+                    if not self.priority_run.arm_priority(self.priority_config[2],self.priority_config[0]):
+                        self.pause_priority('AP 会话变化后无法重建当前候选')
+                        return False
+                    self.priority_receipt=ReceiptMatcher(); self.priority_request_id=uuid.uuid4().hex
+                    self.priority_receipt_epoch=None; self.priority_receipt_state=None
+                    self.priority_input_sent=False; self.priority_retry_at=None
+                if self.priority_audit and not self.priority_audit.write('priority_observation_session_changed',
+                        session=session,note='仅重置观察流身份；保留运行意图、触发额度、成功历史和已保存方案'):
+                    self.pause_priority('AP 会话变化且审计日志不可用')
+                    return False
+                self.priority_status.setText('优先级派发：AP 会话已变化；策略历史保留，等待下一帧连续观察')
+                return False
+            return True
+        self.priority_combat_session=session
+        if combat not in (0,1) or type(combat) is not int: return True
         current=bool(combat)
         self.priority_usage_counts=reset_combat_usage_on_entry(
             self.priority_config[2] if self.priority_config else {},
             self.priority_usage_counts,self.priority_combat_state,current)
-        self.priority_combat_session=session
         self.priority_combat_state=current
+        return True
+
+    def observe_priority_target_generation(self,fields):
+        """只接受当前新鲜 Format 10 帧里的公开目标代次。"""
+        if not (self.priority_active or self.priority_paused_config is not None
+                or self.priority_run.attempted or self.maintenance_journal.exists()):
+            return False
+        if not isinstance(fields,dict): return False
+        frame=fields.get('采集帧身份')
+        if not isinstance(frame,dict): return False
+        session=frame.get('session'); stamp=frame.get('observed_at')
+        generation=fields.get('目标代次')
+        now=time.monotonic()
+        if (type(session) is not int or session!=self.priority_combat_session
+                or type(stamp) not in (int,float) or not math.isfinite(stamp)
+                or now<stamp or now-stamp>.5
+                or type(generation) is not int or not 0<=generation<=0xFFFFFFFF):
+            return False
+        previous=self.priority_target_generation
+        self.priority_target_generation=generation
+        if previous is None:
+            if self.priority_target_rebase_pending:
+                # 仅重绑目标代次基线；旧组消费记录继续保留，避免把 AP 会话重建当作目标切换。
+                self.priority_group_consumed_target=generation
+                self.priority_target_rebase_pending=False
+            return False
+        if generation==previous: return False
+        self.priority_target_change_pending=generation
+        self.priority_group_consumed_target=reconcile_group_consumed_target(
+            self.priority_group_consumed,previous,generation)
+        if self.priority_audit and not self.priority_audit.write('priority_target_generation_changed',
+                previous=previous,current=generation,
+                note='仅接受同一 AP 会话内的新鲜公开代次；不将代次当作目标实体身份'):
+            self.pause_priority('目标变化已观察，但审计日志不可用')
+            self.priority_status.setText('优先级派发已暂停：目标变化审计日志不可用')
+        return True
+
+    def apply_priority_target_boundary(self):
+        """按原版 TargetChanged/ClearUsage 清空目标作用域历史；人工内置 CD 保留。"""
+        target=self.priority_target_change_pending
+        if target is None: return False
+        if self.priority_group_run is not None or self.priority_run.attempted or self.maintenance_journal.exists():
+            return False
+        class_token=self.priority_config[0] if isinstance(self.priority_config,tuple) and self.priority_config else None
+        self.priority_trigger_policy=TriggerPolicyState()
+        self.priority_pending_trigger=None
+        self.priority_usage_counts={}
+        if class_token:
+            self.cast_history.begin_runtime(class_token)
+        self.priority_group_consumed_target=target
+        self.priority_row_index=None
+        self.priority_retry_at=None
+        self.priority_last_block=None
+        self.priority_target_change_pending=None
+        if self.priority_active and self.priority_config:
+            candidate=SingleAttempt()
+            if not candidate.arm_priority(self.priority_config[2],self.priority_config[0]):
+                self.pause_priority('目标变化后无法重新建立优先级观察状态')
+                return True
+            self.priority_run=candidate
+            self.priority_receipt=ReceiptMatcher(); self.priority_request_id=uuid.uuid4().hex
+            self.priority_receipt_epoch=None; self.priority_receipt_state=None
+            self.priority_input_sent=False
+        if self.priority_audit and not self.priority_audit.write('priority_target_history_reconciled',
+                target_generation=target,history='触发额度、使用额度和精确成功已清；人工内置 CD 保留'):
+            self.pause_priority('目标变化历史已重置，但审计日志不可用')
+            self.priority_status.setText('优先级派发已暂停：目标变化历史重置后审计日志不可用')
+            return True
+        self.priority_status.setText('优先级派发：已确认目标代次变化；目标作用域历史已清，人工内置 CD 保留')
+        return True
+
     def tick_priority(self,fields,actions):
         if self.dispatch_kind!='priority': return
-        self.update_priority_combat_lifecycle(fields)
+        if not self.update_priority_combat_lifecycle(fields): return
+        if self.priority_active and self.priority_config and self.current_class is None:
+            self.priority_status.setText('优先级派发：实时职业身份未知；保留意图并等待有效公开身份')
+            return
         if self.priority_active and self.priority_config and self.current_class!=self.priority_config[0]:
-            self.stop_priority('实时职业身份变化或未知'); return
+            self.stop_priority('已确认的实时职业变化'); return
+        self.observe_priority_target_generation(fields)
+        if (self.priority_target_change_pending is not None and self.priority_group_run is None
+                and not self.priority_run.attempted and not self.maintenance_journal.exists()):
+            self.apply_priority_target_boundary()
+            return
         if self.priority_active:
             observed_at=time.monotonic()
             target_generation=fields.get('目标代次') if isinstance(fields,dict) else None
@@ -2043,6 +2320,13 @@ class Workbench(ProjectTransferActions,QMainWindow):
                             receipt=observed):
                         self.priority_active=False
                         self.priority_status.setText('优先级派发已锁定：回执已落盘，审计日志写入失败；停止后续输入')
+                        return
+                    if self.priority_target_change_pending is not None and self.priority_group_run is None:
+                        # 先落定当前精确回执，再清理目标作用域历史；未知结果仍留在持久锁中。
+                        self.priority_input_sent=False
+                        if not self.maintenance_journal.exists():
+                            self.priority_run=SingleAttempt()
+                            self.apply_priority_target_boundary()
                         return
                     self.priority_input_sent=False
                     can_continue=False
@@ -2195,6 +2479,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
                     self.priority_group_run=None; self.priority_group_index=None; self.priority_group_step_index=None
                     if isinstance(self.priority_pending_trigger,dict) and self.priority_pending_trigger.get('group') is True:
                         self.priority_pending_trigger=None
+                    if self.priority_target_change_pending is not None:
+                        self.priority_run=SingleAttempt()
+                        self.apply_priority_target_boundary()
+                        return
                     self.priority_run=SingleAttempt()
                     if not self.priority_run.arm_priority(priority_rows,self.priority_config[0]):
                         self.stop_priority(self.priority_run.reason); return
@@ -2204,6 +2492,11 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 elif group_status=='STOPPED':
                     self.stop_priority(group_report.get('reason','技能组已停止'))
                     self.priority_status.setText('优先级技能组已停止：'+group_report.get('reason','状态机停止')); return
+                elif group_status=='REVIEW_REQUIRED':
+                    self.priority_group_run.require_session_review(fields)
+                    self.pause_priority(group_report.get('reason','AP 会话变化；技能组目标上下文待人工核查'))
+                    self.priority_status.setText('优先级技能组已暂停：'+group_report.get('reason','目标上下文待人工核查'))
+                    return
                 else:
                     reason=group_report.get('reason','技能组状态未知')
                     if adopted_success or adopted_failure:
@@ -2246,8 +2539,11 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.priority_status.setText('优先级派发已锁定：结果日志写入失败；输入结果需人工核查')
     def tick_sequence(self,fields,actions):
         if self.dispatch_kind!='sequence': return
+        if self.priority_active and self.priority_config and self.current_class is None:
+            self.sequence_status.setText('列表循环：实时职业身份未知；保留进度并等待有效公开身份')
+            return
         if self.priority_active and self.priority_config and self.current_class!=self.priority_config[0]:
-            self.stop_priority('实时职业身份变化或未知'); return
+            self.stop_priority('已确认的实时职业变化'); return
         if self.priority_active:
             observed_at=time.monotonic()
             class_token=self.priority_config[0] if self.priority_config else None
@@ -2347,6 +2643,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
             adopted_failure=self.sequence_run.adopted_failure_count>adopted_failure_before
             if report['status']=='STOPPED':
                 self.stop_priority(report['reason']); self.sequence_status.setText('列表循环已停止：'+report['reason']); return
+            if report['status']=='REVIEW_REQUIRED':
+                self.pause_priority(report['reason'])
+                self.sequence_status.setText('列表循环已暂停：'+report['reason']+'；核查后可继续当前进度')
+                return
             if report['status']=='COMPLETED':
                 self.priority_active=False
                 if self.maintenance_lease: self.maintenance_lease.close()
@@ -2501,6 +2801,13 @@ class Workbench(ProjectTransferActions,QMainWindow):
         try: status,reason,fields=self.observer.events.get_nowait()
         except queue.Empty: self.sync_dispatch_toggle(); return
         self.latest_fields=fields if status=='OBSERVING' and isinstance(fields,dict) else None
+        if status not in ('VALID','OBSERVING') and self.priority_active:
+            pending=self.maintenance_journal.exists() or self.priority_run.attempted
+            waiting=('；未决输入仍保留待核查锁' if pending else '；运行历史未重置')
+            if self.dispatch_kind=='sequence':
+                self.sequence_status.setText('列表循环：观察暂不可用，运行意图保留'+waiting+'；恢复后重新校验')
+            else:
+                self.priority_status.setText('优先级派发：观察暂不可用，运行意图保留'+waiting+'；恢复后重新校验')
         control=fields.get('游戏派发控制') if isinstance(fields,dict) else None
         if self.protection:
             semi_key=(control.get('semi_key') if isinstance(control,dict) and control.get('quality')=='VALID'

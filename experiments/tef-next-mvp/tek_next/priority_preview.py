@@ -178,6 +178,9 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
             if isinstance(active_runner,ListLoopRun) and active_index==index:
                 # 预览克隆当前运行状态，展示正在执行的子步骤；只读副本不得推进实际运行器。
                 runner=copy.deepcopy(active_runner)
+                # 手动暂停仅阻止执行；只读预览仍展示保留的组步骤。会话待核查期间继续失败关闭。
+                if runner.phase=='PAUSED' and not runner.session_review_required:
+                    runner.phase='ARMED'
             else:
                 group_row=copy.deepcopy(row)
                 group_row['repeatCount']=1

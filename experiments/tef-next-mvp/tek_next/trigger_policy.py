@@ -11,9 +11,24 @@ class TriggerPolicyState:
         self.combat_consumed = {}
         self.combat_epoch = 0
         self.last_combat = None
+        self.combat_rebaseline = False
+
+    def invalidate_combat_context(self):
+        """丢弃断线前的战斗边界；保留已消费记录，等待新鲜脱战基线。"""
+        self.last_combat = None
+        self.combat_rebaseline = True
 
     def observe_combat(self, combat):
         if type(combat) is not bool:
+            return
+        if self.combat_rebaseline:
+            if combat is False:
+                self.combat_epoch += 1
+                if self.combat_epoch < 1:
+                    self.combat_epoch = 1
+                self.last_combat = False
+                self.combat_rebaseline = False
+            # 断线后的首个 TRUE 不能证明与旧战斗的边界；保持 UNKNOWN。
             return
         if self.last_combat is True and combat is False:
             self.combat_epoch += 1
@@ -26,6 +41,8 @@ class TriggerPolicyState:
             return True, ""
         if trigger == "combat":
             self.observe_combat(combat)
+            if self.combat_rebaseline:
+                return None, "观察会话变化；等待公开脱战基线后确认每战斗额度"
             if strategy_result is None:
                 return None, "触发策略条件未知；保持当前额度状态"
             if strategy_result is False:

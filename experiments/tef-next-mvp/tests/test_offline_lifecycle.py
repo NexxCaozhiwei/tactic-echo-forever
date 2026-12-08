@@ -17,6 +17,8 @@ def test_suspend_preserves_intent_and_edit_invalidates_attempt():
     run=OfflineLifecycle(); run.start(); attempt=run.offer(10157); run.sent(attempt,str(attempt.request))
     run.suspend('状态未知'); assert run.intent and run.offer(10220) is None
     run.edit(); assert not run.intent and not run.receipt(attempt,True,str(attempt.request))
+    assert not run.start() and run.pending_review is not None
+    assert run.manual_review_recover(confirmed=True)
     run.start(); replacement=run.offer(10157)
     assert replacement.generation!=attempt.generation and replacement!=attempt
 
@@ -79,7 +81,9 @@ def test_duplicate_guid_and_identity_capacity_fail_closed():
 
 def test_reload_creates_new_session_and_rejects_old_identity():
     run=OfflineLifecycle(); run.start(); old=run.offer(10157); assert run.sent(old,'cast')
-    run.reload(); run.start(); new=run.offer(10157)
+    run.reload(); assert not run.start() and run.pending_review is not None
+    assert run.manual_review_recover(confirmed=True)
+    run.start(); new=run.offer(10157)
     assert new.session==old.session+1 and run.sent(new,'cast')
     assert not run.receipt(old,True,'cast') and run.receipt(new,True,'cast')
 
@@ -201,3 +205,150 @@ def test_queue_requires_actual_next_step_and_known_window():
     origin=run.offer(205); run.sent(origin,'origin')
     assert not run.reserve_queue(origin,1,205,window_open=True)
     assert not run.reserve_queue(origin,2,143,window_open=None)
+
+
+def test_lifecycle_replay_separates_pause_save_stop_and_reset_histories():
+    run=OfflineLifecycle()
+    assert run.set_sequence([{'spellID':10157},{'spellID':10220}])
+    run.saved_plan_identity='MAGE:single'; run.draft_plan_identity='draft-1'
+    assert run.start(config_identity='MAGE:single')
+    key=('entry','MAGE','single',1)
+    run.policy.records[key]={'consumed':True}
+    run.usage.combat_used.add('row-1')
+    run.usage.targets['GUID:target-1']={'row-2'}
+    run.cooldowns.record(10157,'external-cast',10.0)
+    run.successes.add(10157)
+    run.group_consumed=True
+    assert run.begin_group([{'spellID':10157},{'spellID':10220}],2)
+    run.group['step_index']=2
+
+    snapshots=run.replay([
+        {'operation':'pause'},
+        {'operation':'resume','plan':'MAGE:single','observation_valid':True},
+        {'operation':'save','plan':'MAGE:single','changed':False},
+    ])
+    assert snapshots[0]['intent'] and snapshots[0]['group']['step_index']==2
+    assert snapshots[0]['trigger_records']=={key:{'consumed':True}}
+    assert snapshots[0]['group_consumed'] is False
+    assert snapshots[1]['usage_combat']=={'row-1'} and snapshots[1]['strategy_successes']=={10157}
+    assert snapshots[2]['blocked']=='PLAN_SAVE_PAUSED' and snapshots[2]['observation_status']=='PAUSED'
+    assert snapshots[2]['saved_plan_identity']=='MAGE:single' and snapshots[2]['draft_plan_identity'] is None
+    assert snapshots[2]['group'] is None and snapshots[2]['index']==1
+    assert snapshots[2]['trigger_records']=={key:{'consumed':True}}
+    assert snapshots[2]['internal_cooldowns']=={10157:10.0}
+    assert run.offer(10157) is None
+    assert run.resume('MAGE:single',observation_valid=True)
+
+    run.stop(restore_group=True)
+    stopped=run.snapshot()
+    assert not stopped['intent'] and stopped['trigger_records']=={key:{'consumed':True}}
+    assert stopped['usage_combat']=={'row-1'} and stopped['strategy_successes']=={10157}
+    assert stopped['internal_cooldowns']=={10157:10.0}
+    assert run.start(config_identity='MAGE:single')
+    assert run.policy.records=={} and run.usage.combat_used==set() and run.successes==set()
+    assert run.cooldowns.times=={10157:10.0}
+
+    run.policy.records[key]={'consumed':True}; run.usage.combat_used.add('row-1'); run.successes.add(10157)
+    assert run.reset()
+    assert not run.intent and run.index==1 and run.policy.records=={}
+    assert run.usage.combat_used==set() and run.successes==set()
+    assert run.cooldowns.times=={10157:10.0}
+
+
+def test_prepared_attempt_can_be_retired_but_uncertain_input_requires_manual_review():
+    run=OfflineLifecycle(); assert run.set_sequence([{'spellID':10157}]); assert run.start()
+    prepared=run.offer(10157)
+    assert prepared and run.snapshot()['input_call_state']=='PREPARED'
+    assert run.pause('用户暂停') and run.pending_review is None
+    assert run.pending is None and run.intent and run.resume(observation_valid=True)
+
+    attempt=run.offer(10157)
+    assert attempt and run.mark_input_calling(attempt)
+    assert run.mark_input_unknown(attempt)
+    assert run.invalidate_client('AP 暂时失效')
+    review=run.pending_review
+    assert review and review['identity']==attempt and review['outcome']=='UNKNOWN'
+    assert run.intent and run.blocked=='PENDING_MANUAL_REVIEW'
+    assert not run.resume(observation_valid=True)
+    assert not run.manual_review_recover(confirmed=False)
+    assert run.manual_review_recover(confirmed=True)
+    assert run.snapshot()['manual_review_history'][-1]['outcome']=='MANUALLY_REVIEWED_NO_SUCCESS_INFERRED'
+    assert run.strategy_succeeded(10157) is False and run.index==1
+    assert run.resume(observation_valid=True)
+    replacement=run.offer(10157)
+    assert replacement and replacement!=attempt
+
+
+def test_target_boundary_clears_usage_policy_success_but_keeps_manual_cooldown():
+    run=OfflineLifecycle(); assert run.set_sequence([{'spellID':10157}]); assert run.start()
+    run.policy.records['edge']={'consumed':True}
+    run.usage.combat_used.add('row-1'); run.usage.targets['GUID:old']={'row-2'}
+    run.successes.add(10157); run.cooldowns.record(10157,'cast-1',20.0)
+    run.target_changed(False,True,'GUID:new')
+    assert run.blocked=='RUNTIME_TARGET_CHANGED' and run.intent
+    assert run.policy.records=={} and run.usage.combat_used==set() and run.usage.targets=={}
+    assert run.successes==set() and run.cooldowns.times=={10157:20.0}
+    assert run.resume(observation_valid=True)
+
+    run.policy.records['edge']={'consumed':True}; run.usage.combat_used.add('row-1'); run.successes.add(10157)
+    attempt=run.offer(10157); assert attempt and run.mark_input_calling(attempt)
+    assert run.sent(attempt,'target-cast')
+    run.target_changed(False,False,'GUID:next')
+    assert not run.target_reconciled()  # 精确回执未到，不能结算目标边界
+    assert run.receipt(attempt,True,'target-cast',30.0)
+    assert run.target_reconciled()
+    assert run.policy.records=={} and run.usage.combat_used==set() and run.successes==set()
+    assert run.cooldowns.times=={10157:30.0}
+
+
+def test_ap_disconnect_resume_keeps_intent_identity_and_runtime_history():
+    run=OfflineLifecycle(); assert run.set_sequence([{'spellID':10157}])
+    assert run.start(config_identity='MAGE:single')
+    run.policy.records['edge']={'consumed':True}
+    run.usage.combat_used.add('row-1'); run.successes.add(10157)
+    run.cooldowns.record(10157,'cast-1',10.0)
+    before=run.snapshot()
+
+    assert run.invalidate_client('AP_DISCONNECTED')
+    disconnected=run.snapshot()
+    assert disconnected['intent'] is True and disconnected['observation_status']=='INVALID'
+    assert disconnected['plan_identity']=='MAGE:single'
+    assert disconnected['trigger_records']==before['trigger_records']
+    assert disconnected['usage_combat']==before['usage_combat']
+    assert disconnected['strategy_successes']==before['strategy_successes']
+    assert disconnected['internal_cooldowns']==before['internal_cooldowns']
+    assert run.resume('MAGE:single',observation_valid=True)
+    resumed=run.snapshot()
+    assert resumed['intent'] is True and resumed['observation_status']=='VALID'
+    assert resumed['trigger_records']==before['trigger_records']
+    assert resumed['usage_combat']==before['usage_combat']
+    assert resumed['strategy_successes']==before['strategy_successes']
+
+
+def test_edit_tracks_draft_identity_and_explicit_stop_restores_group_parent():
+    run=OfflineLifecycle(); assert run.set_sequence([{'spellID':10157},{'spellID':10220}])
+    run.saved_plan_identity='MAGE:single'; run.active_plan_identity='MAGE:single'
+    assert run.start(config_identity='MAGE:single')
+    run.policy.records['edge']={'consumed':True}; run.successes.add(10157)
+    run.cooldowns.record(10157,'manual-cast',10.0)
+    assert run.begin_group([{'spellID':10157},{'spellID':10220}],2)
+    run.group['step_index']=2
+
+    run.stop()
+    stopped=run.snapshot()
+    assert not stopped['intent'] and stopped['group'] is None
+    assert stopped['index']==1 and stopped['trigger_records']=={'edge':{'consumed':True}}
+    assert stopped['strategy_successes']=={10157}
+    assert stopped['group_consumed'] is False
+    assert stopped['internal_cooldowns']=={10157:10.0}
+
+    run.edit('MAGE:single:draft-2')
+    edited=run.snapshot()
+    assert edited['saved_plan_identity']=='MAGE:single'
+    assert edited['draft_plan_identity']=='MAGE:single:draft-2'
+    assert edited['trigger_records']=={} and edited['strategy_successes']==set()
+    assert edited['internal_cooldowns']=={10157:10.0}
+    run.save_plan('MAGE:single',changed=True)
+    saved=run.snapshot()
+    assert saved['saved_plan_identity']=='MAGE:single' and saved['draft_plan_identity'] is None
+    assert saved['plan_identity']=='MAGE:single' and saved['blocked']=='PLAN_SAVE_PAUSED'

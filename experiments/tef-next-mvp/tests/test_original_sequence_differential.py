@@ -37,6 +37,9 @@ def test_fixed_sequence_events_match_original():
     original.Handle(original,original.generation,'UNIT_SPELLCAST_SENT','player','paused-1',205)
     original.Pause(original); run.suspend('临时阻断')
     assert original.generation==run.generation
+    # 原版接受普通 Engine Resume；实验版在已看到起手但缺少终态时要求人工核查。
+    assert not run.start() and run.pending_review is not None
+    assert run.manual_review_recover(confirmed=True)
     original.Resume(original); run.start()
     assert original.generation==run.generation
     original.Handle(original,original.generation,'UNIT_SPELLCAST_SUCCEEDED','player','paused-1',205)
@@ -138,7 +141,10 @@ def test_attack_activation_is_not_a_spell_receipt():
     original.Handle(original,original.generation,'UNIT_SPELLCAST_SUCCEEDED','player','attack-1',6603)
     attempt=run.offer(6603); assert run.sent(attempt,'attack-1') and not run.receipt(attempt,True,'attack-1')
     assert original.index==run.index==1
-    run.suspend('模拟撤销请求'); run.start()
+    run.suspend('模拟撤销请求')
+    assert not run.start() and run.pending_review is not None
+    assert run.manual_review_recover(confirmed=True)
+    run.start()
     original.Pause(original); original.Resume(original)
     assert original.ConfirmAttackEnabled(original,original.generation,original.index,original.receiptSerial or 0)
     assert run.confirm_attack(run.generation,run.index,run.receipt_serial,True)

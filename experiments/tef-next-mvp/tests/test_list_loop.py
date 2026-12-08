@@ -250,7 +250,29 @@ def test_target_loop_uses_target_generation_and_session_change_fail_closed():
     fields = frame(now, [action(101)])
     assert candidate(run, fields, now)["status"] == "CANDIDATE"
     fields = frame(now + .1, [action(101)], session=4)
-    assert candidate(run, fields, now + .1)["status"] == "STOPPED"
+    session_change=candidate(run, fields, now + .1)
+    assert session_change["status"] == "UNKNOWN"
+    assert run.phase == "ARMED" and run.index == 1
+
+
+def test_session_review_requires_fresh_frame_and_explicit_acknowledgement():
+    now=time.monotonic()
+    run=ListLoopRun(); assert run.arm({1:{"spellID":101}},"target")
+    initial=frame(now,[action(101)],session=3,tick=1)
+    assert candidate(run,initial,now)["status"]=="CANDIDATE"
+    changed=frame(now+.1,[action(101)],session=4,tick=2)
+    report=candidate(run,changed,now+.1)
+    assert report["status"]=="REVIEW_REQUIRED"
+    assert run.phase=="PAUSED" and run.session_review_required and run.index==1
+    assert not run.resume(changed)
+    stale=dict(changed)
+    stale["采集帧身份"]={**changed["采集帧身份"],"observed_at":time.monotonic()-1}
+    assert not run.resume(stale,acknowledge_session_change=True)
+    assert run.session_review_required and run.phase=="PAUSED"
+    fresh=frame(time.monotonic(),[action(101)],session=4,tick=3)
+    assert run.resume(fresh,acknowledge_session_change=True)
+    assert run.phase=="ARMED" and not run.session_review_required
+    assert run.session==4 and run.index==1
 
 
 def test_single_attempt_can_be_bound_to_one_fixed_list_step():
