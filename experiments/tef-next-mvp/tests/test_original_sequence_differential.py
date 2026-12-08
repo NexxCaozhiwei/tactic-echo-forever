@@ -64,6 +64,58 @@ def test_repeated_step_counts_and_completion_match_original():
         assert run.receipt(identity,True,str(identity.request))
         assert original.index==run.index and original.stepCasts==run.step_casts and original.completed is run.completed
 
+
+def test_manual_success_and_exact_strategy_success_keep_separate_original_histories():
+    lua,tef=original_environment()
+    lua.globals().clock=10.0
+    tef.APL.State.Time=lua.eval('function() return clock end')
+    original=tef.Engine.New(tef.StandardConfig or tef.Config)
+    original.classToken='MAGE'; original.scene='single'
+    original.db.apl=lua.eval("{custom={MAGE={single={{spellID=205,strategies={{mode='use',conditions={{kind='internalCooldown',threshold=5}}}}}}}}}")
+    original.Start(original)
+    run=OfflineLifecycle(); assert run.set_sequence([{'spellID':205,'repeatCount':1}]); run.start()
+    assert original.UsesInternalCooldown(original,205)
+
+    # 原版 Bootstrap 在派发状态机之前观察玩家成功；这只更新人工内置 CD。
+    original.ObserveInternalCooldownSuccess(original,'player','manual-cast',205)
+    run.observe_spell_success('player',205,'manual-cast',True,10.0)
+    assert original.InternalCooldownReady(original,205,5) is False
+    assert original.StrategySucceeded(original,205) is False
+    offline=run.strategy_state([205],[(205,5)],10.0)
+    assert offline['internal_cooldown_ready'][(205,5)] is False and offline['succeeded'][205] is False
+
+    # 只有序列正式接纳的精确成功才进入 succeeded 历史。
+    lua.globals().clock=11.0
+    original.MarkStrategySuccess(original,205,'accepted-cast')
+    attempt=run.offer(205); assert attempt and run.sent(attempt,'accepted-cast')
+    assert run.receipt(attempt,True,'accepted-cast',11.0)
+    assert original.StrategySucceeded(original,205) is True
+    offline=run.strategy_state([205],[(205,5)],11.0)
+    assert offline['succeeded'][205] is True and offline['internal_cooldown_ready'][(205,5)] is False
+    lua.globals().clock=12.0
+    original.Pause(original)
+    run.suspend('暂停期间保留运行历史')
+    assert original.StrategySucceeded(original,205) is True
+    original.Resume(original)
+    assert run.start()
+    assert original.InternalCooldownReady(original,205,5) is False
+    assert run.strategy_state([205],[(205,5)],12.0)['internal_cooldown_ready'][(205,5)] is False
+
+    # Engine:Start 与 Reset 调用 ClearUsage：清精确 succeeded，保留独立的内置 CD 时间。
+    original.Start(original)
+    run.stop(); assert run.start()
+    assert original.StrategySucceeded(original,205) is False
+    assert run.strategy_succeeded(205) is False
+    assert original.InternalCooldownReady(original,205,5) is False
+    assert run.strategy_state([205],[(205,5)],12.0)['internal_cooldown_ready'][(205,5)] is False
+    original.MarkStrategySuccess(original,205,'second-run-cast')
+    original.Reset(original)
+    run.edit()
+    assert original.StrategySucceeded(original,205) is False
+    assert run.strategy_succeeded(205) is False
+    assert original.InternalCooldownReady(original,205,5) is False
+    assert run.strategy_state([205],[(205,5)],12.0)['internal_cooldown_ready'][(205,5)] is False
+
 def test_priority_success_does_not_advance_fixed_sequence():
     lua,tef=original_environment()
     original=tef.Engine.New(tef.StandardConfig); original.Start(original)

@@ -296,6 +296,41 @@ def test_spell_scope_shares_consumption_and_readonly_never_rearms(original):
     custom.ObservePolicy(custom,engine,row2,lua.table_from({'readOnly':True}),1); model.observe_edge(key,False,read_only=True)
     assert custom.PolicyAllowed(custom,engine,row2,False)[0] is model.allowed(key,'edge',10157) is False
 
+
+def test_original_policy_record_scope_matches_class_scene_source_and_row_identity(original):
+    lua,custom=original; tef=lua.globals().tef_test
+    tef.Recommendation=lua.eval('{source="manual",BaseSource=function(self) return self.source end}')
+    engine=lua.eval('{classToken="MAGE",scene="single",policyRecords={},policyRecordCount=0}')
+    behavior=lua.table_from({'trigger':'combat','scope':'spell'})
+    row1=lua.table_from({'spellID':10157,'behavior':behavior})
+    row2=lua.table_from({'spellID':10157,'behavior':behavior})
+    custom.PolicyRecord(custom,engine,row1,True)
+    first=lua.eval('function(t) local key=next(t); return key end')(engine.policyRecords)
+    assert first=='manual:MAGE:single:10157:combat'
+    custom.PolicyRecord(custom,engine,row2,True)
+    assert engine.policyRecordCount==1
+
+    engine.scene='multi'
+    custom.PolicyRecord(custom,engine,row2,True)
+    second=lua.eval('function(t,first) local key=next(t); if key==first then key=next(t,key) end; return key end')(engine.policyRecords,first)
+    assert second=='manual:MAGE:multi:10157:combat'
+    engine.scene='single'; engine.classToken='PALADIN'
+    custom.PolicyRecord(custom,engine,row2,True)
+    assert engine.policyRecords['manual:PALADIN:single:10157:combat'] is not None
+    tef.Recommendation.source='apl'
+    engine.classToken='MAGE'
+    custom.PolicyRecord(custom,engine,row2,True)
+    assert engine.policyRecords['apl:MAGE:single:10157:combat'] is not None
+
+    # 条目范围按稳定源行身份区分；相同行号不参与原版 key。
+    engine.policyRecords=lua.table(); engine.policyRecordCount=0
+    custom.PolicyIdentities[row1]=lua.table_from({'source':'row-a'})
+    custom.PolicyIdentities[row2]=lua.table_from({'source':'row-b'})
+    row1.behavior=lua.table_from({'trigger':'edge','scope':'entry'})
+    row2.behavior=row1.behavior
+    custom.PolicyRecord(custom,engine,row1,True); custom.PolicyRecord(custom,engine,row2,True)
+    assert engine.policyRecordCount==2
+
 def test_policy_capacity_and_unknown_target_match_original(original):
     lua,custom=original
     engine=lua.eval('{policyRecordCount=256,UsageTargetIdentity=function(self) return self.target end}')

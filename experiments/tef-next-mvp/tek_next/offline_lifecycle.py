@@ -100,7 +100,10 @@ class OfflinePolicy:
         self.combat=combat if type(combat) is bool else None
     @staticmethod
     def key(entry,scope,source,class_token,scene,spell_id,trigger):
-        return ('spell',source,class_token,scene,spell_id,trigger) if scope=='spell' else ('entry',entry)
+        # 原版按技能共享额度仍被 source/class/scene 隔离；条目额度使用稳定条目身份，
+        # 同一行号在另一方案或来源中不得继承历史。
+        return (('spell',source,class_token,scene,spell_id,trigger) if scope=='spell'
+                else ('entry',source,class_token,scene,entry,trigger))
     def allowed(self,key,trigger,spell_id,live_combat=None,target=None,progress=None):
         if trigger=='continuous': return True
         if spell_id==6603: return None
@@ -225,6 +228,10 @@ class OfflineLifecycle:
         if len(self.successes)>=128: self.success_saturated=True
         else: self.successes.add(spell_id)
 
+    def observe_spell_success(self,unit,spell_id,guid,uses_cooldown,now,*,retired=False,failed=False):
+        """记录人工或外部公开成功的内置 CD 时间，不将它计作已接受的策略成功。"""
+        self.cooldowns.observe(unit,spell_id,guid,uses_cooldown,now,retired=retired,failed=failed)
+
     def _retire_pending(self):
         if self.cast_guid is not None: self._retire_guid(self.cast_guid)
         self.pending=None; self.started=False; self.cast_guid=None; self.pending_policy=None; self.pending_usage=None
@@ -259,8 +266,15 @@ class OfflineLifecycle:
 
     def start(self,manual=True):
         if self.identity_saturated: self.intent=False; return False
-        if not self.intent: self.maintenance.done.clear()
-        if not self.intent or self.blocked is not None: self.generation+=1
+        fresh_start=not self.intent or self.completed
+        if fresh_start:
+            self.maintenance.done.clear()
+            # 与原版 Engine:Start/ClearUsage 一致：额度及精确 succeeded 清空，独立内置 CD 历史保留。
+            self.policy=OfflinePolicy(); self.usage=OfflineUsage(); self.usage_progress=None
+            self.successes.clear(); self.success_saturated=False
+            if self.steps:
+                self.index=1; self.step_casts=0; self.completed=False
+        if fresh_start or self.blocked is not None: self.generation+=1
         if self.completed: self.completed=False; self.index=1; self.step_casts=0
         self.intent=True; self.blocked=None; self.manual_intent=manual is True; return True
 

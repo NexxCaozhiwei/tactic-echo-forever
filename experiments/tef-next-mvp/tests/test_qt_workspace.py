@@ -1,4 +1,5 @@
 import json
+import copy
 import os
 import sys
 from pathlib import Path
@@ -146,6 +147,7 @@ def test_priority_success_receipt_reassesses_on_formal_sample_interval(app,tmp_p
         def resolve(self,*args): return True
         def exists(self): return False
     w=Workbench(tmp_path,observe=False)
+    w.current_class='MAGE'; w.cast_history.begin_runtime('MAGE')
     rows={1:{'spellID':10157}}
     saved={'selectedPlans':{'apl':'single'},'enabledPlans':{'apl':{'single':True}},
            'apl':{'custom':{'MAGE':{'single':rows}}}}
@@ -342,6 +344,7 @@ def test_priority_failed_terminal_without_start_retries_same_top_candidate(app,t
             self.resolutions.append((request_id,status,receipt)); return True
     rows={1:{'spellID':101,'enabled':True},2:{'spellID':102,'enabled':True}}
     w=Workbench(tmp_path,observe=False)
+    w.current_class='PALADIN'
     saved={'selectedPlans':{'apl':'single'},'enabledPlans':{'apl':{'single':True}},
         'apl':{'custom':{'PALADIN':{'single':rows}}}}
     w.workspace.data=__import__('copy').deepcopy(saved); w.workspace.saved=__import__('copy').deepcopy(saved)
@@ -426,6 +429,35 @@ def test_internal_cooldown_spin_value_survives_save_and_reload(app,tmp_path):
     reloaded=Workspace(tmp_path/'workspace.json')
     row=reloaded.data['apl']['custom']['MAGE']['single'][1]
     assert row['strategies'][1]['conditions'][1]=={'kind':'internalCooldown','threshold':45.0}
+    w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
+
+
+def test_internal_cd_event_watchlist_covers_all_sources_of_only_the_live_class(app,tmp_path):
+    w=Workbench(tmp_path,observe=False)
+    def row(sid,threshold=None,group=None):
+        result={'spellID':sid}
+        if threshold is not None:
+            result['strategies']={1:{'mode':'use','conditions':{1:{'kind':'internalCooldown','threshold':threshold}}}}
+        if group is not None: result['group']=group
+        return result
+    w.workspace.saved={
+        'classProfiles':{
+            'MAGE:base':{'single':{1:row(10157,5)},'multi':{1:row(10220,group={'steps':{1:row(22783,3)}})}},
+            'PALADIN:base':{'single':{1:row(20271,4)}},
+        },
+        'apl':{'custom':{'MAGE':{'third':{1:row(460939,8)},
+                                  'multi':{1:row(10937)}}}},
+        'maintenance':{'MAGE':{'rows':{1:row(14818,2)}},
+                       'PALADIN':{'rows':{1:row(19850,2)}}},
+    }
+    invalid=row(460940,1); invalid['invalid']='非法旧配置'
+    w.workspace.saved['classProfiles']['MAGE:base']['third']={1:invalid}
+    assert w._configured_internal_cooldown_spell_ids('MAGE')=={10157,22783,460939,14818}
+    assert w._configured_internal_cooldown_spell_ids('PALADIN')=={20271,19850}
+    refreshed=copy.deepcopy(w.workspace.saved)
+    refreshed['maintenance']['MAGE']['rows'][2]=row(400670,1)
+    w.workspace.saved=refreshed
+    assert w._configured_internal_cooldown_spell_ids('MAGE')=={10157,22783,460939,14818,400670}
     w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
 
 def test_unavailable_skip_option_is_disabled_for_apl_priority_rows(app,tmp_path):
@@ -721,6 +753,7 @@ def test_list_loop_exact_success_receipt_advances_once_and_keeps_run_armed(app,t
         def resolve(self,*args): return True
         def exists(self): return False
     w=Workbench(tmp_path,observe=False)
+    w.current_class='MAGE'; w.cast_history.begin_runtime('MAGE')
     rows={1:{'spellID':101},2:{'spellID':202}}
     assert w.sequence_run.arm(rows,'normal')
     w.dispatch_kind='sequence'; w.priority_active=True
@@ -1159,6 +1192,7 @@ def test_qt_priority_continues_only_after_exact_cast_terminal(app,tmp_path,monke
     protection=Protection(); current_epoch=[1]; protection.guard.epoch=lambda:current_epoch[0]; monkeypatch.setattr(module,'InputProtection',lambda:protection)
     monkeypatch.setattr(module,'MaintenanceLease',Lease); monkeypatch.setattr(module,'PendingJournal',Journal)
     w=Workbench(tmp_path,observe=False)
+    w.current_class='PALADIN'
     stamp=time.monotonic(); rows={1:{'spellID':20271,'enabled':True,'behavior':{'trigger':trigger}}}
     if trigger=='edge': rows[1]['strategies']={1:{'mode':'use','conditions':{1:{'kind':'combat','value':False}}}}
     w.workspace.data={'apl':{'custom':{'PALADIN':{'single':rows}}},'enabledPlans':{'apl':{'single':True}},'selectedPlans':{'apl':'single'}}
@@ -1188,9 +1222,9 @@ def test_qt_priority_continues_only_after_exact_cast_terminal(app,tmp_path,monke
         assert w.maintenance_journal.resolved==(['SUCCEEDED'] if terminal_kind==8 else ['FAILED'])
         assert w.priority_usage_counts=={}
         if trigger=='edge':
-            assert (('priority',1) in w.priority_trigger_policy.consumed) is (terminal_kind==8)
+            assert (('priority','PALADIN','single','apl',1) in w.priority_trigger_policy.consumed) is (terminal_kind==8)
         else:
-            assert w.priority_trigger_policy.combat_consumed.get(('priority',1))==(1 if terminal_kind==8 else None)
+            assert w.priority_trigger_policy.combat_consumed.get(('priority','PALADIN','single','apl',1))==(1 if terminal_kind==8 else None)
     else:
         assert not w.priority_active and w.priority_run.phase=='LOCKED'
         assert not w.priority_input_sent and w.priority_receipt.state=='AMBIGUOUS'
@@ -1260,6 +1294,7 @@ def test_qt_priority_executes_skill_group_steps_under_exact_receipts(app,tmp_pat
     protection=Protection(); monkeypatch.setattr(module,'InputProtection',lambda:protection)
     monkeypatch.setattr(module,'MaintenanceLease',Lease); monkeypatch.setattr(module,'PendingJournal',Journal)
     w=Workbench(tmp_path,observe=False)
+    w.current_class='MAGE'
     stamp=time.monotonic()
     group={'name':'两步组','rounds':1,'steps':{1:{'spellID':101},2:{'spellID':202}},
            'maintain':False,'adoptCurrentCast':False,'exit':'next'}
@@ -1299,7 +1334,7 @@ def test_qt_priority_executes_skill_group_steps_under_exact_receipts(app,tmp_pat
     fields['施法事件观察']={'序号':8,'事件':[started,terminal,started_second,terminal_second],'身份版本':2}
     w.tick_priority(fields,actions)
     assert w.priority_group_run is None
-    assert ('priority',1) in w.priority_trigger_policy.consumed
+    assert ('priority','MAGE','single','apl',1) in w.priority_trigger_policy.consumed
     assert w.priority_usage_counts=={}
     w.stop_priority('测试完成'); w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
 
@@ -1334,6 +1369,7 @@ def test_qt_priority_group_adopts_matching_cast_and_consumes_parent_trigger(app,
     protection=Protection(); monkeypatch.setattr(module,'InputProtection',lambda:protection)
     monkeypatch.setattr(module,'MaintenanceLease',Lease); monkeypatch.setattr(module,'PendingJournal',Journal)
     w=Workbench(tmp_path,observe=False); stamp=time.monotonic()
+    w.current_class='MAGE'
     group={'name':'沿用首步','rounds':1,'steps':{1:{'spellID':101},2:{'spellID':202}},
            'maintain':False,'adoptCurrentCast':True,'exit':'next'}
     rows={1:{'spellID':101,'group':group,'repeatCount':1,'behavior':{'trigger':'edge'},
@@ -1353,7 +1389,7 @@ def test_qt_priority_group_adopts_matching_cast_and_consumes_parent_trigger(app,
     w.arm_priority_once(); w.tick_priority(fields,actions)
     assert protection.dispatcher.sent==[]
     assert w.priority_group_run is not None and w.priority_group_run.group_run['adopted_cast']['cast_token']==71, w.priority_status.text()
-    assert ('priority',1) not in w.priority_trigger_policy.consumed
+    assert ('priority','MAGE','single','apl',1) not in w.priority_trigger_policy.consumed
 
     terminal={'序号':6,'类型':8,'技能ID':101,'施法身份':71}
     stamp2=time.monotonic()
@@ -1363,7 +1399,7 @@ def test_qt_priority_group_adopts_matching_cast_and_consumes_parent_trigger(app,
     w.tick_priority(fields,actions)
     assert protection.dispatcher.sent==[]
     assert w.priority_group_step_index==2
-    assert ('priority',1) not in w.priority_trigger_policy.consumed
+    assert ('priority','MAGE','single','apl',1) not in w.priority_trigger_policy.consumed
     w.priority_retry_at=None
     w.tick_priority(fields,actions)
     assert len(protection.dispatcher.sent)==1, w.priority_status.text()
@@ -1382,7 +1418,7 @@ def test_qt_priority_group_adopts_matching_cast_and_consumes_parent_trigger(app,
     w.cast_history.observe(fields,stamp4); w.observer.latest=('OBSERVING','ok',fields)
     w.tick_priority(fields,actions)
     assert w.priority_group_run is None
-    assert ('priority',1) in w.priority_trigger_policy.consumed
+    assert ('priority','MAGE','single','apl',1) in w.priority_trigger_policy.consumed
     assert w.priority_pending_trigger is None
     w.stop_priority('测试完成'); w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
 

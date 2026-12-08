@@ -1,5 +1,11 @@
 # TEF Next 实验技术路线汇总
 
+## 2026-12-08 策略历史与触发额度
+
+已对照原版 `Custom.lua`、`SequenceUsage.lua` 与 `Sequence.lua`：连续策略不消费历史；边沿只在精确成功后消费、运行时明确 FALSE 才重新武装；每战斗额度遇到 UNKNOWN 不变；固定列表的重复数／使用额度与普通 APL 分离。人工内置 CD 的成功时间独立于 `succeeded`，`Start`／`Reset` 清空额度与精确成功，却保留内置 CD 时间。实验版现将来源、职业和方案纳入触发键，只有被 `ReceiptMatcher` 接受的运行成功更新 `succeeded`，并在完成列表后重新启动时清理额度。
+
+Format 10 未提供可用于实机每目标额度的精确目标身份；界面和运行求值返回 UNKNOWN。行号仅在不可变运行方案范围内使用；配置变更先停止旧运行。详细对照、有限支持项和证据见[策略历史与触发额度等价记录](ORIGINAL_HISTORY_QUOTA_PARITY.md)。
+
 ## 2026-12-08 普通 APL 原版语义
 
 普通 APL 以正式版 `APL/Custom.lua` 的 `CleanRows/CleanStrategies/Sample/Check/Evaluate` 和 `APL/Engine.lua` 的采样、求值、轨迹职责为准。使用组是组内 AND 且所有使用组都要满足；跳过组只有整组为真才否决。真、假、未知保持三态，未知不等于假；较高行假或未知时仍按顺序检查低优先级，首个明确满足且通过默认技能资格的行是候选。`requireReady` 不构成原版普通 `Custom.Check` 的资格条件，只有显式 `cooldown` 策略是 APL 条件；派发前的显式冷却复核仍属于独立运行保护。

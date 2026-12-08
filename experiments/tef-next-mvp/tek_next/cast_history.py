@@ -1,5 +1,6 @@
 """公开成功事件的短期技能历史；人工施放与自动施放共用精确技能身份。"""
 import math
+from condition_capabilities import CLASS_TOKENS
 
 EVENT_RING_SIZE=8
 MAX_CAST_IDENTITIES=16
@@ -12,12 +13,51 @@ class CastHistory:
         self.session=None; self.sequence=None; self.tokens={}; self.last_success={}
         self.unknown_since=None; self.saturated=False; self.last_reason='等待 Format 10 施法历史'
         self.active_cast=None; self.active_cast_known=False
+        self.class_token=None; self.class_known=False
+        self.runtime_class=None; self.strategy_successes=set()
+        self.strategy_success_known=False; self.strategy_success_saturated=False
+
+    def begin_runtime(self,class_token):
+        """模拟原版 Engine:Start 的 ClearUsage；保留 AP 环形流位置以免重放旧事件。"""
+        if not isinstance(class_token,str) or not class_token:
+            self.runtime_class=None; self.strategy_success_known=False
+            self.strategy_successes=set(); self.strategy_success_saturated=False
+            self.last_reason='运行职业身份未知；成功历史不可用'
+            return False
+        self.runtime_class=class_token
+        self.strategy_successes=set(); self.strategy_success_saturated=False
+        self.strategy_success_known=True
+        # 原版 ClearUsage 不清除 strategySuccessTimes：人工内置 CD 跨暂停和新启动保留。
+        self.last_reason='本次运行的精确成功历史已清空；内置 CD 观察历史保留'
+        return True
+
+    def mark_strategy_success(self,class_token,spell_id):
+        """只接受经输入身份与 Format 10 成功回执精确匹配的技能历史。"""
+        if (not self.strategy_success_known or class_token!=self.runtime_class
+                or not self.class_known or self.class_token!=class_token
+                or type(spell_id) is not int or spell_id<=0):
+            return False
+        if spell_id in self.strategy_successes:
+            return True
+        if len(self.strategy_successes)>=MAX_TRACKED_SPELLS:
+            self.strategy_success_saturated=True
+            return False
+        self.strategy_successes.add(spell_id)
+        return True
+
+    def _reset_class_history(self,class_token,now,reason):
+        self.class_token=class_token; self.class_known=True
+        self.runtime_class=None; self.strategy_successes=set()
+        self.strategy_success_known=False; self.strategy_success_saturated=False
+        self.tokens={}; self.last_success={}; self.unknown_since=now; self.saturated=False
+        self.active_cast=None; self.active_cast_known=False
+        self.last_reason=reason
 
     def _unknown(self,now,reason):
         if self.unknown_since is None or now>self.unknown_since: self.unknown_since=now
         self.last_reason=reason
 
-    def observe(self,fields,now):
+    def observe(self,fields,now,tracked_spell_ids=None):
         if type(now) not in (int,float) or not math.isfinite(now): return False
         frame=fields.get('采集帧身份') if isinstance(fields,dict) else None
         events=fields.get('施法事件观察') if isinstance(fields,dict) else None
@@ -26,11 +66,33 @@ class CastHistory:
         session=frame.get('session'); sequence=events.get('序号'); entries=events.get('事件')
         if type(session) is not int or not 1<=session<=0xffffffff or type(sequence) is not int or not 0<=sequence<=0xffffffff or not isinstance(entries,(list,tuple)) or len(entries)>EVENT_RING_SIZE:
             self._unknown(now,'施法历史字段无效'); return False
+        tracked=(None if tracked_spell_ids is None else
+                 {sid for sid in tracked_spell_ids if type(sid) is int and sid>0})
+        profession=fields.get('职业')
+        observed_class=CLASS_TOKENS.get(profession) if type(profession) is int else None
         changed=self.session!=session
+        class_changed=False
         if changed:
             self.session=session; self.sequence=None; self.tokens={}; self.last_success={}; self.unknown_since=now; self.saturated=False
             self.active_cast=None; self.active_cast_known=False
+            self.class_token=observed_class; self.class_known=observed_class is not None
+            self.runtime_class=None; self.strategy_successes=set()
+            self.strategy_success_known=False; self.strategy_success_saturated=False
             self.last_reason='AP 会话刚建立；先等待一个完整人工内置 CD 窗口'
+        elif observed_class is None:
+            self.class_known=False
+            self._unknown(now,'当前职业身份未知；不能归属施法历史')
+        elif self.class_token is None:
+            self.class_token=observed_class; self.class_known=True
+        elif not self.class_known:
+            # UNKNOWN 期间可能跨过职业／角色切换；同职业恢复也不能证明历史仍属当前角色。
+            class_changed=True
+            self._reset_class_history(observed_class,now,'职业身份恢复；未知期间历史已隔离')
+        elif observed_class!=self.class_token:
+            class_changed=True
+            self._reset_class_history(observed_class,now,'公开职业身份变化；旧职业成功历史已隔离')
+        else:
+            self.class_known=True
         previous=self.sequence
         fresh=[]; ring=[]
         for event in entries:
@@ -64,7 +126,11 @@ class CastHistory:
             if not fresh or fresh[0][0]!=expected or fresh[-1][0]!=sequence or any(b[0]!=a[0]+1 for a,b in zip(fresh,fresh[1:])):
                 self._unknown(now,'施法事件环丢失记录；内置 CD 暂按未就绪处理')
                 continuity=False
-        if not continuity or not ring_complete:
+        if class_changed:
+            # 环形事件没有逐事件职业字段；跳过身份切换帧，避免把旧角色事件归给新职业。
+            self.active_cast=None; self.active_cast_known=False
+            replay=[]
+        elif not continuity or not ring_complete:
             self.active_cast=None; self.active_cast_known=False
             # 丢失跨帧记录后，只从当前完整的环形历史重建；环中没有起手或终态时保持未知。
             replay=ring if ring_complete else []
@@ -78,7 +144,7 @@ class CastHistory:
         cutoff=sequence-EVENT_RING_SIZE
         for old_token,(_,old_serial) in tuple(self.tokens.items()):
             if old_serial<=cutoff: self.tokens.pop(old_token,None)
-        for serial,kind,spell,token in fresh:
+        for serial,kind,spell,token in (() if class_changed else fresh):
             if kind!=8: continue
             if token is None:
                 self._unknown(now,'成功事件缺少 castGUID 令牌'); continue
@@ -90,7 +156,11 @@ class CastHistory:
                 self.saturated=True; self._unknown(now,'成功事件去重容量已耗尽'); continue
             if spell not in self.last_success and len(self.last_success)>=MAX_TRACKED_SPELLS:
                 self.saturated=True; self._unknown(now,'技能成功历史容量已耗尽'); continue
-            self.tokens[token]=(spell,serial); self.last_success[spell]=now
+            self.tokens[token]=(spell,serial)
+            if self.class_known and (tracked is None or spell in tracked):
+                self.last_success[spell]=now
+            elif not self.class_known:
+                self._unknown(now,'职业身份未知；成功事件不能归属到当前职业')
         self.sequence=sequence
         if not self.saturated and self.unknown_since is None:
             self.last_reason='施法历史连续'
@@ -122,7 +192,7 @@ class CastHistory:
 
     def ready(self,spell_id,seconds,now):
         if type(spell_id) is not int or spell_id<=0 or type(seconds) not in (int,float) or not math.isfinite(seconds) or seconds<=0 or type(now) not in (int,float) or not math.isfinite(now): return None
-        if self.saturated: return None
+        if self.saturated or not self.class_known: return None
         if self.unknown_since is not None:
             if now<self.unknown_since: return None
             if now-self.unknown_since<seconds: return False
@@ -131,7 +201,7 @@ class CastHistory:
         if now<last: return None
         return now-last>=seconds
 
-    def state_for_rows(self,rows,now):
+    def state_for_rows(self,rows,now,class_token=None):
         checks=set(); spell_ids=set()
         def visit(row):
             if not isinstance(row,dict): return
@@ -153,8 +223,17 @@ class CastHistory:
                 for step in group['steps'].values(): visit(step)
         if isinstance(rows,dict):
             for row in rows.values(): visit(row)
-        readiness={(sid,seconds):self.ready(sid,seconds,now) for sid,seconds in checks}
-        # 只肯定本进程公开观察到的成功；没有事件不能被解释成“未曾成功”。
-        succeeded={sid:True for sid in spell_ids if sid in self.last_success}
+        requested_class=class_token or self.runtime_class or self.class_token
+        class_matches=(self.class_known and isinstance(requested_class,str)
+                       and requested_class==self.class_token)
+        readiness={(sid,seconds):(self.ready(sid,seconds,now) if class_matches else None)
+                   for sid,seconds in checks}
+        # 通用公开成功只更新人工内置 CD；succeeded 只来自本次运行的精确成功回执。
+        success_known=(class_matches and self.strategy_success_known
+                       and requested_class==self.runtime_class)
+        succeeded={sid:(True if sid in self.strategy_successes
+                        else None if self.strategy_success_saturated else False)
+                   if success_known else None
+                   for sid in spell_ids}
         return {'internal_cooldown_ready':readiness,'succeeded':succeeded,
                 'current_cast':self.current_cast_state()}

@@ -71,6 +71,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.sequence_config_mode=None
         self.dispatch_kind='priority'; self.sequence_run=ListLoopRun(); self.sequence_last_block=None
         self.cast_history=CastHistory()
+        self._internal_cd_watchlist_source=None; self._internal_cd_watchlist_cache={}
         self.spellbook_catalogs=[]; self.spellbook_rows=[]; self.spellbook_snapshot=None; self.resource_progress=None
         self.performance=RuntimePerformance(self.root/'logs')
         self.observer=Observer(self.root/'logs',protocol=10,performance=self.performance,
@@ -929,10 +930,13 @@ class Workbench(ProjectTransferActions,QMainWindow):
     def update_strategy_preview(self,row=None):
         if row is None: _,row=self.selected_row()
         if self.selected and self.selected[0]=='优先级推荐':
-            now=time.monotonic(); runtime=self.cast_history.state_for_rows(self.selected[3],now)
+            class_token=self.selected[1].split(':')[0] if isinstance(self.selected[1],str) else None
+            scene=self.selected[2] if isinstance(self.selected[2],str) else None
+            now=time.monotonic(); runtime=self.cast_history.state_for_rows(self.selected[3],now,class_token)
             runtime['priority_usage_counts']=self.selected_priority_usage()
             report=preview_priority(self.selected[3],self.latest_fields,now,runtime_state=runtime,
-                                    trigger_policy=self.priority_trigger_policy)
+                                    trigger_policy=self.priority_trigger_policy,
+                                    trigger_namespace=(class_token,scene,'apl') if class_token and scene else None)
             candidate=report.get('candidate')
             if candidate:
                 title='当前候选：第 %s 项 · ID %s · %s' % (candidate['index'],candidate['spellID'],candidate['binding'])
@@ -945,8 +949,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.strategy_preview.setText('\n'.join(lines)); return
         if not isinstance(row,dict):
             self.strategy_preview.setText('策略条件预览：请选择条目'); return
-        now=time.monotonic(); runtime=self.cast_history.state_for_rows({1:row},now)
         mode,class_token=self._condition_context()
+        now=time.monotonic(); runtime=self.cast_history.state_for_rows({1:row},now,class_token)
         result,reason=preview_row(row,self.latest_fields,now,mode=mode,
             runtime_state=runtime)
         if mode=='maintenance' and class_token not in MAINTENANCE_SUPPORTED_CLASSES:
@@ -1407,6 +1411,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if not self.protection.start():
                 self.protection.stop(); raise ValueError('输入监控启动失败')
             self.maintenance_config=copy.deepcopy(current)
+            self.cast_history.begin_runtime('MAGE')
             self.maintenance_active=True; self.maintenance_receipt=ReceiptMatcher()
             self.maintenance_request_id=uuid.uuid4().hex; self.maintenance_receipt_epoch=None
             self.maintenance_receipt_state=None; self.maintenance_input_sent=False; self.maintenance_retry_at=None
@@ -1429,6 +1434,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if self.workspace.error or self.workspace.dirty or not isinstance(self.workspace.saved,dict): raise ValueError('请先保存工作区草稿，再启动优先级派发')
             if not self.selected or self.selected[0]!='优先级推荐': raise ValueError('请先选择优先级推荐方案')
             _,class_ref,scene,rows=self.selected; class_token=class_ref.split(':')[0]
+            if self.current_class!=class_token: raise ValueError('实时职业与当前优先级方案职业不一致')
             custom=((self.workspace.saved.get('apl') or {}).get('custom') or {})
             saved_rows=(custom.get(class_token) or {}).get(scene)
             if saved_rows!=rows: raise ValueError('当前优先级方案与已保存配置不一致')
@@ -1447,6 +1453,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if not self.protection.start():
                 self.protection.stop(); raise ValueError('输入监控启动失败')
             self.priority_config=(class_token,scene,copy.deepcopy(rows),class_ref)
+            self.cast_history.begin_runtime(class_token)
             self.dispatch_kind='priority'; self.sequence_run.stop('优先级方案运行中')
             self.priority_receipt=ReceiptMatcher(); self.priority_request_id=uuid.uuid4().hex
             self.priority_receipt_epoch=None; self.priority_receipt_state=None; self.priority_input_sent=False
@@ -1475,6 +1482,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if self.workspace.error or self.workspace.dirty or not isinstance(self.workspace.saved,dict): raise ValueError('请先保存工作区草稿，再启动列表循环')
             if not self.selected or self.selected[0]!='列表循环': raise ValueError('请先选择列表循环方案')
             _,class_ref,scene,rows=self.selected; class_token=class_ref.split(':')[0]
+            if self.current_class!=class_token: raise ValueError('实时职业与当前列表方案职业不一致')
             saved_rows=((self.workspace.saved.get('classProfiles') or {}).get(class_ref) or {}).get(scene)
             if saved_rows!=rows: raise ValueError('当前列表循环与已保存配置不一致')
             enabled=((self.workspace.saved.get('enabledPlans') or {}).get('manual') or {})
@@ -1496,6 +1504,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if not self.protection.start():
                 self.protection.stop(); raise ValueError('输入监控启动失败')
             self.priority_config=(class_token,scene,copy.deepcopy(rows),class_ref)
+            self.cast_history.begin_runtime(class_token)
             self.dispatch_kind='sequence'; self.priority_receipt=ReceiptMatcher(); self.priority_request_id=uuid.uuid4().hex
             self.priority_receipt_epoch=None; self.priority_receipt_state=None; self.priority_input_sent=False
             self.priority_usage_counts={}; self.priority_row_index=None; self.priority_retry_at=None
@@ -1765,6 +1774,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if self.browse=='自动' and previous_live: self.refresh_plans(preserve=False)
         self.update_strategy_preview()
     def tick_maintenance(self,fields,actions):
+        if self.maintenance_active and self.current_class!='MAGE':
+            self.stop_maintenance('实时职业身份变化或未知'); return
         if self.maintenance_run.phase=='LOCKED' and self.maintenance_input_sent:
             event_state=fields.get('施法事件观察') if isinstance(fields,dict) else None
             frame=fields.get('采集帧身份') if isinstance(fields,dict) else None
@@ -1791,6 +1802,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
                         self.maintenance_active=False
                         self.maintenance_status.setText('增益维护已锁定：无法结清持久尝试记录；需人工核查')
                         self.sync_dispatch_toggle(); return
+                    if terminal=='SUCCEEDED':
+                        self.cast_history.mark_strategy_success('MAGE',observed.get('spellID'))
                     if not self.maintenance_audit.write('maintenance_attempt_resolved',request_id=self.maintenance_request_id,
                             outcome=terminal,receipt=observed):
                         self.maintenance_active=False
@@ -1861,7 +1874,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             return log.write('maintenance_input_calling',request_id=self.maintenance_request_id,
                 row_index=decision.row_index,spellID=decision.spell_id)
         try:
-            runtime=self.cast_history.state_for_rows(self.maintenance_run.rows,time.monotonic())
+            runtime=self.cast_history.state_for_rows(self.maintenance_run.rows,time.monotonic(),'MAGE')
             result,reason=attempt_once(self.maintenance_run,fields,actions,time.monotonic(),self.protection,lambda:self.observer.latest if self.observer else None,time.monotonic,audit,runtime_state=runtime,before_send=before_send)
         except Exception as exc:
             self.stop_maintenance(); log.write('maintenance_error',error=type(exc).__name__); self.maintenance_status.setText('增益实验已停止：内部异常 '+type(exc).__name__); return
@@ -1901,6 +1914,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
     def tick_priority(self,fields,actions):
         if self.dispatch_kind!='priority': return
         self.update_priority_combat_lifecycle(fields)
+        if self.priority_active and self.priority_config and self.current_class!=self.priority_config[0]:
+            self.stop_priority('实时职业身份变化或未知'); return
         if self.priority_active:
             observed_at=time.monotonic()
             target_generation=fields.get('目标代次') if isinstance(fields,dict) else None
@@ -1910,12 +1925,14 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 elif target_generation!=self.priority_group_consumed_target:
                     self.priority_group_consumed.clear()
                     self.priority_group_consumed_target=target_generation
-            runtime=self.cast_history.state_for_rows(self.priority_config[2],observed_at) if self.priority_config else {}
+            class_token=self.priority_config[0] if self.priority_config else None
+            namespace=(class_token,self.priority_config[1],'apl') if self.priority_config else None
+            runtime=self.cast_history.state_for_rows(self.priority_config[2],observed_at,class_token) if self.priority_config else {}
             runtime['group_consumed']=self.priority_group_consumed
             observe_priority_edges(self.priority_config[2] if self.priority_config else {},fields,
-                                   observed_at,self.priority_trigger_policy,runtime)
+                                   observed_at,self.priority_trigger_policy,runtime,namespace)
             if self.priority_group_run is not None:
-                group_runtime=self.cast_history.state_for_rows(self.priority_group_run.rows,observed_at)
+                group_runtime=self.cast_history.state_for_rows(self.priority_group_run.rows,observed_at,class_token)
                 self.priority_group_run.observe_edges(fields,observed_at,group_runtime)
         if self.priority_run.phase=='LOCKED' and self.priority_input_sent:
             event_state=fields.get('施法事件观察') if isinstance(fields,dict) else None
@@ -1969,6 +1986,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
                                     self.priority_usage_counts[group_index]=self.priority_usage_counts.get(group_index,0)+1
                                 if isinstance(group_row,dict) and not group_row.get('behavior'):
                                     self.priority_group_consumed.add(group_index)
+                    if terminal=='SUCCEEDED' and self.priority_config:
+                        self.cast_history.mark_strategy_success(self.priority_config[0],observed.get('spellID'))
                     consume_trigger=(terminal=='SUCCEEDED' and isinstance(pending_trigger,dict)
                         and ((had_group and group_completed and pending_trigger.get('group') is True
                               and pending_trigger.get('index')==group_index)
@@ -2075,12 +2094,14 @@ class Workbench(ProjectTransferActions,QMainWindow):
         try:
             now=time.monotonic()
             priority_rows=self.priority_config[2]
-            runtime=self.cast_history.state_for_rows(priority_rows,now)
+            class_token=self.priority_config[0]
+            namespace=(class_token,self.priority_config[1],'apl')
+            runtime=self.cast_history.state_for_rows(priority_rows,now,class_token)
             runtime['priority_usage_counts']=dict(self.priority_usage_counts)
             if self.priority_group_run is None:
                 selection=preview_priority(priority_rows,fields,now,runtime,
                                             trigger_policy=self.priority_trigger_policy,
-                                            observe_triggers=True)
+                                            observe_triggers=True,trigger_namespace=namespace)
                 selected=selection.get('candidate')
                 if isinstance(selected,dict) and selected.get('trigger') in ('edge','combat'):
                     self.priority_pending_trigger={'key':selected.get('trigger_key'),'trigger':selected.get('trigger'),
@@ -2098,7 +2119,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                     self.priority_group_run=group_runner; self.priority_group_index=parent_index
             if self.priority_group_run is not None:
                 group_rows=self.priority_group_run.rows
-                group_runtime=self.cast_history.state_for_rows(group_rows,now)
+                group_runtime=self.cast_history.state_for_rows(group_rows,now,class_token)
                 group_runtime['priority_usage_counts']=self.priority_group_run.usage_counts()
                 adopted_before=self.priority_group_run.adopted_success_count
                 failed_before=self.priority_group_run.adopted_failure_count
@@ -2115,7 +2136,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                             candidate.get('target_generation'),candidate.get('event_sequence')):
                         self.stop_priority(self.priority_run.reason)
                         self.priority_status.setText('优先级技能组已停止：'+self.priority_run.reason); return
-                    runtime=self.cast_history.state_for_rows(candidate['dispatch_rows'],now)
+                    runtime=self.cast_history.state_for_rows(candidate['dispatch_rows'],now,class_token)
                     runtime['priority_usage_counts']=self.priority_group_run.usage_counts()
                 elif group_status in ('COMPLETED','NO_CANDIDATE'):
                     if self.priority_group_run.completed_groups>0 and type(self.priority_group_index) is int:
@@ -2145,7 +2166,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                     self.priority_run=SingleAttempt()
                     if not self.priority_run.arm_priority(priority_rows,self.priority_config[0]):
                         self.stop_priority(self.priority_run.reason); return
-                    runtime=self.cast_history.state_for_rows(priority_rows,now)
+                    runtime=self.cast_history.state_for_rows(priority_rows,now,class_token)
                     runtime['priority_usage_counts']=dict(self.priority_usage_counts)
                 elif group_status=='STOPPED':
                     self.stop_priority(group_report.get('reason','技能组已停止'))
@@ -2177,7 +2198,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
                          else '沿用的当前施法失败或被打断；等待至少 150 毫秒及下一次工作台轮询后重评当前步骤'))
                     return
             result,reason=attempt_once(self.priority_run,fields,actions,time.monotonic(),self.protection,lambda:self.observer.latest if self.observer else None,time.monotonic,audit,runtime_state=runtime,before_send=before_send,
-                                       trigger_policy=self.priority_trigger_policy if self.dispatch_kind=='priority' else None)
+                                       trigger_policy=self.priority_trigger_policy if self.dispatch_kind=='priority' else None,
+                                       trigger_namespace=(self.priority_config[0],self.priority_config[1],'apl')
+                                       if self.dispatch_kind=='priority' and self.priority_config else None)
         except Exception as exc:
             self.stop_priority('内部异常'); log.write('priority_error',error=type(exc).__name__); self.priority_status.setText('优先级派发已停止：内部异常 '+type(exc).__name__); return
         detail=self.priority_run.diagnostic
@@ -2190,9 +2213,12 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.priority_status.setText('优先级派发已锁定：结果日志写入失败；输入结果需人工核查')
     def tick_sequence(self,fields,actions):
         if self.dispatch_kind!='sequence': return
+        if self.priority_active and self.priority_config and self.current_class!=self.priority_config[0]:
+            self.stop_priority('实时职业身份变化或未知'); return
         if self.priority_active:
             observed_at=time.monotonic()
-            runtime=self.cast_history.state_for_rows(self.sequence_run.rows or {},observed_at)
+            class_token=self.priority_config[0] if self.priority_config else None
+            runtime=self.cast_history.state_for_rows(self.sequence_run.rows or {},observed_at,class_token)
             self.sequence_run.observe_edges(fields,observed_at,runtime)
         if self.priority_run.phase=='LOCKED' and self.priority_input_sent:
             event_state=fields.get('施法事件观察') if isinstance(fields,dict) else None
@@ -2222,6 +2248,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
                         self.priority_audit.write('list_progress_error',reason=self.sequence_run.reason)
                         self.sequence_status.setText('列表循环已锁定：'+self.sequence_run.reason)
                         return
+                    if terminal=='SUCCEEDED' and self.priority_config:
+                        self.cast_history.mark_strategy_success(self.priority_config[0],observed.get('spellID'))
                     if self.priority_audit and not self.priority_audit.write('list_attempt_resolved',request_id=self.priority_request_id,
                             outcome=terminal,receipt=observed,index=self.priority_row_index,
                             next_index=self.sequence_run.index,step_successes=self.sequence_run.step_successes):
@@ -2275,7 +2303,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
         log=self.priority_audit
         if not log or log.error or log.stopped:
             self.stop_priority('审计日志不可用'); self.sequence_status.setText('列表循环已停止：审计日志不可用'); return
-        now=time.monotonic(); runtime=self.cast_history.state_for_rows(self.sequence_run.rows,now)
+        class_token=self.priority_config[0] if self.priority_config else None
+        now=time.monotonic(); runtime=self.cast_history.state_for_rows(self.sequence_run.rows,now,class_token)
         runtime['priority_usage_counts']=self.sequence_run.usage_counts()
         if self.priority_run.phase!='ARMED':
             adopted_success_before=self.sequence_run.adopted_success_count
@@ -2355,7 +2384,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 if class_token and isinstance(self.workspace.data,dict) else None)
         now=time.monotonic()
         rows=config.get('rows') if isinstance(config,dict) else None
-        runtime=self.cast_history.state_for_rows(rows,now) if isinstance(rows,dict) else {}
+        runtime=self.cast_history.state_for_rows(rows,now,class_token) if isinstance(rows,dict) else {}
         report=trace_maintenance(config,class_token,fields,now,runtime_state=runtime)
         lines=['增益维护逐项只读诊断：'+report['reason']]
         control=fields.get('游戏派发控制') if isinstance(fields,dict) else None
@@ -2388,6 +2417,48 @@ class Workbench(ProjectTransferActions,QMainWindow):
         text='\n'.join(lines)
         if self.maintenance_diagnostic.toPlainText()!=text:
             self.maintenance_diagnostic.setPlainText(text)
+    def _configured_internal_cooldown_spell_ids(self,class_token):
+        """仅跟踪原版 UsesInternalCooldown 会观察的当前职业技能。"""
+        saved=self.workspace.saved
+        if not isinstance(saved,dict) or not isinstance(class_token,str): return set()
+        # saved 快照只在载入／显式保存时替换；按快照和职业缓存，避免每个 AP 采样帧重扫配置。
+        if saved is not self._internal_cd_watchlist_source:
+            self._internal_cd_watchlist_source=saved
+            self._internal_cd_watchlist_cache={}
+        cached=self._internal_cd_watchlist_cache.get(class_token)
+        if cached is not None: return set(cached)
+        tracked=set()
+        def values(table): return list(table.values()) if isinstance(table,dict) else []
+        def visit(rows):
+            for row in values(rows):
+                if not isinstance(row,dict) or row.get('invalid'): continue
+                strategies=row.get('strategies')
+                uses_cd=False
+                for strategy in values(strategies):
+                    conditions=strategy.get('conditions') if isinstance(strategy,dict) else None
+                    if any(isinstance(condition,dict) and condition.get('kind')=='internalCooldown'
+                           and type(condition.get('threshold')) in (int,float)
+                           and 0<condition.get('threshold')<=86400
+                           for condition in values(conditions)):
+                        uses_cd=True; break
+                sid=row.get('spellID')
+                if uses_cd and type(sid) is int and sid>0: tracked.add(sid)
+                group=row.get('group')
+                if isinstance(group,dict): visit(group.get('steps'))
+        profiles=saved.get('classProfiles')
+        if isinstance(profiles,dict):
+            for class_ref,scenes in profiles.items():
+                if isinstance(class_ref,str) and class_ref.split(':',1)[0]==class_token:
+                    for rows in values(scenes): visit(rows)
+        apl=saved.get('apl'); custom=apl.get('custom') if isinstance(apl,dict) else None
+        plans=custom.get(class_token) if isinstance(custom,dict) else None
+        if isinstance(plans,dict):
+            for rows in values(plans): visit(rows)
+        maintenance=saved.get('maintenance')
+        configured=maintenance.get(class_token) if isinstance(maintenance,dict) else None
+        if isinstance(configured,dict): visit(configured.get('rows'))
+        self._internal_cd_watchlist_cache[class_token]=frozenset(tracked)
+        return tracked
     def poll(self):
         started=time.perf_counter()
         try: return self._poll_once()
@@ -2397,7 +2468,6 @@ class Workbench(ProjectTransferActions,QMainWindow):
         try: status,reason,fields=self.observer.events.get_nowait()
         except queue.Empty: self.sync_dispatch_toggle(); return
         self.latest_fields=fields if status=='OBSERVING' and isinstance(fields,dict) else None
-        if self.latest_fields is not None: self.cast_history.observe(self.latest_fields,time.monotonic())
         control=fields.get('游戏派发控制') if isinstance(fields,dict) else None
         if self.protection:
             semi_key=(control.get('semi_key') if isinstance(control,dict) and control.get('quality')=='VALID'
@@ -2411,6 +2481,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
                           if control.get('quality')=='VALID' else ' · 游戏控制 '+control.get('reason','未知'))
         else: control_hint=''
         token=public_class(status,fields)
+        if self.latest_fields is not None:
+            tracked=self._configured_internal_cooldown_spell_ids(token) if token else set()
+            self.cast_history.observe(self.latest_fields,time.monotonic(),tracked)
         previous_live=self.current_class
         if token:
             self.current_class=token; self.historical_class=token

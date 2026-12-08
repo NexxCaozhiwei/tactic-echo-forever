@@ -29,6 +29,35 @@ def data():
               'learned':True,'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}]
     return config,fields,actions
 
+
+def test_priority_attempt_uses_same_namespaced_edge_history_as_apl_selection():
+    from maintenance_dispatch import attempt_once
+    from trigger_policy import TriggerPolicyState
+    _,fields,actions=data()
+    second={'kind':'spell','id':10220,'key':7,'binding':'3','learned':True,
+            'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}
+    actions=actions+[second]
+    fields['动作目录']=actions
+    fields['当前精确技能资格']={10157:True,10220:True}
+    rows={
+        1:{'spellID':10157,'enabled':True,'behavior':{'trigger':'edge'},
+           'strategies':{1:{'mode':'use','conditions':{1:{'kind':'combat','value':False}}}}},
+        2:{'spellID':10220,'enabled':True},
+    }
+    run=SingleAttempt(); assert run.arm_priority(rows,'MAGE')
+    policy=TriggerPolicyState(); namespace=('MAGE','single','apl')
+    consumed=('priority','MAGE','single','apl',1)
+    assert policy.succeeded(consumed,'edge')
+    class Protection:
+        def __init__(self): self.bindings=[]
+        def preflight(self,binding): self.bindings.append(binding); return None,'测试阻断，不调用输入器'
+    protection=Protection()
+    result,reason=attempt_once(run,fields,actions,10.2,protection,
+        lambda:('OBSERVING','',fields),lambda:10.2,lambda _:True,
+        trigger_policy=policy,trigger_namespace=namespace)
+    assert result is None and protection.bindings==['3'], (reason,run.reason)
+    assert '测试阻断' in reason
+
 def test_one_shot_fails_closed_and_does_not_equate_send_with_success():
     config,fields,actions=data(); run=SingleAttempt(); assert run.arm(config,'MAGE')
     decision=run.choose(fields,actions,10.2); assert decision and decision.binding=='2'

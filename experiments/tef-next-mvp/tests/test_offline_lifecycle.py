@@ -1,7 +1,7 @@
 import sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tek_next'))
-from offline_lifecycle import Identity, OfflineLifecycle, OfflineRetry
+from offline_lifecycle import Identity, OfflineLifecycle, OfflinePolicy, OfflineRetry
 
 def test_unknown_or_mismatched_receipts_never_advance():
     run=OfflineLifecycle(); run.start(); attempt=run.offer(10157)
@@ -101,6 +101,66 @@ def test_strategy_state_distinguishes_never_seen_and_saturated():
     assert state['succeeded'][10157] is True and state['succeeded'][10220] is False and state['internal_cooldown_ready'][(10157,3)] is False
     run.success_saturated=True
     assert run.strategy_state([10220],[],11)['succeeded'][10220] is None
+
+
+def test_external_public_success_starts_manual_cd_but_not_strategy_success():
+    run=OfflineLifecycle(); run.start()
+    run.observe_spell_success('player',10157,'manual-cast',True,10.0)
+    state=run.strategy_state([10157],[(10157,5)],11.0)
+    assert state['internal_cooldown_ready'][(10157,5)] is False
+    assert state['succeeded'][10157] is False
+    attempt=run.offer(10157); assert run.sent(attempt,'tef-cast')
+    assert run.receipt(attempt,True,'tef-cast',12.0)
+    state=run.strategy_state([10157],[(10157,5)],12.5)
+    assert state['internal_cooldown_ready'][(10157,5)] is False
+    assert state['succeeded'][10157] is True
+
+
+def test_new_start_clears_policy_usage_and_success_history_like_original_clear_usage():
+    run=OfflineLifecycle(); assert run.set_sequence([{'spellID':10157,'usagePolicy':'combat'}])
+    assert run.start()
+    key=OfflinePolicy.key('row-1','entry','manual','MAGE','single',10157,'edge')
+    run.policy.succeeded(key,'edge')
+    run.usage.combat_used.add('row-1')
+    run._mark_success(10157,'cast-1',10.0)
+    run.stop(); assert run.start()
+    assert run.policy.records=={}
+    assert run.usage.combat_used==set() and run.cooldowns.ready(10157,5,11.0) is False
+    assert run.successes==set() and run.success_saturated is False
+
+
+def test_restart_after_completed_list_clears_run_history_but_keeps_internal_cd():
+    run=OfflineLifecycle(); assert run.set_sequence([{'spellID':10157,'repeatCount':1,'usagePolicy':'combat'}])
+    assert run.start(); run.update_combat(True)
+    allowed,usage=run.usage.eligible('combat','row-1',1,True)
+    assert allowed is True
+    key=OfflinePolicy.key(1,'entry','manual','MAGE','single',10157,'edge')
+    policy={'key':key,'trigger':'edge','live_combat':True}
+    attempt=run.offer(10157,policy,usage,allowed)
+    assert attempt and run.sent(attempt,'cast-1')
+    assert run.receipt(attempt,True,'cast-1',10.0,usage_context=usage)
+    assert run.completed and key in run.policy.records and 'row-1' in run.usage.combat_used
+    assert run.strategy_succeeded(10157) is True
+
+    assert run.start()
+    assert run.index==1 and not run.completed
+    assert run.policy.records=={} and run.usage.combat_used==set()
+    assert run.strategy_succeeded(10157) is False
+    assert run.cooldowns.ready(10157,5,11.0) is False
+
+
+def test_policy_keys_isolate_same_row_and_spell_across_class_plan_and_source():
+    entry=OfflinePolicy.key(1,'entry','apl','MAGE','single',10157,'edge')
+    same_plan_row=OfflinePolicy.key(2,'entry','apl','MAGE','single',10157,'edge')
+    assert entry!=same_plan_row
+    assert entry!=OfflinePolicy.key(1,'entry','apl','MAGE','multi',10157,'edge')
+    assert entry!=OfflinePolicy.key(1,'entry','manual','MAGE','single',10157,'edge')
+    assert entry!=OfflinePolicy.key(1,'entry','apl','PALADIN','single',10157,'edge')
+    spell=OfflinePolicy.key(1,'spell','apl','MAGE','single',10157,'combat')
+    assert spell==OfflinePolicy.key(2,'spell','apl','MAGE','single',10157,'combat')
+    assert spell!=OfflinePolicy.key(2,'spell','apl','MAGE','multi',10157,'combat')
+    assert spell!=OfflinePolicy.key(2,'spell','manual','MAGE','single',10157,'combat')
+    assert spell!=OfflinePolicy.key(2,'spell','apl','PALADIN','single',10157,'combat')
 
 def test_queue_keeps_origin_and_next_identities_separate():
     run=OfflineLifecycle(); run.set_sequence([{'spellID':205},{'spellID':143}]); run.start()

@@ -146,7 +146,8 @@ class SingleAttempt:
                 if not isinstance(conditions,dict): continue
                 if any(isinstance(c,dict) and c.get('kind') in ('cdmBuff','cdmCooldown') for c in conditions.values()): return True
         return False
-    def choose(self,fields,actions,now,verify_locked=False,runtime_state=None,trigger_policy=None):
+    def choose(self,fields,actions,now,verify_locked=False,runtime_state=None,trigger_policy=None,
+               trigger_namespace=None):
         if self.phase!='ARMED' and not (verify_locked and self.phase=='LOCKED' and self.attempted): return None
         if not isinstance(fields,dict) or type(now) not in (int,float) or not math.isfinite(now): self.reason='状态未知'; return None
         frame=fields.get('采集帧身份')
@@ -225,7 +226,8 @@ class SingleAttempt:
         if self.source=='priority':
             from priority_preview import preview_priority
             report=preview_priority(self.rows,fields,now,runtime_state=runtime_state,
-                                    trigger_policy=trigger_policy,observe_triggers=False)
+                                    trigger_policy=trigger_policy,observe_triggers=False,
+                                    trigger_namespace=trigger_namespace)
             candidate=report.get('candidate')
             if not candidate:
                 detail=report.get('reason','没有明确候选')
@@ -335,10 +337,11 @@ class SingleAttempt:
 
 
 def attempt_once(run,fields,actions,now,protection,latest,clock,audit,runtime_state=None,before_send=None,
-                 trigger_policy=None):
+                 trigger_policy=None,trigger_namespace=None):
     """封存一次身份后才调用独立输入实例；失败与未知均锁定，不推测成功。"""
     run.diagnostic=None
-    initial=run.choose(fields,actions,now,runtime_state=runtime_state,trigger_policy=trigger_policy)
+    initial=run.choose(fields,actions,now,runtime_state=runtime_state,trigger_policy=trigger_policy,
+                       trigger_namespace=trigger_namespace)
     if initial is None: return None,run.reason
     initial_control=fields.get('游戏派发控制') if isinstance(fields,dict) else None
     semi_mode=isinstance(initial_control,dict) and initial_control.get('mode')=='semi'
@@ -366,7 +369,7 @@ def attempt_once(run,fields,actions,now,protection,latest,clock,audit,runtime_st
     latest_frame=latest()
     if not isinstance(latest_frame,tuple) or len(latest_frame)!=3 or latest_frame[0] not in ('VALID','OBSERVING') or not isinstance(latest_frame[2],dict): return None,'最新观察帧未知'
     fresh=latest_frame[2]; refreshed=run.choose(fresh,fresh.get('动作目录'),clock(),runtime_state=runtime_state,
-                                                trigger_policy=trigger_policy)
+                                                trigger_policy=trigger_policy,trigger_namespace=trigger_namespace)
     difference=decision_difference(initial,refreshed)
     if refreshed is None or difference:
         run.diagnostic={'stage':'复核','category':diagnostic_category(run.reason) if refreshed is None else '运行状态变化','detail':run.reason if refreshed is None else difference}
@@ -395,7 +398,7 @@ def attempt_once(run,fields,actions,now,protection,latest,clock,audit,runtime_st
         run.reason='末次观察不可用，已锁定且未发送'; return False,run.reason
     final=final_frame[2]; final_now=clock(); final_decision=run.choose(
         final,final.get('动作目录'),final_now,verify_locked=True,runtime_state=runtime_state,
-        trigger_policy=trigger_policy)
+        trigger_policy=trigger_policy,trigger_namespace=trigger_namespace)
     difference=decision_difference(refreshed,final_decision)
     if final_decision is None or difference:
         run.diagnostic={'stage':'末次复核','category':diagnostic_category(run.reason) if final_decision is None else '运行状态变化','detail':run.reason if final_decision is None else difference,

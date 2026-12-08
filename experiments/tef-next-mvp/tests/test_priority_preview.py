@@ -306,6 +306,44 @@ def test_combat_spell_scope_shares_one_success_quota_between_rows():
     assert '本战斗触发已由精确成功回执消耗' in second['rows'][1]['reason']
 
 
+def test_priority_trigger_history_isolated_by_source_class_and_plan_namespace():
+    policy=TriggerPolicyState()
+    rows={1:{'spellID':101,'behavior':{'trigger':'edge'},
+             'strategies':{1:{'mode':'use','conditions':{1:{'kind':'combat','value':True}}}}}}
+    observed=fields([spell(101,1)])
+    mage_single=('MAGE','single','apl')
+    mage_multi=('MAGE','multi','apl')
+    paladin_single=('PALADIN','single','apl')
+    first=preview_priority(rows,observed,5.1,trigger_policy=policy,
+                          trigger_namespace=mage_single,observe_triggers=True)
+    key=first['candidate']['trigger_key']
+    assert key==('priority','MAGE','single','apl',1)
+    assert policy.succeeded(key,'edge')
+    assert preview_priority(rows,observed,5.2,trigger_policy=policy,
+                            trigger_namespace=mage_single)['candidate'] is None
+    assert preview_priority(rows,observed,5.3,trigger_policy=policy,
+                            trigger_namespace=mage_multi)['candidate']['index']==1
+    assert preview_priority(rows,observed,5.4,trigger_policy=policy,
+                            trigger_namespace=paladin_single)['candidate']['index']==1
+
+
+def test_spell_scope_shares_only_inside_its_source_class_and_plan():
+    policy=TriggerPolicyState()
+    rows={1:{'spellID':101,'behavior':{'trigger':'combat','scope':'spell'}},
+          2:{'spellID':101,'behavior':{'trigger':'combat','scope':'spell'}}}
+    observed=fields([spell(101,1)])
+    namespace=('MAGE','single','apl')
+    first=preview_priority(rows,observed,5.1,trigger_policy=policy,
+                           trigger_namespace=namespace)
+    key=first['candidate']['trigger_key']
+    assert key==('priority-spell','MAGE','single','apl',101,'combat')
+    assert policy.succeeded(key,'combat',epoch=first['candidate']['trigger_epoch'])
+    assert preview_priority(rows,observed,5.2,trigger_policy=policy,
+                            trigger_namespace=namespace)['candidate'] is None
+    assert preview_priority(rows,observed,5.3,trigger_policy=policy,
+                            trigger_namespace=('MAGE','multi','apl'))['candidate']['index']==1
+
+
 def test_priority_preview_selects_a_valid_skill_group_and_exposes_first_step():
     rows={1:{'spellID':101,'group':{'name':'爆发组','rounds':1,'maintain':False,'adoptCurrentCast':False,
         'exit':'next','steps':{1:{'spellID':101},2:{'spellID':102}}}},

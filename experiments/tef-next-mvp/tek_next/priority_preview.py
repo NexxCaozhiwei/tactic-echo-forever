@@ -18,6 +18,16 @@ def _control_clear(probe):
     return None
 
 
+def _trigger_key(scope,index,spell_id,trigger,namespace=None):
+    """运行实例内按行或按技能共享；命名空间对应原版 source/class/scene。"""
+    if namespace is None:
+        return ('priority-spell',spell_id) if scope=='spell' else ('priority',index)
+    if not isinstance(namespace,tuple) or any(not isinstance(part,str) for part in namespace):
+        return None
+    return (('priority-spell',)+namespace+(spell_id,trigger) if scope=='spell'
+            else ('priority',)+namespace+(index,))
+
+
 def reset_combat_usage_on_entry(rows, counts, previous_combat, current_combat):
     """只在已知脱战转为已知战斗时重置每战斗一次的条目计数。"""
     result=dict(counts) if isinstance(counts,dict) else {}
@@ -32,7 +42,7 @@ def reset_combat_usage_on_entry(rows, counts, previous_combat, current_combat):
 
 
 def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None, observe_triggers=False,
-                     selection_mode='priority'):
+                     selection_mode='priority', trigger_namespace=None):
     """求值优先级 APL；固定列表末次复核可显式选择 list 模式。"""
     if selection_mode not in ('priority','list'):
         return {'status':'UNKNOWN','reason':'APL 求值入口未知','candidate':None,'rows':[]}
@@ -112,7 +122,9 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
         if target_mode!='auto':
             trace.append({'index':index,'spellID':sid,'result':None,'reason':'指定目标方式尚未接入执行候选'}); unknown.append(index); continue
         strategy_result,strategy_reason=evaluate_row(row,state)
-        trigger_key=('priority-spell',sid) if scope=='spell' else ('priority',index)
+        trigger_key=_trigger_key(scope,index,sid,trigger,trigger_namespace)
+        if trigger_key is None:
+            trace.append({'index':index,'spellID':sid,'result':None,'reason':'触发额度运行范围未知'}); unknown.append(index); continue
         trigger_allowed,trigger_reason=trigger_policy.check(
             trigger_key,trigger,strategy_result,observe=observe_triggers,combat=state.get('combat'))
         if strategy_result is False:
@@ -271,7 +283,7 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
     return {'status':status,'reason':reason,'candidate':candidate,'rows':trace}
 
 
-def observe_priority_edges(rows, fields, now, trigger_policy, runtime_state=None):
+def observe_priority_edges(rows, fields, now, trigger_policy, runtime_state=None,trigger_namespace=None):
     """派发等待精确回执期间，只观察明确的条件不满足并重新武装边沿。"""
     if not isinstance(trigger_policy, TriggerPolicyState):
         return
@@ -289,8 +301,9 @@ def observe_priority_edges(rows, fields, now, trigger_policy, runtime_state=None
         if not isinstance(row,dict) or row.get('enabled',True) is False: continue
         strategy,_=evaluate_row(row,state)
         if isinstance(behavior,dict) and behavior.get('trigger','continuous')=='edge':
-            key=('priority-spell',row.get('spellID')) if behavior.get('scope','entry')=='spell' else ('priority',index)
-            trigger_policy.observe_false(key,strategy)
+            key=_trigger_key(behavior.get('scope','entry'),index,row.get('spellID'),
+                             behavior.get('trigger','continuous'),trigger_namespace)
+            if key is not None: trigger_policy.observe_false(key,strategy)
         if (row.get('group') is not None and not behavior and isinstance(group_consumed,set)
                 and index in group_consumed and strategy is False):
             group_consumed.discard(index)
