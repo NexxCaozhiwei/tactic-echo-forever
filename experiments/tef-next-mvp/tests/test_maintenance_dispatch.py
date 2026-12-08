@@ -2,7 +2,13 @@ import copy
 import sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tek_next'))
-from maintenance_dispatch import SingleAttempt, configured_maintenance
+from maintenance_dispatch import SingleAttempt, configured_maintenance, attempt_once as _attempt_once
+
+def attempt_once(*args,**kwargs):
+    """为假输入器用例提供显式的测试持久层回调。"""
+    kwargs.setdefault('before_send',lambda _:True)
+    kwargs.setdefault('after_input_call',lambda *_:True)
+    return _attempt_once(*args,**kwargs)
 
 def test_arcane_specialist_scope_preserves_saved_plan():
     from maintenance_dispatch import arcane_only_config
@@ -31,7 +37,6 @@ def data():
 
 
 def test_priority_attempt_uses_same_namespaced_edge_history_as_apl_selection():
-    from maintenance_dispatch import attempt_once
     from trigger_policy import TriggerPolicyState
     _,fields,actions=data()
     second={'kind':'spell','id':10220,'key':7,'binding':'3','learned':True,
@@ -294,7 +299,6 @@ def test_priority_dispatch_consumes_manual_success_for_internal_cooldown():
     assert run.choose(fields,[action],15.5,runtime_state=ready_state) is not None
 
 def test_priority_single_attempt_reuses_protected_attempt_and_locks_unknown_receipt():
-    from maintenance_dispatch import attempt_once
     from types import SimpleNamespace
     config,fields,_=data(); fields['职业']=2; fields['采集帧身份']['bounds']=(0,0,100,100)
     fields['当前精确技能资格']={20271:True}
@@ -317,7 +321,6 @@ def test_priority_single_attempt_reuses_protected_attempt_and_locks_unknown_rece
 
 
 def test_ordinary_priority_dispatch_requires_full_input_preflight_and_recheck():
-    from maintenance_dispatch import attempt_once
     from types import SimpleNamespace
     config,fields,actions=data(); fields['采集帧身份']['bounds']=(0,0,100,100); fields['动作目录']=actions
     # 此用例只验证输入保护；策略条件由其他用例覆盖，避免依赖原生视觉观察。
@@ -394,7 +397,6 @@ def test_auto_mode_requires_combat_but_manual_mode_allows_out_of_combat_maintena
     assert run.choose(fields,actions,10.2) is not None
 
 def test_semi_auto_requires_physical_trigger_ticket_and_consumes_it_before_send():
-    from maintenance_dispatch import attempt_once
     from types import SimpleNamespace
     config,fields,actions=data(); fields['动作目录']=actions; fields['采集帧身份']['bounds']=(0,0,100,100)
     fields['游戏派发控制'].update(mode='semi',semi_key='E')
@@ -433,7 +435,6 @@ def test_unsupported_legacy_fields_do_not_get_ignored():
     run=SingleAttempt(); assert run.arm(config,'MAGE'); assert run.choose(fields,actions,10.2) is None
 
 def test_dispatch_rechecks_and_seals_before_one_send():
-    from maintenance_dispatch import attempt_once
     from types import SimpleNamespace
     config,fields,actions=data(); fields['动作目录']=actions; fields['采集帧身份']['bounds']=(0,0,100,100)
     run=SingleAttempt(); assert run.arm(config,'MAGE')
@@ -454,7 +455,6 @@ def test_dispatch_rechecks_and_seals_before_one_send():
     assert p.dispatcher.calls==1
 
 def test_dispatch_late_condition_change_never_sends():
-    from maintenance_dispatch import attempt_once
     from types import SimpleNamespace
     import copy
     config,fields,actions=data(); fields['动作目录']=actions; fields['采集帧身份']['bounds']=(0,0,100,100)
@@ -467,7 +467,6 @@ def test_dispatch_late_condition_change_never_sends():
     assert result is None and run.phase=='ARMED'
 
 def test_control_revision_change_during_final_recheck_blocks_input():
-    from maintenance_dispatch import attempt_once
     from types import SimpleNamespace
     import copy
     config,fields,actions=data(); fields['动作目录']=actions; fields['采集帧身份']['bounds']=(0,0,100,100)
@@ -484,7 +483,6 @@ def test_control_revision_change_during_final_recheck_blocks_input():
     assert run.diagnostic['category']=='运行状态变化' and run.phase=='LOCKED'
 
 def test_priority_event_baseline_change_during_final_recheck_blocks_input():
-    from maintenance_dispatch import attempt_once
     from types import SimpleNamespace
     import copy
     config,fields,_=data(); fields['职业']=2; fields['采集帧身份']['bounds']=(0,0,100,100)
@@ -505,7 +503,6 @@ def test_priority_event_baseline_change_during_final_recheck_blocks_input():
     assert run.diagnostic['category']=='运行状态变化' and run.phase=='LOCKED'
 
 def test_final_recheck_records_specific_state_changes_without_sending():
-    from maintenance_dispatch import attempt_once
     from types import SimpleNamespace
     import copy
     config,fields,actions=data(); fields['动作目录']=actions; fields['采集帧身份']['bounds']=(0,0,100,100)
@@ -525,7 +522,6 @@ def test_final_recheck_records_specific_state_changes_without_sending():
     assert diag['before']['cdm'][0]['cooldownID']==199349 and diag['after']['cdm'][0]['age_ms']==200.0
 
 def test_dispatch_protection_failure_or_uncertain_partial_send_locks():
-    from maintenance_dispatch import attempt_once
     from types import SimpleNamespace
     config,fields,actions=data(); fields['动作目录']=actions; fields['采集帧身份']['bounds']=(0,0,100,100)
     run=SingleAttempt(); assert run.arm(config,'MAGE')
@@ -552,7 +548,6 @@ def test_incomplete_configuration_and_revision_change_block_dispatch():
     assert run.choose(fields,actions,10.2) is None and '完整' in run.reason
 
 def test_log_failure_after_seal_blocks_input():
-    from maintenance_dispatch import attempt_once
     from types import SimpleNamespace
     config,fields,actions=data(); fields['动作目录']=actions; fields['采集帧身份']['bounds']=(0,0,100,100)
     run=SingleAttempt(); assert run.arm(config,'MAGE')
@@ -565,7 +560,6 @@ def test_log_failure_after_seal_blocks_input():
     assert result is False and run.phase=='LOCKED' and '未发送' in reason
 
 def test_input_blocked_when_conditions_change_during_audit():
-    from maintenance_dispatch import attempt_once
     from types import SimpleNamespace
     import copy
     config,fields,actions=data(); fields['动作目录']=actions; fields['采集帧身份']['bounds']=(0,0,100,100)
@@ -583,7 +577,6 @@ def test_input_blocked_when_conditions_change_during_audit():
     assert run.diagnostic['before']['cdm'][0]['value'] is False and run.diagnostic['after']['cdm'][0]['value'] is True
 
 def test_recheck_preserves_unknown_reason_without_sending():
-    from maintenance_dispatch import attempt_once
     from types import SimpleNamespace
     import copy
     config,fields,actions=data(); fields['动作目录']=actions; fields['采集帧身份']['bounds']=(0,0,100,100)

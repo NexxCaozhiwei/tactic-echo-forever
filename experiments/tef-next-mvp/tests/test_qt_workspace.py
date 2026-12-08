@@ -250,6 +250,105 @@ def test_priority_ambiguous_result_never_retries_even_when_ap_is_idle(app,tmp_pa
     w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
 
 
+@pytest.mark.parametrize('with_group',[False,True])
+def test_priority_and_group_receipt_journal_failure_both_stop_before_progress(app,tmp_path,with_group):
+    from types import SimpleNamespace
+    from maintenance_dispatch import SingleAttempt
+    from receipt_matcher import Attempt, ReceiptMatcher
+
+    class Audit:
+        error=None; stopped=False
+        def __init__(self): self.events=[]
+        def write(self,name,**data): self.events.append((name,data)); return True
+
+    class Journal:
+        def __init__(self): self.resolve_calls=0
+        def exists(self): return True
+        def state(self): return 'INPUT_UNKNOWN'
+        def resolve(self,*args): self.resolve_calls+=1; return False
+
+    class Group:
+        def __init__(self): self.success_calls=0; self.pause_calls=0
+        def succeeded(self,*args): self.success_calls+=1; return True
+        def pause(self,*args): self.pause_calls+=1
+
+    w=Workbench(tmp_path,observe=False)
+    w.dispatch_kind='priority'; w.priority_active=False
+    w.priority_config=('MAGE','single',{1:{'spellID':10157,'enabled':True}},'MAGE:base')
+    w.selected=('优先级推荐','MAGE:base','single',w.priority_config[2])
+    w.priority_run=SingleAttempt(); w.priority_run.phase='LOCKED'; w.priority_run.attempted=True
+    w.priority_run.attempted_spell_id=10157; w.priority_run.attempted_row_index=1
+    w.priority_run.external_call_started=True
+    w.priority_input_sent=True; w.priority_request_id='request-1'; w.priority_row_index=1
+    w.priority_receipt=ReceiptMatcher(); assert w.priority_receipt.begin(Attempt('request-1',7,10,10157,100.0))
+    w.priority_receipt_epoch=4; w.priority_audit=Audit(); w.maintenance_journal=Journal()
+    w.priority_combat_session=7; w.priority_target_generation=1
+    group=Group() if with_group else None
+    w.priority_group_run=group; w.priority_group_index=1 if with_group else None
+    w.priority_group_step_index=1 if with_group else None
+    w.protection=SimpleNamespace(guard=SimpleNamespace(epoch=lambda:4))
+
+    start={'序号':11,'类型':3,'技能ID':10157,'施法身份':5}
+    success={'序号':12,'类型':8,'技能ID':10157,'施法身份':5}
+    stamp=__import__('time').monotonic()
+    fields={'采集帧身份':{'session':7,'observed_at':stamp},'战斗':0,'目标代次':1,
+            '施法事件观察':{'身份版本':2,'序号':12,'事件':[start,success]}}
+    w.tick_priority(fields,[])
+
+    assert w.priority_receipt.state=='SUCCEEDED'
+    assert w.maintenance_journal.resolve_calls==1
+    assert w.priority_run.phase=='LOCKED' and not w.priority_active and not w.priority_input_sent
+    assert not any(name=='priority_trigger_consumed' for name,_ in w.priority_audit.events)
+    if group is not None:
+        assert group.success_calls==0 and group.pause_calls==1
+    w.protection=None; w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
+
+
+def test_receipt_state_log_failure_keeps_apl_and_group_locked(app,tmp_path):
+    from types import SimpleNamespace
+    from maintenance_dispatch import SingleAttempt
+    from receipt_matcher import Attempt, ReceiptMatcher
+
+    class Audit:
+        error=None; stopped=False
+        def __init__(self): self.events=[]
+        def write(self,name,**data):
+            self.events.append((name,data))
+            return name!='priority_receipt_state'
+
+    class Journal:
+        def __init__(self): self.resolve_calls=0
+        def exists(self): return True
+        def state(self): return 'INPUT_UNKNOWN'
+        def resolve(self,*args): self.resolve_calls+=1; return True
+
+    class Group:
+        success_calls=0
+        def succeeded(self,*args): self.success_calls+=1; return True
+        def pause(self,*args): pass
+
+    w=Workbench(tmp_path,observe=False)
+    w.dispatch_kind='priority'; w.priority_run=SingleAttempt()
+    w.priority_run.phase='LOCKED'; w.priority_run.attempted=True
+    w.priority_run.external_call_started=True; w.priority_run.attempted_spell_id=10157
+    w.priority_input_sent=True; w.priority_request_id='request-1'; w.priority_row_index=1
+    w.priority_receipt=ReceiptMatcher(); assert w.priority_receipt.begin(Attempt('request-1',7,10,10157,100.0))
+    w.priority_receipt_epoch=4; w.priority_audit=Audit(); w.maintenance_journal=Journal()
+    w.priority_combat_session=7; w.priority_target_generation=1; w.priority_group_run=Group()
+    w.priority_group_index=1; w.priority_group_step_index=1
+    w.protection=SimpleNamespace(guard=SimpleNamespace(epoch=lambda:4))
+    start={'序号':11,'类型':3,'技能ID':10157,'施法身份':5}
+    success={'序号':12,'类型':8,'技能ID':10157,'施法身份':5}
+    stamp=__import__('time').monotonic()
+    fields={'采集帧身份':{'session':7,'observed_at':stamp},'战斗':0,'目标代次':1,
+            '施法事件观察':{'身份版本':2,'序号':12,'事件':[start,success]}}
+    w.tick_priority(fields,[])
+    assert w.priority_receipt.state=='SUCCEEDED'
+    assert w.maintenance_journal.resolve_calls==0
+    assert w.priority_group_run.success_calls==0 and not w.priority_active
+    w.protection=None; w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
+
+
 def test_priority_no_start_retry_requires_all_public_identity_checks(app,tmp_path):
     import time
     from types import SimpleNamespace
@@ -1286,6 +1385,7 @@ def test_qt_maintenance_remains_armed_until_exact_cast_receipt(app,tmp_path,monk
         def exists(self): return self.active is not None
         def seal(self,decision,request_id=None): self.active=request_id or 'maintenance'; return True
         def mark_input_calling(self,request_id): return self.active==request_id
+        def mark_input_outcome(self,request_id,outcome,reason): return self.active==request_id
         def resolve(self,request_id,status,receipt):
             if self.active!=request_id: return False
             self.active=None; return True
@@ -1378,6 +1478,7 @@ def test_qt_priority_continues_only_after_exact_cast_terminal(app,tmp_path,monke
         def exists(self): return self.active is not None
         def seal(self,decision,request_id=None): self.active=request_id or 'maintenance'; return True
         def mark_input_calling(self,request_id): return self.active==request_id
+        def mark_input_outcome(self,request_id,outcome,reason): return self.active==request_id
         def resolve(self,request_id,status,receipt):
             if self.active!=request_id: return False
             self.resolved.append(status); self.active=None; return True
@@ -1480,6 +1581,7 @@ def test_qt_priority_executes_skill_group_steps_under_exact_receipts(app,tmp_pat
         def exists(self): return self.active is not None
         def seal(self,decision,request_id=None): self.active=request_id or 'maintenance'; return True
         def mark_input_calling(self,request_id): return self.active==request_id
+        def mark_input_outcome(self,request_id,outcome,reason): return self.active==request_id
         def resolve(self,request_id,status,receipt):
             if self.active!=request_id: return False
             self.active=None; return True
@@ -1567,6 +1669,7 @@ def test_qt_priority_group_adopts_matching_cast_and_consumes_parent_trigger(app,
         def exists(self): return self.active is not None
         def seal(self,decision,request_id=None): self.active=request_id or 'maintenance'; return True
         def mark_input_calling(self,request_id): return self.active==request_id
+        def mark_input_outcome(self,request_id,outcome,reason): return self.active==request_id
         def resolve(self,request_id,status,receipt):
             if self.active!=request_id: return False
             self.active=None; return True

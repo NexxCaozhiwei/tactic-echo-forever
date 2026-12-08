@@ -8,6 +8,7 @@ from plan_model import sequence
 from binding_codes import binding_from_token
 from tek.src.input_planner import plan_binding
 from condition_capabilities import CLASS_IDS, MAINTENANCE_SUPPORTED_CLASSES
+from dispatch_outcome import INPUT_NOT_CALLED, INPUT_CALLING, classify_dispatch_result
 
 ALLOWED_FIELDS={'spellID','enabled','activity','behavior','distanceOp','cdmState','moving','cdmKind','experimentalEnemies','strategies','targetMode','name','matchIDs'}
 ALLOWED_BEHAVIOR={'emergency','after','trigger','preemptChannel','preempt','scope'}
@@ -104,7 +105,7 @@ def decision_difference(expected,actual):
 class SingleAttempt:
     """保存当前候选；精确成功才推进，未确认结果可重试当前候选。"""
     def __init__(self):
-        self.rows=None; self.phase='STOPPED'; self.reason='未启用'; self.attempted=False; self.attempted_spell_id=None; self.attempted_row_index=None; self.external_call_started=False; self.diagnostic=None; self.source='maintenance'; self.class_token='MAGE'; self.sequence_index=None; self.sequence_context_rows=[]; self.sequence_target_generation=None; self.sequence_event_sequence=None
+        self.rows=None; self.phase='STOPPED'; self.reason='未启用'; self.attempted=False; self.attempted_spell_id=None; self.attempted_row_index=None; self.external_call_started=False; self.input_outcome=INPUT_NOT_CALLED; self.input_reason=None; self.input_outcome_persisted=None; self.persistence_failure=False; self.diagnostic=None; self.source='maintenance'; self.class_token='MAGE'; self.sequence_index=None; self.sequence_context_rows=[]; self.sequence_target_generation=None; self.sequence_event_sequence=None
     def arm(self,config,class_token):
         if self.attempted: self.reason='本次进程已有在途尝试，缺少精确回执'; return False
         if class_token not in MAINTENANCE_SUPPORTED_CLASSES or not isinstance(config,dict) or config.get('enabled') is not True:
@@ -326,18 +327,20 @@ class SingleAttempt:
         self.reason='没有符合策略的增益'; return None
     def seal(self,decision):
         if self.phase!='ARMED' or self.attempted or not isinstance(decision,Decision): return False
-        self.attempted=True; self.attempted_spell_id=decision.spell_id; self.attempted_row_index=decision.row_index; self.phase='LOCKED'; self.reason='已封存尝试；等待可关联的精确回执'; return True
+        self.attempted=True; self.attempted_spell_id=decision.spell_id; self.attempted_row_index=decision.row_index; self.external_call_started=False; self.input_outcome=INPUT_NOT_CALLED; self.input_reason=None; self.input_outcome_persisted=None; self.persistence_failure=False; self.phase='LOCKED'; self.reason='已封存尝试；等待输入调用边界'; return True
 
     def rearm_if_input_not_called(self):
         """仅在已确认尚未调用输入器时重建尝试；调用过输入器的未知结果不可重试。"""
         if self.phase!='LOCKED' or not self.attempted or self.external_call_started: return False
         self.attempted=False; self.attempted_spell_id=None; self.attempted_row_index=None
+        self.external_call_started=False; self.input_outcome=INPUT_NOT_CALLED; self.input_reason=None
+        self.input_outcome_persisted=None; self.persistence_failure=False
         self.phase='ARMED'; self.reason='上次末次复核已阻断；输入器未调用，可重新评估'; self.diagnostic=None
         return True
 
 
 def attempt_once(run,fields,actions,now,protection,latest,clock,audit,runtime_state=None,before_send=None,
-                 trigger_policy=None,trigger_namespace=None):
+                 trigger_policy=None,trigger_namespace=None,after_input_call=None):
     """封存一次身份后才调用独立输入实例；失败与未知均锁定，不推测成功。"""
     run.diagnostic=None
     initial=run.choose(fields,actions,now,runtime_state=runtime_state,trigger_policy=trigger_policy,
@@ -392,6 +395,7 @@ def attempt_once(run,fields,actions,now,protection,latest,clock,audit,runtime_st
     try: recorded=callable(audit) and audit(refreshed) is True
     except Exception: recorded=False
     if not recorded:
+        run.persistence_failure=True
         run.reason='尝试身份记录失败，已锁定且未发送'; return False,run.reason
     final_frame=latest()
     if not isinstance(final_frame,tuple) or len(final_frame)!=3 or final_frame[0] not in ('VALID','OBSERVING') or not isinstance(final_frame[2],dict):
@@ -428,26 +432,72 @@ def attempt_once(run,fields,actions,now,protection,latest,clock,audit,runtime_st
         rollback=getattr(protection,'rollback_dispatch',None)
         if callable(rollback): rollback(reservation)
         run.reason='半自动按键已抬起、前台已变化或授权过期，已锁定且未发送'; return False,run.reason
-    if callable(before_send):
-        try: ready=before_send(refreshed) is True
-        except Exception: ready=False
-        if not ready:
-            rollback=getattr(protection,'rollback_dispatch',None)
-            if callable(rollback): rollback(reservation)
-            run.reason='输入调用前的持久记录失败，已锁定且未发送'; return False,run.reason
-    commit=getattr(protection,'commit_dispatch',None)
-    if callable(commit) and reservation is not None and commit(reservation) is not True:
+    if not callable(before_send):
         rollback=getattr(protection,'rollback_dispatch',None)
         if callable(rollback): rollback(reservation)
-        run.reason='输入频率额度已失效，已锁定且未发送'; return False,run.reason
+        run.persistence_failure=True
+        run.reason='缺少输入调用前的持久记录回调；已锁定且未发送'; return False,run.reason
+    try: ready=before_send(refreshed) is True
+    except Exception: ready=False
+    if not ready:
+        rollback=getattr(protection,'rollback_dispatch',None)
+        if callable(rollback): rollback(reservation)
+        run.persistence_failure=True
+        run.reason='输入调用前的持久记录失败，已锁定且未发送'; return False,run.reason
+    commit=getattr(protection,'commit_dispatch',None)
+    if callable(commit) and reservation is not None:
+        try: committed=commit(reservation) is True
+        except Exception as exc:
+            rollback=getattr(protection,'rollback_dispatch',None)
+            if callable(rollback):
+                try: rollback(reservation)
+                except Exception: pass
+            run.persistence_failure=True
+            run.diagnostic={'stage':'输入频率保护提交','category':'保护检查失败',
+                            'detail':'频率保护提交异常：'+type(exc).__name__}
+            run.reason='输入频率保护提交异常；输入器未调用'; return False,run.reason
+        if not committed:
+            rollback=getattr(protection,'rollback_dispatch',None)
+            if callable(rollback): rollback(reservation)
+            run.persistence_failure=True
+            run.reason='输入频率额度已失效；输入器未调用'; return False,run.reason
     run.external_call_started=True
+    run.input_outcome=INPUT_CALLING
+
+    def persist_outcome(outcome, detail):
+        run.input_outcome=outcome; run.input_reason=str(detail)[:500]
+        if not callable(after_input_call):
+            run.input_outcome_persisted=None
+            run.persistence_failure=True
+            run.diagnostic={'stage':'输入结果持久记录','category':'记录回调缺失',
+                            'detail':'输入器已调用，但没有结果持久记录回调；记录仍须人工核查'}
+            return False
+        try: persisted=after_input_call(outcome,run.input_reason) is True
+        except Exception: persisted=False
+        run.input_outcome_persisted=persisted
+        if not persisted:
+            run.persistence_failure=True
+            run.diagnostic={'stage':'输入结果持久记录','category':'记录写入失败',
+                            'detail':'输入器已调用；接口结果未能完整写入日志，游戏结果仍须回执核查'}
+        return persisted
+
     try:
         result=protection.dispatcher.dispatch(plan)
     except Exception as exc:
         record_failure=getattr(protection,'record_dispatch_exception',None)
-        if callable(record_failure): record_failure()
-        run.reason='输入异常，已锁定：'+type(exc).__name__; return False,run.reason
+        outcome,detail=classify_dispatch_result(error=exc)
+        persist_outcome(outcome,detail)
+        if callable(record_failure):
+            try: record_failure(exc)
+            except TypeError: record_failure()
+        run.reason='输入接口异常；游戏结果未知，已锁定：'+type(exc).__name__; return False,run.reason
+    outcome,detail=classify_dispatch_result(result)
+    persist_outcome(outcome,detail)
     record_result=getattr(protection,'record_dispatch_result',None)
     if callable(record_result): record_result(result)
-    run.reason='输入尝试已发送，结果未关联' if result.sent else '输入未完整发送，已锁定：'+str(result.reason)
-    return bool(result.sent),run.reason
+    run.reason=('输入尝试已发送，结果未关联；Windows 输入接口已接受序列，游戏施法仍待公开回执'
+                if outcome=='INTERFACE_ACCEPTED_GAME_PENDING'
+                else '输入接口结果：'+outcome+'；游戏动作结果未知：'+str(detail))
+    if run.persistence_failure:
+        run.reason+='；接口结果持久记录失败或回调缺失，保持待核查锁'
+    return getattr(result,'sent',False) is True,run.reason

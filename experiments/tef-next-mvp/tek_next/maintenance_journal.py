@@ -10,6 +10,13 @@ REVIEW_STAGES={'INPUT_CALLING','INPUT_UNKNOWN'}
 ACTIVE_STAGES={'PREPARED',*REVIEW_STAGES}
 KNOWN_STAGES={*ACTIVE_STAGES,'RESOLVED'}
 MAX_HISTORY=512
+INPUT_OUTCOMES={
+    'INTERFACE_ACCEPTED_GAME_PENDING',
+    'INTERFACE_PARTIAL_RESULT_UNKNOWN',
+    'INTERFACE_EXCEPTION_RESULT_UNKNOWN',
+    'INTERFACE_REJECTED_BEFORE_NATIVE_CALL',
+    'INTERFACE_REPORTED_FAILURE_RESULT_UNKNOWN',
+}
 
 class PendingJournal:
     def __init__(self,path=None):
@@ -46,6 +53,18 @@ class PendingJournal:
         if not isinstance(active,dict) or active.get('status')!='PENDING': return 'CLEAR'
         stage=active.get('stage','INPUT_UNKNOWN')
         return stage if stage in ACTIVE_STAGES else 'UNREADABLE'
+
+    def snapshot(self):
+        """读取有限的待核查身份及接口结果，不返回按键或原始输入数据。"""
+        if not self.path.exists(): return {'state':'CLEAR'}
+        data=self._read()
+        if data is None: return {'state':'UNREADABLE'}
+        active=data.get('active')
+        if not isinstance(active,dict) or active.get('status')!='PENDING':
+            return {'state':'CLEAR'}
+        return {key:active.get(key) for key in
+                ('request_id','stage','source','spellID','row_index','session','tick',
+                 'input_outcome','input_reason') if key in active} | {'state':active.get('stage')}
 
     def exists(self):
         """输入调用可能发生、或记录损坏时，必须先人工核查。"""
@@ -113,6 +132,37 @@ class PendingJournal:
         if not isinstance(active,dict) or active.get('status')!='PENDING' or active.get('request_id')!=request_id or active.get('stage')!='PREPARED': return False
         updated=dict(active,stage='INPUT_CALLING')
         return self._replace({'version':2,'history':list(data.get('history',[]))[-MAX_HISTORY:],'active':updated})
+
+    def mark_input_outcome(self,request_id,outcome,reason):
+        """记录接口调用结果；该状态仍等待公开游戏事件，绝不代表施法成功。"""
+        if (not isinstance(request_id,str) or not request_id or not isinstance(outcome,str)
+                or outcome not in INPUT_OUTCOMES
+                or not isinstance(reason,str)):
+            return False
+        data=self._read()
+        if data is None or data.get('version')!=2: return False
+        active=data.get('active')
+        if (not isinstance(active,dict) or active.get('status')!='PENDING'
+                or active.get('request_id')!=request_id or active.get('stage')!='INPUT_CALLING'):
+            return False
+        updated=dict(active,stage='INPUT_UNKNOWN',input_outcome=outcome,input_reason=reason[:500])
+        return self._replace({'version':2,'history':list(data.get('history',[]))[-MAX_HISTORY:],'active':updated})
+
+    def resolve_not_called(self,request_id,reason):
+        """仅供当前执行栈已确认尚未调用输入器时结清记录。"""
+        if not isinstance(request_id,str) or not request_id or not isinstance(reason,str): return False
+        data=self._read()
+        if data is None or data.get('version')!=2: return False
+        active=data.get('active')
+        if not isinstance(active,dict) or active.get('status')!='PENDING': return False
+        if active.get('request_id')!=request_id or active.get('stage') not in ('PREPARED','INPUT_CALLING'):
+            return False
+        resolved=dict(active,status='NOT_SENT',stage='RESOLVED',resolution=reason[:500],
+                      input_outcome='NOT_CALLED')
+        history=list(data.get('history',[])); history.append(resolved)
+        if not self._replace({'version':2,'history':history[-MAX_HISTORY:],'active':None}): return False
+        self.last_request_id=request_id
+        return True
 
     def resolve(self,request_id,status,receipt):
         """结清当前请求的精确施法回执或已核实的无起手超时；保留记录历史。"""

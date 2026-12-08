@@ -61,6 +61,25 @@ def test_unknown_physical_state_and_pending_recovery_block():
     dispatcher.checker=lambda:False
     assert p.stop()[0] and monitor.stopped
 
+def test_modifier_release_exception_keeps_monitor_and_recovery_blocked():
+    p,_,monitor,_,dispatcher=setup()
+    dispatcher.pending=True
+    def raise_release(): raise OSError('模拟按键释放异常')
+    dispatcher.release_modifiers=raise_release
+    assert not p.recover()[0]
+    ok,reason=p.stop()
+    assert not ok and '按键释放异常' in reason
+    assert p.started and not monitor.stopped and dispatcher.pending
+    assert not p.preflight('1')[0]
+
+def test_monitor_stop_exception_retains_started_state():
+    p,_,monitor,_,_=setup()
+    def raise_stop(): raise OSError('模拟钩子停止异常')
+    monitor.stop=raise_stop
+    ok,reason=p.stop()
+    assert not ok and '监控停止异常' in reason
+    assert p.started and not monitor.stopped
+
 def test_hook_failure_and_session_change_fail_closed():
     p,now,monitor,_,_=setup(); permit,_=p.preflight('1'); monitor.error='hook_failed'
     assert not p.recheck(permit)[0]; monitor.error=None

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import tempfile
 import time
+import uuid
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog, simpledialog
 
@@ -29,6 +30,7 @@ from maintenance_dispatch import SingleAttempt, attempt_once, arcane_only_config
 from arcane_diagnostic import describe as describe_arcane
 from maintenance_lease import MaintenanceLease
 from maintenance_journal import PendingJournal
+from dispatch_records import persist_before_input_call, persist_input_outcome, settle_not_called_attempt
 from observation_presenter import observation_summary, current_actions
 from diagnostics import SessionLog
 from plan_model import sequence, replace_group
@@ -95,7 +97,7 @@ class App:
         self.observer=Observer(Path(path).parent/'logs',protocol=10); self.plans=[]; self.selected_plan=None; self.observed_actions=[]; self.library_entries=[]; self.observed_fields=None
         self.current_class=None; self.game_root=self.draft.saved.get('game_root'); self.browse_class=self.draft.saved.get('browse_class','自动'); self.last_plans=copy.deepcopy(self.draft.saved.get('last_plans',{}))
         if not isinstance(self.last_plans,dict): self.last_plans={}
-        self.undo_stack=[]; self.redo_stack=[]; self._selected_row_id=None; self.protection=None; self.maintenance_run=SingleAttempt(); self.maintenance_config=None; self.maintenance_lease=None; self.maintenance_audit=None; self.maintenance_journal=PendingJournal(); self.maintenance_last_block=None
+        self.undo_stack=[]; self.redo_stack=[]; self._selected_row_id=None; self.protection=None; self.maintenance_run=SingleAttempt(); self.maintenance_config=None; self.maintenance_lease=None; self.maintenance_audit=None; self.maintenance_journal=PendingJournal(); self.maintenance_request_id=None; self.maintenance_last_block=None
         root.protocol('WM_DELETE_WINDOW', self.close)
         root.title('TEK Next · 战术配置工作台（候选版）')
         root.geometry('1280x800'); root.minsize(960, 600); root.configure(bg=BG)
@@ -214,6 +216,7 @@ class App:
             if not self.maintenance_lease: self.maintenance_lease=MaintenanceLease()
             if not self.maintenance_lease.acquire(): raise ValueError('另一实验实例已启用增益输入')
             self.maintenance_audit=SessionLog(self.draft.path.parent/'maintenance-audit',max_bytes=1024*1024)
+            self.maintenance_request_id=uuid.uuid4().hex
             if not self.maintenance_audit.write('maintenance_armed',class_token='MAGE',mode='one_attempt'):
                 raise ValueError('审计日志不可写')
             if not self.protection: self.protection=InputProtection()
@@ -262,13 +265,28 @@ class App:
         if not log or log.error or log.stopped:
             self.stop_maintenance(); self.maintenance_status.config(text='增益实验已停止：诊断日志不可用'); return
         def audit(decision):
-            self.maintenance_journal.seal(decision)
-            return log.write('maintenance_attempt_sealed',spellID=decision.spell_id,token=decision.token,
+            if not self.maintenance_journal.seal(decision,self.maintenance_request_id): return False
+            return log.write('maintenance_attempt_sealed',request_id=self.maintenance_request_id,
+                spellID=decision.spell_id,token=decision.token,
                 ap_session=decision.session,ap_tick=decision.tick,observed_at=decision.observed_at,
                 control_revision=decision.control_revision)
+        def before_send(decision):
+            return persist_before_input_call(self.maintenance_journal,log,self.maintenance_request_id,
+                'maintenance_input_calling',spellID=decision.spell_id,row_index=decision.row_index)
+        def after_input_call(outcome,detail):
+            return persist_input_outcome(self.maintenance_journal,log,self.maintenance_request_id,
+                'maintenance_input_outcome',outcome,detail,
+                spellID=self.maintenance_run.attempted_spell_id,row_index=self.maintenance_run.attempted_row_index)
         try:
-            result,reason=attempt_once(self.maintenance_run,fields,actions,time.monotonic(),self.protection,lambda:self.observer.latest,time.monotonic,audit)
+            result,reason=attempt_once(self.maintenance_run,fields,actions,time.monotonic(),self.protection,
+                lambda:self.observer.latest,time.monotonic,audit,before_send=before_send,
+                after_input_call=after_input_call)
         except Exception as exc:
+            if self.maintenance_run.attempted and not self.maintenance_run.external_call_started:
+                if not settle_not_called_attempt(self.maintenance_run,self.maintenance_journal,
+                        self.maintenance_request_id,'异常期间当前调用栈确认输入器未调用'):
+                    self.maintenance_status.config(text='增益实验已锁定：未调用记录无法安全结清；输入器未调用')
+                    return
             self.stop_maintenance(); log.write('maintenance_error',error=type(exc).__name__)
             self.maintenance_status.config(text='增益实验已停止：内部异常 '+type(exc).__name__); return
         detail=self.maintenance_run.diagnostic
@@ -278,8 +296,23 @@ class App:
             log.write('maintenance_waiting',reason=reason,diagnostic=detail)
             self.maintenance_last_block=block
         if result is not None:
-            if not log.write('maintenance_attempt',spellID=self.maintenance_run.attempted_spell_id,input_sent=result,reason=reason,receipt='UNKNOWN',diagnostic=self.maintenance_run.diagnostic):
+            if (not self.maintenance_run.external_call_started and
+                    not settle_not_called_attempt(self.maintenance_run,self.maintenance_journal,
+                        self.maintenance_request_id,reason)):
+                self.maintenance_status.config(text='增益实验已锁定：确认输入器未调用，但持久记录无法结清'); return
+            if self.maintenance_run.persistence_failure:
+                self.maintenance_status.config(text='增益实验已暂停：尝试或结果记录失败；输入阶段 '+
+                    self.maintenance_run.input_outcome+'；需核查后再继续'); return
+            if not log.write('maintenance_attempt',request_id=self.maintenance_request_id,
+                    spellID=self.maintenance_run.attempted_spell_id,input_sent=result,reason=reason,
+                    input_call_started=self.maintenance_run.external_call_started,
+                    interface_outcome=self.maintenance_run.input_outcome,
+                    interface_result_persisted=self.maintenance_run.input_outcome_persisted,
+                    receipt='WAITING_PUBLIC_EVENT' if result else 'NOT_CONFIRMED',diagnostic=self.maintenance_run.diagnostic):
                 self.maintenance_status.config(text='增益实验已锁定：结果日志写入失败；输入结果需人工核查')
+            elif self.maintenance_run.external_call_started:
+                self.maintenance_status.config(text='增益实验已锁定：输入阶段 '+self.maintenance_run.input_outcome+
+                    '；游戏动作结果仍待公开回执，需人工核查后再解除')
     def close(self):
         self.maintenance_run.stop()
         if self.protection:

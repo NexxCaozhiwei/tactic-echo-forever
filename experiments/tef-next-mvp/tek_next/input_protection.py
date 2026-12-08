@@ -10,6 +10,7 @@ from tek.src.physical_input import PhysicalInputPause, WindowsPhysicalInputMonit
 from tek.src.windows_foreground import WindowsForegroundDetector
 from tek.src.windows_sendinput import WindowsSendInputDispatcher, VIRTUAL_KEYS
 from tek.src.input_planner import plan_binding
+from dispatch_outcome import (INPUT_NOT_CALLED, classify_dispatch_result)
 
 @dataclass(frozen=True)
 class Permit:
@@ -38,6 +39,7 @@ class InputProtection:
         self.rate_limiter=DispatchRateLimiter(clock=clock)
         self.failure_tracker=DispatchFailureTracker(clock=clock)
         self.error_locked=False
+        self.last_dispatch_outcome=INPUT_NOT_CALLED; self.last_dispatch_reason=None
         self.started=False; self.session=None; self.tick=None; self.counter=0; self.last_advance=None; self.source_bounds=None
 
     def _foreground_hwnd(self):
@@ -173,10 +175,15 @@ class InputProtection:
         return True,'保护复核通过（未发送）'
 
     def recover(self):
-        if not self.dispatcher.recovery_pending(): return True,'无需恢复'
-        if not self.started or self.monitor.health_reason() is not None: return False,'监控不可用，等待恢复'
-        result=self.dispatcher.release_modifiers()
-        return bool(result.sent and not self.dispatcher.recovery_pending()),result.reason
+        try:
+            if not self.dispatcher.recovery_pending(): return True,'无需恢复'
+            if not self.started or self.monitor.health_reason() is not None: return False,'监控不可用，等待恢复'
+            result=self.dispatcher.release_modifiers()
+            if result.sent and not self.dispatcher.recovery_pending(): return True,result.reason
+            return False,result.reason
+        except Exception as exc:
+            # 释放结果未知时保留 dispatcher 的恢复标记，并阻断后续输入。
+            return False,'按键释放异常；恢复状态保留：'+type(exc).__name__
 
     def reserve_dispatch(self,plan):
         if self.error_locked: return None,'dispatch_error_locked'
@@ -189,6 +196,7 @@ class InputProtection:
         return self.rate_limiter.commit(reservation)
 
     def record_dispatch_result(self,result):
+        self.last_dispatch_outcome,self.last_dispatch_reason=classify_dispatch_result(result)
         if getattr(result,'sent',False) is True:
             self.failure_tracker.record_success()
             return None
@@ -199,7 +207,8 @@ class InputProtection:
             return state
         return self.failure_tracker.snapshot()
 
-    def record_dispatch_exception(self):
+    def record_dispatch_exception(self,error=None):
+        self.last_dispatch_outcome,self.last_dispatch_reason=classify_dispatch_result(error=error or RuntimeError('unknown'))
         locked,state=self.failure_tracker.record_failure()
         if locked: self.error_locked=True
         return state
@@ -214,12 +223,17 @@ class InputProtection:
         return {'error_locked':self.error_locked,
                 'dispatch_failures':self.failure_tracker.snapshot(),
                 'rate_limiter':self.rate_limiter.snapshot(),
+                'last_dispatch_outcome':self.last_dispatch_outcome,
+                'last_dispatch_reason':self.last_dispatch_reason,
                 'monitor_health':self.monitor.health_reason() if self.started else '未启动'}
 
     def stop(self):
         ok,reason=self.recover()
         if not ok: return False,reason
         if not self.started: return True,'已停止'
-        if not self.monitor.stop(): return False,'输入监控正在停止'
+        try:
+            if not self.monitor.stop(): return False,'输入监控正在停止'
+        except Exception as exc:
+            return False,'输入监控停止异常；资源状态保留：'+type(exc).__name__
         self.started=False; self.session=None; self.tick=None; self.last_advance=None
         return True,'已停止'

@@ -15,6 +15,45 @@ def test_draft_save_cancel_and_unknown_fields(tmp_path):
     assert json.loads(path.read_text(encoding='utf-8'))['future']=={'x':1}
     d.name='未保存'; d.cancel(); assert d.name=='新名'
 
+def test_legacy_tk_attempt_uses_durable_call_and_outcome_callbacks(tmp_path,tk_session,monkeypatch):
+    from types import SimpleNamespace
+    from dispatch_outcome import INPUT_ACCEPTED_GAME_PENDING
+    from maintenance_journal import PendingJournal
+
+    root=tk.Toplevel(tk_session); root.withdraw()
+    try:
+        app=studio.App(root,tmp_path/'workspace.json')
+        config={'enabled':True,'rows':{1:{'spellID':10157}}}
+        app.draft.imported={'maintenance':{'MAGE':config}}
+        app.draft.saved['imported']=studio.encode(app.draft.imported)
+        app.maintenance_config=config
+        assert app.maintenance_run.arm(config,'MAGE')
+        app.protection=SimpleNamespace(started=True)
+        app.maintenance_journal=PendingJournal(tmp_path/'pending.json')
+        app.maintenance_audit=studio.SessionLog(tmp_path/'audit')
+        app.maintenance_request_id='tk-request'
+
+        def fake_attempt(run,*args,**kwargs):
+            decision=SimpleNamespace(spell_id=10157,token=6,session=1,tick=2,observed_at=1.0,
+                control_revision=1,row_index=1,source='maintenance',event_baseline=4)
+            assert kwargs['audit'](decision) if 'audit' in kwargs else args[-1](decision)
+            assert kwargs['before_send'](decision) is True
+            run.attempted=True; run.attempted_spell_id=10157; run.attempted_row_index=1
+            run.external_call_started=True; run.input_outcome=INPUT_ACCEPTED_GAME_PENDING
+            run.input_outcome_persisted=kwargs['after_input_call'](INPUT_ACCEPTED_GAME_PENDING,'input_sent')
+            return True,'接口已接受'
+
+        monkeypatch.setattr(studio,'attempt_once',fake_attempt)
+        app.tick_maintenance({},[])
+        snapshot=app.maintenance_journal.snapshot()
+        assert snapshot['state']=='INPUT_UNKNOWN'
+        assert snapshot['input_outcome']==INPUT_ACCEPTED_GAME_PENDING
+        assert '待公开回执' in app.maintenance_status.cget('text')
+        events=[json.loads(line)['event'] for line in app.maintenance_audit.path.read_text(encoding='utf-8').splitlines()]
+        assert 'maintenance_input_calling' in events and 'maintenance_input_outcome' in events
+    finally:
+        root.destroy()
+
 def test_invalid_file_is_not_overwritten(tmp_path):
     path=tmp_path/'workspace.json'; path.write_text('{',encoding='utf-8')
     d=studio.Draft(path); d.name='新名'

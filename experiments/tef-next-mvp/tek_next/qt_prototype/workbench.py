@@ -32,6 +32,9 @@ from cast_history import CastHistory
 from maintenance_lease import MaintenanceLease
 from maintenance_journal import PendingJournal
 from receipt_matcher import Attempt as ReceiptAttempt, ReceiptMatcher
+from dispatch_records import (persist_before_input_call, persist_input_outcome,
+                              persist_receipt_state, persist_receipt_resolution,
+                              settle_not_called_attempt)
 from diagnostics import SessionLog
 from strategy_preview import preview_row
 from priority_preview import (preview_priority, reset_combat_usage_on_entry,
@@ -275,12 +278,22 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if hasattr(self,'pending_lock_banner'):
             self.pending_lock_banner.setVisible(pending or error_locked)
             if pending:
-                state_reader=getattr(self.maintenance_journal,'state',None)
-                stage=state_reader() if callable(state_reader) else 'INPUT_UNKNOWN'
-                stage_text={'INPUT_CALLING':'输入函数可能已调用，结果尚未确认',
-                            'INPUT_UNKNOWN':'输入结果未知',
-                            'UNREADABLE':'待处理记录不可读取',
-                            'PREPARED':'记录已封存，但输入调用阶段未知'}.get(stage,'存在待核查输入尝试')
+                snapshot_reader=getattr(self.maintenance_journal,'snapshot',None)
+                snapshot=snapshot_reader() if callable(snapshot_reader) else {'state':'INPUT_UNKNOWN'}
+                stage=snapshot.get('state')
+                outcome=snapshot.get('input_outcome')
+                outcome_text={
+                    'INTERFACE_ACCEPTED_GAME_PENDING':'Windows 输入接口已接受序列；仍须等待游戏公开回执',
+                    'INTERFACE_PARTIAL_RESULT_UNKNOWN':'输入接口报告部分输入；游戏结果未知',
+                    'INTERFACE_EXCEPTION_RESULT_UNKNOWN':'输入接口异常；游戏结果未知',
+                    'INTERFACE_REJECTED_BEFORE_NATIVE_CALL':'接口在原生发送前拒绝；本次仍保留核查记录',
+                    'INTERFACE_REPORTED_FAILURE_RESULT_UNKNOWN':'接口报告失败；游戏结果未知',
+                }.get(outcome,'输入接口调用后结果未知')
+                if stage=='INPUT_CALLING': stage_text='输入函数可能已调用；中断时无法确定接口是否实际调用'
+                elif stage=='INPUT_UNKNOWN': stage_text=outcome_text
+                elif stage=='PREPARED': stage_text='记录已封存；等待调用输入器，当前记录本身不表示已派发'
+                elif stage=='UNREADABLE': stage_text='待处理记录不可读取'
+                else: stage_text='存在待核查输入尝试'
                 message=stage_text+'。请先核对游戏状态、实验日志和相关按键释放；解除锁定不会认定旧施法成功。'
             else:
                 message='输入保护处于异常锁定。请先核查实验日志和按键状态；手动恢复不会自动派发。'
@@ -1750,12 +1763,31 @@ class Workbench(ProjectTransferActions,QMainWindow):
         return len(matches)==1
     def retry_unconfirmed_dispatch(self,reason,event_sequence=None):
         kind='list' if self.dispatch_kind=='sequence' else 'priority'
-        if not self.priority_run.external_call_started and not self.maintenance_journal.exists():
+        if not self.priority_run.external_call_started and self.maintenance_journal.exists():
             if self.priority_audit:
-                self.priority_audit.write(kind+'_attempt_not_sent',request_id=self.priority_request_id,
-                    spellID=self.priority_run.attempted_spell_id,row_index=self.priority_run.attempted_row_index,
-                    reason=str(reason),event_sequence=event_sequence,
-                    note='已确认末次复核阻断，输入函数尚未调用；可安全重新评估')
+                self.priority_audit.write(kind+'_attempt_not_sent_record_locked',
+                    request_id=self.priority_request_id,spellID=self.priority_run.attempted_spell_id,
+                    reason=str(reason),input_outcome='NOT_CALLED',input_call_started=False,
+                    note='当前调用栈确认输入器未调用，但旧持久记录无法安全结清；停止并保留锁')
+            self.pause_priority('输入器未调用，但尝试记录无法安全结清')
+            status='已确认输入器未调用；持久记录无法安全结清，已停止并保留锁'
+            if kind=='list': self.sequence_status.setText('列表循环：'+status)
+            else: self.priority_status.setText('优先级派发：'+status)
+            self.priority_input_sent=False; self.priority_retry_at=None
+            if self.maintenance_lease: self.maintenance_lease.close()
+            self.sync_dispatch_toggle(); return False
+        if not self.priority_run.external_call_started and not self.maintenance_journal.exists():
+            if not self.priority_audit or not self.priority_audit.write(kind+'_attempt_not_sent',
+                    request_id=self.priority_request_id,spellID=self.priority_run.attempted_spell_id,
+                    row_index=self.priority_run.attempted_row_index,reason=str(reason),
+                    event_sequence=event_sequence,input_outcome=self.priority_run.input_outcome,
+                    input_call_started=False,
+                    note='当前调用栈确认输入器尚未调用；可安全重新评估'):
+                self.stop_priority('未调用尝试审计记录失败')
+                status='已确认输入器未调用，但审计记录失败；派发已停止'
+                if kind=='list': self.sequence_status.setText('列表循环：'+status)
+                else: self.priority_status.setText('优先级派发：'+status)
+                return False
             if not self.priority_run.rearm_if_input_not_called():
                 self.stop_priority('无法安全重建未发送尝试'); return False
             self.priority_input_sent=False; self.priority_receipt=ReceiptMatcher()
@@ -1769,8 +1801,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.priority_audit.write(kind+'_attempt_unconfirmed',request_id=self.priority_request_id,
                 spellID=self.priority_run.attempted_spell_id,row_index=self.priority_run.attempted_row_index,
                 reason=str(reason),event_sequence=event_sequence,
+                input_outcome=self.priority_run.input_outcome,
+                input_call_started=self.priority_run.external_call_started,
                 **self.priority_receipt.diagnostic_fields(),
-                note='输入函数已调用但精确回执未知；停止运行，不自动重发')
+                note='输入接口调用后结果未知或回执无法确认；停止运行，不自动重发')
         status='回执未确认（'+str(reason)+'）；已暂停且不重发，运行进度保留；请核查日志后解除锁定'
         self.pause_priority('输入结果未知；待人工核查')
         self.priority_input_sent=False; self.priority_retry_at=None
@@ -1815,8 +1849,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
         epoch=self.protection.guard.epoch() if self.protection and self.protection.guard else None
         if type(epoch) is not int or epoch!=self.priority_receipt_epoch:
             return '人工输入代次变化，保留待核查锁'
-        if self.maintenance_journal.state()!='INPUT_CALLING':
-            return '持久尝试记录未处于已调用输入阶段'
+        if self.maintenance_journal.state() not in ('INPUT_CALLING','INPUT_UNKNOWN'):
+            return '持久尝试记录未处于可能已调用输入阶段'
         if not self.saved_run_configuration_matches(kind):
             return '已保存的运行方案已变化'
         actions=fields.get('动作目录')
@@ -1924,9 +1958,20 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if self.protection and self.protection.dispatcher.recovery_pending(): self.statusBar().showMessage('存在待恢复按键，不能解除',8000); return
         if self.maintenance_lease is None: self.maintenance_lease=MaintenanceLease()
         if not self.maintenance_lease.acquire(): self.maintenance_status.setText('另一实验实例正在运行'); return
-        stage=self.maintenance_journal.state() if pending else 'CLEAR'
+        journal_snapshot=self.maintenance_journal.snapshot() if pending else {'state':'CLEAR'}
+        stage=journal_snapshot.get('state')
+        outcome=journal_snapshot.get('input_outcome')
+        outcome_detail={
+            'INTERFACE_ACCEPTED_GAME_PENDING':'Windows 输入接口已接受序列，但游戏结果尚未由公开回执确认',
+            'INTERFACE_PARTIAL_RESULT_UNKNOWN':'输入接口报告部分输入，游戏结果未知',
+            'INTERFACE_EXCEPTION_RESULT_UNKNOWN':'输入接口发生异常，游戏结果未知',
+            'INTERFACE_REJECTED_BEFORE_NATIVE_CALL':'接口在原生发送前拒绝，保留核查记录',
+            'INTERFACE_REPORTED_FAILURE_RESULT_UNKNOWN':'输入接口报告失败，游戏结果未知',
+        }.get(outcome,'输入调用阶段或结果未知')
         detail=('连续输入异常达到保护阈值' if error_locked else
-                '输入函数调用结果未知' if stage in ('INPUT_CALLING','INPUT_UNKNOWN') else '尝试记录不可读取')
+                outcome_detail if stage=='INPUT_UNKNOWN' else
+                '输入器可能已调用；精确结果待核查' if stage=='INPUT_CALLING' else
+                '尝试记录不可读取')
         answer=QMessageBox.question(self,'核查待处理尝试',f'{detail}。请检查游戏状态、实验日志，并确认相关按键已经释放。手动解除不会证明旧施法成功。确定解除锁定吗？',QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No)
         if answer!=QMessageBox.StandardButton.Yes:
             if not self.maintenance_run.attempted: self.maintenance_lease.close()
@@ -1987,7 +2032,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                     event_state.get('身份版本'),event_state.get('序号'))
                 new_state=(self.maintenance_receipt.state,self.maintenance_receipt.reason)
                 if new_state!=self.maintenance_receipt_state:
-                    if not self.maintenance_audit or not self.maintenance_audit.write('maintenance_receipt_state',
+                    if not persist_receipt_state(self.maintenance_audit,'maintenance_receipt_state',
                             request_id=self.maintenance_request_id,state=new_state[0],reason=new_state[1],
                             event_sequence=event_state.get('序号'),matches=matches,manual_input_unchanged=manual_clear,
                             **self.maintenance_receipt.diagnostic_fields()):
@@ -1998,18 +2043,13 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 if matches:
                     observed=matches[-1]
                     terminal='SUCCEEDED' if observed['status']=='OBSERVED_SUCCEEDED' else 'FAILED'
-                    if not self.maintenance_journal.resolve(self.maintenance_request_id,terminal,observed):
+                    if not persist_receipt_resolution(self.maintenance_journal,self.maintenance_audit,
+                            self.maintenance_request_id,terminal,observed,'maintenance_attempt_resolved'):
                         self.maintenance_active=False
-                        self.maintenance_status.setText('增益维护已锁定：无法结清持久尝试记录；需人工核查')
+                        self.maintenance_status.setText('增益维护已锁定：终态日志或持久尝试结清失败；需人工核查')
                         self.sync_dispatch_toggle(); return
                     if terminal=='SUCCEEDED':
                         self.cast_history.mark_strategy_success('MAGE',observed.get('spellID'))
-                    if not self.maintenance_audit.write('maintenance_attempt_resolved',request_id=self.maintenance_request_id,
-                            outcome=terminal,receipt=observed):
-                        self.maintenance_active=False
-                        self.maintenance_status.setText('增益维护已停止：回执已结清但审计记录写入失败')
-                        self.maintenance_run=SingleAttempt(); self.maintenance_input_sent=False
-                        self.sync_dispatch_toggle(); return
                     self.maintenance_input_sent=False; self.maintenance_receipt=ReceiptMatcher()
                     current=(self.workspace.data.get('maintenance') or {}).get('MAGE') if isinstance(self.workspace.data,dict) else None
                     can_continue=(self.maintenance_active and current==self.maintenance_config and not self.workspace.dirty
@@ -2070,13 +2110,22 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 observed_at=decision.observed_at,control_revision=decision.control_revision,
                 event_baseline=decision.event_baseline,manual_epoch=epoch)
         def before_send(decision):
-            if not self.maintenance_journal.mark_input_calling(self.maintenance_request_id): return False
-            return log.write('maintenance_input_calling',request_id=self.maintenance_request_id,
-                row_index=decision.row_index,spellID=decision.spell_id)
+            return persist_before_input_call(self.maintenance_journal,log,self.maintenance_request_id,
+                'maintenance_input_calling',row_index=decision.row_index,spellID=decision.spell_id)
+        def after_input_call(outcome,detail):
+            return persist_input_outcome(self.maintenance_journal,log,self.maintenance_request_id,
+                'maintenance_input_outcome',outcome,detail,row_index=self.maintenance_run.attempted_row_index,
+                spellID=self.maintenance_run.attempted_spell_id)
         try:
             runtime=self.cast_history.state_for_rows(self.maintenance_run.rows,time.monotonic(),'MAGE')
-            result,reason=attempt_once(self.maintenance_run,fields,actions,time.monotonic(),self.protection,lambda:self.observer.latest if self.observer else None,time.monotonic,audit,runtime_state=runtime,before_send=before_send)
+            result,reason=attempt_once(self.maintenance_run,fields,actions,time.monotonic(),self.protection,lambda:self.observer.latest if self.observer else None,time.monotonic,audit,runtime_state=runtime,before_send=before_send,after_input_call=after_input_call)
         except Exception as exc:
+            if self.maintenance_run.attempted and not self.maintenance_run.external_call_started:
+                if not settle_not_called_attempt(self.maintenance_run,self.maintenance_journal,
+                        self.maintenance_request_id,'尝试期间异常，但当前调用栈确认输入器未调用'):
+                    self.maintenance_active=False
+                    self.maintenance_status.setText('增益维护已锁定：异常后无法安全结清未调用记录')
+                    self.sync_dispatch_toggle(); return
             self.stop_maintenance(); log.write('maintenance_error',error=type(exc).__name__); self.maintenance_status.setText('增益实验已停止：内部异常 '+type(exc).__name__); return
         detail=self.maintenance_run.diagnostic
         self.maintenance_status.setText('增益维护：'+reason+('；'+detail['category']+'：'+detail['detail'] if detail else ''))
@@ -2085,15 +2134,32 @@ class Workbench(ProjectTransferActions,QMainWindow):
             log.write('maintenance_waiting',reason=reason,diagnostic=detail); self.maintenance_last_block=block
         if result is not None:
             self.maintenance_input_sent=result is True
+            if not self.maintenance_run.external_call_started:
+                settled=settle_not_called_attempt(self.maintenance_run,self.maintenance_journal,
+                    self.maintenance_request_id,reason)
+                if not settled:
+                    self.maintenance_active=False
+                    self.maintenance_status.setText('增益维护已锁定：确认输入器未调用，但尝试记录无法安全结清')
+                    self.sync_dispatch_toggle(); return
+            if self.maintenance_run.persistence_failure:
+                self.maintenance_active=False
+                self.maintenance_status.setText('增益维护已暂停：记录或输入保护异常；输入阶段 '+self.maintenance_run.input_outcome+'，游戏结果仍以公开回执为准')
+                self.sync_dispatch_toggle(); return
             if not log.write('maintenance_attempt',request_id=self.maintenance_request_id,
                     row_index=self.maintenance_run.attempted_row_index,
                     spellID=self.maintenance_run.attempted_spell_id,input_sent=result,reason=reason,
-                    receipt='WAITING_CAST_GUID' if result else 'UNKNOWN',diagnostic=detail):
+                    interface_outcome=self.maintenance_run.input_outcome,
+                    input_call_started=self.maintenance_run.external_call_started,
+                    interface_result_persisted=self.maintenance_run.input_outcome_persisted,
+                    receipt='WAITING_PUBLIC_EVENT' if result else 'NOT_CONFIRMED',diagnostic=detail):
                 self.maintenance_active=False
                 self.maintenance_status.setText('增益维护已锁定：结果日志写入失败；输入结果需人工核查')
             elif result is not True:
                 self.maintenance_active=False
-                self.maintenance_status.setText('增益维护已锁定：本次输入结果未知，持久锁保留；需人工核查')
+                if self.maintenance_run.external_call_started:
+                    self.maintenance_status.setText('增益维护已锁定：'+self.maintenance_run.input_outcome+'；游戏结果未知，持久锁保留；需人工核查')
+                else:
+                    self.maintenance_status.setText('增益维护已停止：已确认输入器未调用；本轮未派发')
     def update_priority_combat_lifecycle(self,fields):
         if not isinstance(fields,dict): return True
         frame=fields.get('采集帧身份')
@@ -2248,24 +2314,26 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 result=self.priority_receipt.observe(identity,event_state.get('事件',()),True,manual_clear,
                     event_state.get('身份版本'),event_state.get('序号'))
                 new_state=(self.priority_receipt.state,self.priority_receipt.reason)
-                if new_state!=self.priority_receipt_state and self.priority_audit:
-                    self.priority_audit.write('priority_receipt_state',request_id=self.priority_request_id,
+                if new_state!=self.priority_receipt_state:
+                    if not persist_receipt_state(self.priority_audit,'priority_receipt_state',
+                        request_id=self.priority_request_id,
                         state=new_state[0],reason=new_state[1],event_sequence=event_state.get('序号'),
                         matches=result,manual_input_unchanged=manual_clear,
-                        **self.priority_receipt.diagnostic_fields())
+                        **self.priority_receipt.diagnostic_fields()):
+                        self.retry_unconfirmed_dispatch('回执状态日志写入失败；持久尝试保留待核查',
+                            event_state.get('序号'))
+                        return
                     self.priority_receipt_state=new_state
                 if result:
                     observed=result[-1]
                     terminal='SUCCEEDED' if observed['status']=='OBSERVED_SUCCEEDED' else 'FAILED'
-                    journal_resolved=self.maintenance_journal.resolve(self.priority_request_id,terminal,observed)
-                    if not journal_resolved and self.priority_group_run is not None:
-                        self.priority_active=False
-                        self.priority_status.setText('优先级派发已锁定：技能组回执已确认，但无法结清步骤记录；需人工核查')
-                        self.sync_dispatch_toggle(); return
-                    if not journal_resolved and self.priority_audit:
-                        self.priority_audit.write('priority_journal_resolution_unavailable',
-                            request_id=self.priority_request_id,spellID=observed.get('spellID'),outcome=terminal,
-                            note='单项 APL 精确回执已观察；旧持久记录仍保留，继续无状态优先级重评')
+                    if not persist_receipt_resolution(self.maintenance_journal,self.priority_audit,
+                            self.priority_request_id,terminal,observed,'priority_attempt_resolved',
+                            row_index=self.priority_row_index,group_index=self.priority_group_index,
+                            re_evaluate_from='priority_top' if terminal=='SUCCEEDED' or self.priority_group_run is None else 'group_current_step'):
+                        self.retry_unconfirmed_dispatch('精确回执已观察，但终态日志或持久记录结清失败；待人工核查',
+                            event_state.get('序号'))
+                        return
                     if terminal=='SUCCEEDED' and type(self.priority_row_index) is int:
                         row=(self.priority_config[2].get(self.priority_row_index) if self.priority_config else None)
                         if isinstance(row,dict) and row.get('usagePolicy','always') in ('combat','target'):
@@ -2314,13 +2382,6 @@ class Workbench(ProjectTransferActions,QMainWindow):
                         self.priority_group_run=None; self.priority_group_index=None; self.priority_group_step_index=None
                         if not group_completed and isinstance(self.priority_pending_trigger,dict) and self.priority_pending_trigger.get('group') is True:
                             self.priority_pending_trigger=None
-                    if self.priority_audit and not self.priority_audit.write('priority_attempt_resolved',request_id=self.priority_request_id,
-                            outcome=terminal,row_index=self.priority_row_index,
-                            re_evaluate_from='priority_top' if terminal=='SUCCEEDED' or not had_group else 'group_current_step',
-                            receipt=observed):
-                        self.priority_active=False
-                        self.priority_status.setText('优先级派发已锁定：回执已落盘，审计日志写入失败；停止后续输入')
-                        return
                     if self.priority_target_change_pending is not None and self.priority_group_run is None:
                         # 先落定当前精确回执，再清理目标作用域历史；未知结果仍留在持久锁中。
                         self.priority_input_sent=False
@@ -2383,6 +2444,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if not log or log.error or log.stopped:
             self.stop_priority('审计日志不可用'); self.priority_status.setText('优先级派发已停止：审计日志不可用'); return
         def audit(decision):
+            epoch=self.protection.guard.epoch()
+            if type(epoch) is not int: return False
             if not self.priority_receipt.begin(ReceiptAttempt(self.priority_request_id,decision.session,
                     decision.event_baseline,decision.spell_id,time.monotonic())): return False
             journal_sealed=self.maintenance_journal.seal(decision,self.priority_request_id)
@@ -2390,18 +2453,20 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.priority_row_index=None if self.priority_group_run is not None else decision.row_index
             if self.priority_group_run is not None:
                 self.priority_group_step_index=decision.row_index
-            self.priority_receipt_epoch=self.protection.guard.epoch()
+            self.priority_receipt_epoch=epoch
             return log.write('priority_attempt_sealed',request_id=self.priority_request_id,spellID=decision.spell_id,
                 row_index=decision.row_index,group_index=self.priority_group_index,
                 token=decision.token,ap_session=decision.session,ap_tick=decision.tick,observed_at=decision.observed_at,
                 control_revision=decision.control_revision,event_baseline=decision.event_baseline,
                 manual_epoch=self.priority_receipt_epoch,journal_sealed=journal_sealed)
         def before_send(decision):
-            journal_calling=self.maintenance_journal.mark_input_calling(self.priority_request_id)
-            if not journal_calling and self.priority_group_run is not None: return False
-            return log.write('priority_input_calling',request_id=self.priority_request_id,
-                row_index=decision.row_index,group_index=self.priority_group_index,spellID=decision.spell_id,
-                journal_calling=journal_calling)
+            return persist_before_input_call(self.maintenance_journal,log,self.priority_request_id,
+                'priority_input_calling',row_index=decision.row_index,
+                group_index=self.priority_group_index,spellID=decision.spell_id)
+        def after_input_call(outcome,detail):
+            return persist_input_outcome(self.maintenance_journal,log,self.priority_request_id,
+                'priority_input_outcome',outcome,detail,row_index=self.priority_row_index,
+                group_index=self.priority_group_index,spellID=self.priority_run.attempted_spell_id)
         try:
             now=time.monotonic()
             priority_rows=self.priority_config[2]
@@ -2523,20 +2588,49 @@ class Workbench(ProjectTransferActions,QMainWindow):
                         ('沿用的当前施法已成功；等待至少 50 毫秒及下一次工作台轮询后继续' if adopted_success
                          else '沿用的当前施法失败或被打断；等待至少 150 毫秒及下一次工作台轮询后重评当前步骤'))
                     return
-            result,reason=attempt_once(self.priority_run,fields,actions,time.monotonic(),self.protection,lambda:self.observer.latest if self.observer else None,time.monotonic,audit,runtime_state=runtime,before_send=before_send,
+            result,reason=attempt_once(self.priority_run,fields,actions,time.monotonic(),self.protection,lambda:self.observer.latest if self.observer else None,time.monotonic,audit,runtime_state=runtime,before_send=before_send,after_input_call=after_input_call,
                                        trigger_policy=self.priority_trigger_policy if self.dispatch_kind=='priority' else None,
                                        trigger_namespace=(self.priority_config[0],self.priority_config[1],'apl')
                                        if self.dispatch_kind=='priority' and self.priority_config else None)
         except Exception as exc:
-            self.stop_priority('内部异常'); log.write('priority_error',error=type(exc).__name__); self.priority_status.setText('优先级派发已停止：内部异常 '+type(exc).__name__); return
+            if self.priority_run.attempted and not self.priority_run.external_call_started:
+                if not settle_not_called_attempt(self.priority_run,self.maintenance_journal,
+                        self.priority_request_id,'优先级执行期间异常，但当前调用栈确认输入器未调用'):
+                    self.priority_status.setText('优先级派发已锁定：未调用记录无法安全结清；输入器未调用')
+            self.pause_priority('内部异常')
+            log.write('priority_error',error=type(exc).__name__,
+                input_call_started=self.priority_run.external_call_started,
+                input_outcome=self.priority_run.input_outcome)
+            self.priority_status.setText('优先级派发已暂停：内部异常 '+type(exc).__name__+
+                ('；输入器未调用' if not self.priority_run.external_call_started else '；输入结果需核查'))
+            return
         detail=self.priority_run.diagnostic
         self.priority_status.setText('优先级派发：'+reason+('；'+detail['category']+'：'+detail['detail'] if detail else ''))
         block=(reason,repr(detail))
         if result is None and block!=self.priority_last_block:
             log.write('priority_waiting',reason=reason,diagnostic=detail); self.priority_last_block=block
-        if result is not None: self.priority_input_sent=result is True
-        if result is not None and not log.write('priority_attempt',request_id=self.priority_request_id,spellID=self.priority_run.attempted_spell_id,input_sent=result,reason=reason,receipt='WAITING_CAST_GUID' if result else 'UNKNOWN',diagnostic=detail):
-            self.priority_status.setText('优先级派发已锁定：结果日志写入失败；输入结果需人工核查')
+        if result is not None:
+            self.priority_input_sent=result is True
+            if not self.priority_run.external_call_started and not settle_not_called_attempt(
+                    self.priority_run,self.maintenance_journal,self.priority_request_id,reason):
+                self.retry_unconfirmed_dispatch('输入器未调用，但持久记录无法安全结清')
+                return
+            if self.priority_run.persistence_failure:
+                self.pause_priority('输入或审计状态持久记录失败')
+                self.priority_status.setText('优先级派发已暂停：记录写入失败；输入阶段 '+self.priority_run.input_outcome+
+                    ('；游戏结果等待公开回执' if self.priority_input_sent else '；本次输入器未调用'))
+                return
+            if not log.write('priority_attempt',request_id=self.priority_request_id,
+                    spellID=self.priority_run.attempted_spell_id,input_sent=result,reason=reason,
+                    input_call_started=self.priority_run.external_call_started,
+                    interface_outcome=self.priority_run.input_outcome,
+                    interface_result_persisted=self.priority_run.input_outcome_persisted,
+                    receipt='WAITING_PUBLIC_EVENT' if result else 'NOT_CONFIRMED',diagnostic=detail):
+                self.pause_priority('派发结果审计日志写入失败')
+                self.priority_status.setText('优先级派发已暂停：结果日志写入失败；未决输入保留核查锁')
+                return
+            if self.priority_run.external_call_started and result is False:
+                self.retry_unconfirmed_dispatch(self.priority_run.input_outcome)
     def tick_sequence(self,fields,actions):
         if self.dispatch_kind!='sequence': return
         if self.priority_active and self.priority_config and self.current_class is None:
@@ -2559,19 +2653,25 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 result=self.priority_receipt.observe(identity,event_state.get('事件',()),True,manual_clear,
                     event_state.get('身份版本'),event_state.get('序号'))
                 new_state=(self.priority_receipt.state,self.priority_receipt.reason)
-                if new_state!=self.priority_receipt_state and self.priority_audit:
-                    self.priority_audit.write('list_receipt_state',request_id=self.priority_request_id,
+                if new_state!=self.priority_receipt_state:
+                    if not persist_receipt_state(self.priority_audit,'list_receipt_state',
+                        request_id=self.priority_request_id,
                         state=new_state[0],reason=new_state[1],event_sequence=event_state.get('序号'),
                         matches=result,manual_input_unchanged=manual_clear,
-                        **self.priority_receipt.diagnostic_fields())
+                        **self.priority_receipt.diagnostic_fields()):
+                        self.retry_unconfirmed_dispatch('列表回执状态日志写入失败；持久尝试保留待核查',
+                            event_state.get('序号'))
+                        return
                     self.priority_receipt_state=new_state
                 if result:
                     observed=result[-1]
                     terminal='SUCCEEDED' if observed['status']=='OBSERVED_SUCCEEDED' else 'FAILED'
-                    if not self.maintenance_journal.resolve(self.priority_request_id,terminal,observed):
-                        self.priority_active=False
-                        self.sequence_status.setText('列表循环已锁定：无法结清持久尝试记录；需人工核查')
-                        self.sync_dispatch_toggle(); return
+                    if not persist_receipt_resolution(self.maintenance_journal,self.priority_audit,
+                            self.priority_request_id,terminal,observed,'list_attempt_resolved',
+                            index=self.priority_row_index):
+                        self.retry_unconfirmed_dispatch('列表精确回执已观察，但终态日志或持久记录结清失败；待人工核查',
+                            event_state.get('序号'))
+                        return
                     if terminal=='SUCCEEDED' and not self.sequence_run.succeeded(self.priority_row_index):
                         self.priority_active=False
                         self.priority_audit.write('list_progress_error',reason=self.sequence_run.reason)
@@ -2579,12 +2679,6 @@ class Workbench(ProjectTransferActions,QMainWindow):
                         return
                     if terminal=='SUCCEEDED' and self.priority_config:
                         self.cast_history.mark_strategy_success(self.priority_config[0],observed.get('spellID'))
-                    if self.priority_audit and not self.priority_audit.write('list_attempt_resolved',request_id=self.priority_request_id,
-                            outcome=terminal,receipt=observed,index=self.priority_row_index,
-                            next_index=self.sequence_run.index,step_successes=self.sequence_run.step_successes):
-                        self.priority_active=False
-                        self.sequence_status.setText('列表循环已锁定：回执已观察但审计日志写入失败')
-                        return
                     self.priority_input_sent=False
                     if self.sequence_run.phase=='COMPLETED':
                         self.priority_active=False; self.priority_run.stop()
@@ -2680,26 +2774,40 @@ class Workbench(ProjectTransferActions,QMainWindow):
                     candidate.get('target_generation'),candidate.get('event_sequence')):
                 self.stop_priority(self.priority_run.reason); self.sequence_status.setText('列表循环已停止：'+self.priority_run.reason); return
         def audit(decision):
+            epoch=self.protection.guard.epoch()
+            if type(epoch) is not int: return False
             if not self.priority_receipt.begin(ReceiptAttempt(self.priority_request_id,decision.session,
                     decision.event_baseline,decision.spell_id,time.monotonic())): return False
             if not self.maintenance_journal.seal(decision,self.priority_request_id): return False
             self.priority_row_index=decision.row_index
-            self.priority_receipt_epoch=self.protection.guard.epoch()
+            self.priority_receipt_epoch=epoch
             return log.write('list_attempt_sealed',request_id=self.priority_request_id,index=decision.row_index,
                 spellID=decision.spell_id,token=decision.token,ap_session=decision.session,ap_tick=decision.tick,
                 observed_at=decision.observed_at,control_revision=decision.control_revision,
                 event_baseline=decision.event_baseline,manual_epoch=self.priority_receipt_epoch)
         def before_send(decision):
-            if not self.maintenance_journal.mark_input_calling(self.priority_request_id): return False
-            return log.write('list_input_calling',request_id=self.priority_request_id,
-                index=decision.row_index,spellID=decision.spell_id)
+            return persist_before_input_call(self.maintenance_journal,log,self.priority_request_id,
+                'list_input_calling',index=decision.row_index,spellID=decision.spell_id)
+        def after_input_call(outcome,detail):
+            return persist_input_outcome(self.maintenance_journal,log,self.priority_request_id,
+                'list_input_outcome',outcome,detail,index=self.priority_row_index,
+                spellID=self.priority_run.attempted_spell_id)
         try:
             result,reason=attempt_once(self.priority_run,fields,actions,time.monotonic(),self.protection,
                 lambda:self.observer.latest if self.observer else None,time.monotonic,audit,
-                runtime_state=runtime,before_send=before_send)
+                runtime_state=runtime,before_send=before_send,after_input_call=after_input_call)
         except Exception as exc:
-            self.stop_priority('内部异常'); log.write('list_error',error=type(exc).__name__)
-            self.sequence_status.setText('列表循环已停止：内部异常 '+type(exc).__name__); return
+            if self.priority_run.attempted and not self.priority_run.external_call_started:
+                if not settle_not_called_attempt(self.priority_run,self.maintenance_journal,
+                        self.priority_request_id,'列表循环期间异常，但当前调用栈确认输入器未调用'):
+                    self.sequence_status.setText('列表循环已锁定：未调用记录无法安全结清；输入器未调用')
+            self.pause_priority('内部异常')
+            log.write('list_error',error=type(exc).__name__,
+                input_call_started=self.priority_run.external_call_started,
+                input_outcome=self.priority_run.input_outcome)
+            self.sequence_status.setText('列表循环已暂停：内部异常 '+type(exc).__name__+
+                ('；输入器未调用' if not self.priority_run.external_call_started else '；输入结果需核查'))
+            return
         detail=self.priority_run.diagnostic
         self.sequence_status.setText('列表循环：步骤 '+str(self.sequence_run.index)+' · '+reason+
             ('；'+detail['category']+'：'+detail['detail'] if detail else ''))
@@ -2707,11 +2815,28 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if result is None and block!=self.sequence_last_block:
             log.write('list_waiting',index=self.sequence_run.index,reason=reason,diagnostic=detail)
             self.sequence_last_block=block
-        if result is not None: self.priority_input_sent=result is True
-        if result is not None and not log.write('list_attempt',request_id=self.priority_request_id,
-                index=self.priority_row_index,spellID=self.priority_run.attempted_spell_id,input_sent=result,
-                reason=reason,receipt='WAITING_CAST_GUID' if result else 'UNKNOWN',diagnostic=detail):
-            self.sequence_status.setText('列表循环已锁定：结果日志写入失败；输入结果需人工核查')
+        if result is not None:
+            self.priority_input_sent=result is True
+            if not self.priority_run.external_call_started and not settle_not_called_attempt(
+                    self.priority_run,self.maintenance_journal,self.priority_request_id,reason):
+                self.retry_unconfirmed_dispatch('列表循环输入器未调用，但持久记录无法安全结清')
+                return
+            if self.priority_run.persistence_failure:
+                self.pause_priority('输入或审计状态持久记录失败')
+                self.sequence_status.setText('列表循环已暂停：记录写入失败；输入阶段 '+self.priority_run.input_outcome+
+                    ('；游戏结果等待公开回执' if self.priority_input_sent else '；本次输入器未调用'))
+                return
+            if not log.write('list_attempt',request_id=self.priority_request_id,
+                    index=self.priority_row_index,spellID=self.priority_run.attempted_spell_id,input_sent=result,
+                    reason=reason,input_call_started=self.priority_run.external_call_started,
+                    interface_outcome=self.priority_run.input_outcome,
+                    interface_result_persisted=self.priority_run.input_outcome_persisted,
+                    receipt='WAITING_PUBLIC_EVENT' if result else 'NOT_CONFIRMED',diagnostic=detail):
+                self.pause_priority('派发结果审计日志写入失败')
+                self.sequence_status.setText('列表循环已暂停：结果日志写入失败；未决输入保留核查锁')
+                return
+            if self.priority_run.external_call_started and result is False:
+                self.retry_unconfirmed_dispatch(self.priority_run.input_outcome)
     def update_maintenance_diagnostic(self,class_token,fields):
         config=((self.workspace.data.get('maintenance') or {}).get(class_token)
                 if class_token and isinstance(self.workspace.data,dict) else None)
