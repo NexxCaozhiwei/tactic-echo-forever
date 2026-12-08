@@ -3,6 +3,9 @@ from pathlib import Path
 import ctypes
 import re
 import sys
+import json
+import shutil
+import os
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 from PySide6.QtGui import QColor, QIcon, QImage, QImageReader, QPainter, QPixmap, QPixmapCache
 from asset_manifest import discover_probe_data, discover_probe_manifests, discover_spellbook_snapshots, read_manifest
@@ -34,7 +37,14 @@ class AssetService(QObject):
     sync_progress=Signal(str,int,int,str)
     sync_finished=Signal(object)
     def __init__(self,root,parent=None):
-        super().__init__(parent); self.base_cache=Path(root)/'resource-cache'; self.cache=self.base_cache/'unverified'; self.mapping={}; self.generation=0; self.pending=set(); self.missing=set()
+        super().__init__(parent); self.base_cache=Path(root)/'resource-cache'
+        if Path(root).name=='TEKNextQtWorkspace':
+            repository=next((p.parent for p in Path(sys.executable).parents if p.name=='dist'),None) if getattr(sys,'frozen',False) else Path(__file__).resolve().parents[4]
+            if repository and (repository/'experiments').is_dir():
+                shared=repository/'local-data/resource-cache'
+                if not shared.exists() and self.base_cache.exists(): shutil.copytree(self.base_cache,shared)
+                self.base_cache=shared
+        self.cache=self.base_cache/'unverified'; self.mapping={}; self.generation=0; self.pending=set(); self.missing=set()
         self.game_root=None; self.local_identity=None; self.manifest_identity=None; self.manifest=None; self.manifest_entries=[]; self.file_hashes={}; self.spellbook_catalogs=[]; self.performance_snapshots=[]
         self.pool=QThreadPool(self); self.pool.setMaxThreadCount(1); self.signals=_Signals(self)
         self.signals.finished.connect(self._finished); self.signals.failed.connect(self.failed)
@@ -211,6 +221,21 @@ class AssetService(QObject):
         self.manifest_identity=manifest_identity
         self._apply_identity(self.manifest_identity or self.local_identity)
         mapping={}; self.manifest=result; self.manifest_entries=list(result.get('entries',[])) if isinstance(result,dict) else []
+        # 图标身份随职业累积，与PNG内容缓存一起持久保存，当前公开清单更新同一身份。
+        catalog_path=self.cache/'icon-mappings.json'
+        previous=[]
+        try:
+            data=json.loads(catalog_path.read_text(encoding='utf8'))
+            if data.get('client')==list(manifest_identity or self.local_identity or ()):
+                previous=data.get('entries',[])
+        except (OSError,ValueError,TypeError): pass
+        def entry_key(entry): return (entry.get('category'),entry.get('objectID'),entry.get('cdmCategory'),entry.get('spellID'))
+        merged={entry_key(e):e for e in previous if isinstance(e,dict) and e.get('quality')=='PUBLIC' and type(e.get('fileDataID')) is int}
+        current_keys={entry_key(entry) for entry in self.manifest_entries}
+        self.manifest_entries=[entry for key,entry in merged.items() if key not in current_keys]+self.manifest_entries
+        temporary=catalog_path.with_suffix('.tmp')
+        temporary.write_text(json.dumps({'client':list(manifest_identity or self.local_identity or ()), 'entries':self.manifest_entries},ensure_ascii=False),encoding='utf8')
+        os.replace(temporary,catalog_path)
         for entry in self.manifest_entries:
             if entry.get('quality')=='PUBLIC' and entry.get('fileDataID'):
                 if entry.get('category')=='cdm':

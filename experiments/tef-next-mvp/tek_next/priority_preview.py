@@ -83,7 +83,15 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
         if isinstance(action,dict) and action.get('kind') in ('spell','macro') and type(action.get('id')) is int:
             by_spell.setdefault(action['id'],[]).append(action)
     trace=[]; candidate=None; unknown=[]
-    for index,row in sorted(rows.items()):
+    ordered=sorted(rows.items())
+    attack_state=fields.get('自动攻击状态')
+    if (selection_mode=='priority' and attack_state is False and fields.get('目标存在')==1
+            and fields.get('目标敌对')==1 and fields.get('目标存活')==1):
+        attack=next((pair for pair in ordered if isinstance(pair[1],dict)
+                     and pair[1].get('spellID')==6603 and pair[1].get('enabled',True) is True
+                     and pair[1].get('group') is None),None)
+        if attack: ordered=[attack]+[pair for pair in ordered if pair[0]!=attack[0]]
+    for index,row in ordered:
         if not isinstance(row,dict):
             trace.append({'index':index,'result':None,'reason':'条目格式未知'}); unknown.append(index); continue
         enabled=row.get('enabled',True)
@@ -122,7 +130,7 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
             if state.get('combat') is False:
                 trace.append({'index':index,'spellID':row.get('spellID'),'result':False,'reason':'每战斗一次：等待进入战斗'}); continue
         sid=row.get('spellID')
-        if sid==6603 and state.get('succeeded',{}).get(6603) is True:
+        if sid==6603 and (attack_state is True or attack_state is None and state.get('succeeded',{}).get(6603) is True):
             trace.append({'index':index,'spellID':sid,'result':False,
                           'reason':'本目标自动攻击已公开确认启动；避免重复切换'})
             continue

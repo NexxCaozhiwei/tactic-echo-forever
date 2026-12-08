@@ -127,6 +127,10 @@ function M.write(payload)
  end
  local cat=lab.ActionCatalog
  payload[2223]=217; payload[2224]=1; payload[2225]=cat and cat.available and 1 or 0
+ -- 可选自动攻击扩展，使用格式10既有预留字节；旧读取器忽略。
+ local ok,active=pcall(function() return C_Spell.IsCurrentSpell(6603) end)
+ if not ok and type(IsCurrentSpell)=="function" then ok,active=pcall(IsCurrentSpell,6603) end
+ payload[2226]=218; payload[2227]=1; payload[2228]=ok and code(active) or 0
  return true
 end
 return M

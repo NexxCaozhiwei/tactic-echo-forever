@@ -15,6 +15,7 @@ release/
 *.zip
 
 # Local runtime data
+local-data/
 work/
 logs/
 *.log

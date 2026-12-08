@@ -186,6 +186,8 @@ class Format10Observer:
                     qualifications[sid]=True
                 else: qualifications[sid]=None
             fields['当前精确技能资格']=qualifications
+        if p[2225]==218 and p[2226]==1:
+            fields['自动攻击状态']={1:True,2:False}.get(p[2227])
         if p[28]==1:
             visual=dict(frame.visual); auras=[]
             for i in range(16):
