@@ -5,6 +5,18 @@ from lupa.lua51 import LuaRuntime
 import pytest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tek_next'))
 from offline_lifecycle import OfflineLifecycle, OfflineRetry, OfflineCooldowns, OfflineUsage, timing_phase, retry_decision, timing_window, combat_allowed, dispatch_fault_action
+from list_loop import ListLoopRun
+
+
+def _skill_group_frame(now,tick):
+    actions=[{'kind':'spell','id':101,'key':1,'learned':True,'public_state':{
+        'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}},
+        {'kind':'spell','id':202,'key':2,'learned':True,'public_state':{
+        'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}]
+    return {'观察帧时间':now,'战斗':1,'移动':0,'环境观察原始页':{0:0,10:0},
+        '目标代次':7,'采集帧身份':{'session':3,'tick':tick,'observed_at':now},
+        '施法事件观察':{'身份版本':2,'序号':tick,'事件':[]},
+        '当前精确技能资格':{101:True,202:True},'动作目录':actions}
 
 def test_suspend_preserves_and_stop_clears_intent_as_original():
     lua=LuaRuntime(unpack_returned_tuples=True)
@@ -91,6 +103,122 @@ def test_group_edge_policy_consumes_only_at_successful_completion():
     assert run.policy.allowed(key,'edge',10157) is True
     second=run.offer(116); run.sent(second,'g2'); run.receipt(second,True,'g2'); assert run.progress_group(target_valid=True)
     assert engine.policySucceeded is True and run.policy.allowed(key,'edge',10157) is False
+
+
+def test_multiround_apl_group_consumption_and_parent_edge_match_original_lua():
+    lua=LuaRuntime(unpack_returned_tuples=True)
+    tef=lua.eval('''{Safety={},Runtime={internal=false},APL={Invalidate=function() end,
+      Custom={PolicyStamp=function() return 'stable' end,
+        PolicySucceeded=function(self,e) e.policySucceeded=true end}},Profiles={},Dispatch={}}''')
+    source=(Path(__file__).resolve().parents[3]/'Tactic Echo Forever/SkillGroups.lua').read_text(encoding='utf-8')
+    lua.eval('function(src,t) local f,e=loadstring(src); assert(f,e); f(nil,t) end')(source,tef)
+    engine=lua.eval('''(function()
+      local row={spellID=101,behavior={trigger='edge'}}
+      return {generation=1,Invalidate=function(self) self.generation=self.generation+1 end,
+        Log=function() end,LoopsParent=function() return false end,
+        groupConsumed={},groupRun={source='apl',row=row,policyStamp='stable',successful=false,
+          round=2,steps={{spellID=101},{spellID=202}},index=2,count=0,completed=false,running=true},row=row}
+      end)()''')
+    parent={'spellID':101,'behavior':{'trigger':'edge'},
+        'strategies':{1:{'mode':'use','conditions':{1:{'kind':'combat','value':True}}}},
+        'group':{'name':'两轮边沿组','rounds':2,'steps':{1:{'spellID':101},2:{'spellID':202}},
+            'maintain':False,'adoptCurrentCast':False,'exit':'next'}}
+    run=ListLoopRun(); assert run.arm({1:parent},'none')
+    for tick,spell_id in enumerate((101,202,101,202),1):
+        frame=_skill_group_frame(100.0+tick/10,tick)
+        report=run.prepare(frame,frame['动作目录'],100.0+tick/10)
+        assert report['status']=='CANDIDATE' and report['candidate']['spellID']==spell_id,report
+        assert run.succeeded(report['candidate']['dispatch_index'])
+        if tick==2:
+            assert run.group_run['round']==2
+            assert not run.last_group_terminal
+            assert engine.groupConsumed[engine.row] is None and engine.policySucceeded is None
+        if tick<4:
+            assert ('group-entry',1) not in run.trigger_policy.consumed
+    assert run.last_group_terminal['finished'] is True
+    assert run.last_group_terminal['completed'] is True
+    assert ('group-entry',1) in run.trigger_policy.consumed
+
+    engine.groupRun.successful=True
+    tef.SkillGroups.Restore(tef.SkillGroups,engine,'GROUP_FINISHED',True)
+    assert engine.groupConsumed[engine.row] is True
+    assert engine.policySucceeded is True
+    assert run.last_group_terminal['policy_consumed'] is True
+
+
+def test_cancelled_group_restores_parent_without_group_or_policy_consumption():
+    lua=LuaRuntime(unpack_returned_tuples=True)
+    tef=lua.eval('''{Safety={},Runtime={internal=false},APL={Invalidate=function() end,
+      Custom={PolicyStamp=function() return 'stable' end,
+        PolicySucceeded=function(self,e) e.policySucceeded=true end}},Profiles={},Dispatch={}}''')
+    source=(Path(__file__).resolve().parents[3]/'Tactic Echo Forever/SkillGroups.lua').read_text(encoding='utf-8')
+    lua.eval('function(src,t) local f,e=loadstring(src); assert(f,e); f(nil,t) end')(source,tef)
+    row=lua.table()
+    engine=lua.eval('''function(row) return {generation=1,index=2,steps={{spellID=901}},stepCasts=1,
+      completed=false,running=true,usageProgress=nil,shootHandoff=nil,skipStreak=0,
+      policySkipStreak=0,attackActivationStreak=0,groupConsumed={},
+      Invalidate=function(self) self.generation=self.generation+1 end,Log=function() end,
+          groupRun={source='apl',row=row,policyStamp='stable',successful=true,
+            steps={{spellID=901}},index=1,count=0,completed=false,running=true,
+            group={rounds=2,steps={{spellID=101},{spellID=202}}},
+            round=2}} end''')(row)
+    tef.SkillGroups.Restore(tef.SkillGroups,engine,'GROUP_STOPPED',False)
+    assert engine.groupRun is None and engine.index==1
+    assert engine.steps[1].spellID==901 and engine.stepCasts==0
+    assert engine.groupConsumed[row] is None and engine.policySucceeded is None
+
+    now=100.1
+    fields=_skill_group_frame(now,1)
+    parent={'spellID':101,'behavior':{'trigger':'edge'},
+        'strategies':{1:{'mode':'use','conditions':{1:{'kind':'combat','value':True}}}},
+        'group':{'name':'取消组','rounds':2,'steps':{1:{'spellID':101},2:{'spellID':202}},
+            'maintain':False,'adoptCurrentCast':False,'exit':'next'}}
+    run=ListLoopRun(); assert run.arm({1:parent},'none')
+    report=run.prepare(fields,fields['动作目录'],now)
+    assert report['status']=='CANDIDATE' and run.succeeded(1)
+    run.stop('内部异常')
+    terminal=run.last_group_terminal
+    assert run.group_run is None and run.index==1
+    assert terminal['cancelled'] is True and terminal['finished'] is False
+    assert terminal['completed'] is False and terminal['policy_consumed'] is False
+    assert ('group-entry',1) not in run.trigger_policy.consumed
+
+
+def test_skill_group_pause_preserves_progress_and_reset_restores_parent_like_original():
+    lua=LuaRuntime(unpack_returned_tuples=True)
+    tef=lua.eval('''{Safety={},Runtime={internal=false,Invalidated=function() end},
+      Dispatch={StopContinuous=function() end,Cancel=function() end},Research={Invalidate=function() end},
+      APL={Invalidate=function() end,IsActive=function() return false end,Custom={}},Profiles={}}''')
+    root=Path(__file__).resolve().parents[3]/'Tactic Echo Forever'
+    load=lua.eval('function(src,t) local f,e=loadstring(src); assert(f,e); f(nil,t) end')
+    load((root/'Sequence.lua').read_text(encoding='utf-8'),tef)
+    load((root/'SequenceUsage.lua').read_text(encoding='utf-8'),tef)
+    load((root/'SkillGroups.lua').read_text(encoding='utf-8'),tef)
+    engine=lua.eval('''function(E) return setmetatable({generation=4,index=2,stepCasts=1,completed=false,running=true,
+      associations={},associationCount=0,seen={},seenCount=0,session=1,
+      steps={{spellID=101},{spellID=202}},groupRun={round=2,index=2,count=1,
+        steps={{spellID=303},{spellID=404}},successful=true},
+      Invalidate=function(self) self.generation=self.generation+1; self.associations={}; self.associationCount=0 end,
+      Log=function() end},{__index=E}) end''')(tef.Engine)
+    tef.Engine.Pause(engine)
+    assert engine.running is False and engine.groupRun is not None
+    assert engine.groupRun.round==2 and engine.groupRun.index==2 and engine.groupRun.count==1
+    tef.Engine.Resume(engine)
+    assert engine.running is True and engine.groupRun.round==2 and engine.groupRun.index==2
+
+    tef.SkillGroups.Restore(tef.SkillGroups,engine,'GROUP_RESET',False)
+    tef.Engine.Reset(engine)
+    assert engine.groupRun is None and engine.index==1 and engine.stepCasts==0
+
+    model=OfflineLifecycle(); assert model.set_sequence([{'spellID':101},{'spellID':202}]); model.start()
+    assert model.begin_group([{'spellID':303},{'spellID':404}],2)
+    first=model.offer(303); assert model.sent(first,'pause-1') and model.receipt(first,True,'pause-1')
+    assert model.group is not None and model.index==2
+    model.suspend('测试暂停')
+    assert model.group is not None and model.index==2
+    assert model.start() and model.group is not None and model.index==2
+    model.edit()
+    assert model.group is None and model.index==1 and model.step_casts==0
 
 def test_group_target_policy_is_not_consumed_when_stamp_changes():
     lua=LuaRuntime(unpack_returned_tuples=True)

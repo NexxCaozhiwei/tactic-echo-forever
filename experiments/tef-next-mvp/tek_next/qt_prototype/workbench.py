@@ -34,7 +34,9 @@ from maintenance_journal import PendingJournal
 from receipt_matcher import Attempt as ReceiptAttempt, ReceiptMatcher
 from diagnostics import SessionLog
 from strategy_preview import preview_row
-from priority_preview import preview_priority, reset_combat_usage_on_entry, observe_priority_edges
+from priority_preview import (preview_priority, reset_combat_usage_on_entry,
+                              reconcile_group_consumed_target, record_finished_group_previews,
+                              observe_priority_edges)
 from maintenance_diagnostics import trace_maintenance
 from list_loop import ListLoopRun
 from trigger_policy import TriggerPolicyState
@@ -65,6 +67,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.priority_receipt=ReceiptMatcher(); self.priority_request_id=None; self.priority_receipt_epoch=None; self.priority_receipt_state=None; self.priority_input_sent=False
         self.priority_active=False; self.priority_retry_at=None; self.priority_usage_counts={}; self.priority_row_index=None
         self.priority_group_run=None; self.priority_group_index=None; self.priority_group_step_index=None
+        self.priority_paused_config=None
         self.priority_group_consumed=set(); self.priority_group_consumed_target=None
         self.priority_trigger_policy=TriggerPolicyState(); self.priority_pending_trigger=None
         self.priority_combat_state=None; self.priority_combat_session=None
@@ -286,7 +289,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         elif self.maintenance_active:
             self.stop_maintenance('从工作台开关停止')
         elif self.priority_active:
-            self.stop_priority('从工作台开关停止')
+            self.stop_priority('从工作台开关停止',preserve_group=True)
         self.sync_dispatch_toggle()
 
     def _action(self,menu,name,handler,shortcut=None):
@@ -411,10 +414,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.maintenance_status=QLabel('增益实验：已停止'); maintenance_bar.addWidget(self.maintenance_status,1); diag_layout.addLayout(maintenance_bar)
         self.maintenance_diagnostic=QPlainTextEdit(); self.maintenance_diagnostic.setReadOnly(True); self.maintenance_diagnostic.setMaximumHeight(130); self.maintenance_diagnostic.setPlaceholderText('增益维护逐项诊断将在收到有效公开帧后显示。'); diag_layout.addWidget(self.maintenance_diagnostic)
         priority_bar=QHBoxLayout(); self.priority_start=QPushButton('启动优先级派发'); self.priority_start.clicked.connect(self.arm_priority_once); priority_bar.addWidget(self.priority_start)
-        self.priority_stop=QPushButton('停止优先级派发'); self.priority_stop.clicked.connect(self.stop_priority); priority_bar.addWidget(self.priority_stop)
+        self.priority_stop=QPushButton('停止优先级派发'); self.priority_stop.clicked.connect(lambda: self.stop_priority('手动停止')); priority_bar.addWidget(self.priority_stop)
         self.priority_status=QLabel('优先级派发：已停止'); priority_bar.addWidget(self.priority_status,1); diag_layout.addLayout(priority_bar)
         sequence_bar=QHBoxLayout(); self.sequence_start=QPushButton('启动列表循环派发'); self.sequence_start.clicked.connect(self.arm_sequence); sequence_bar.addWidget(self.sequence_start)
-        self.sequence_stop=QPushButton('停止列表循环'); self.sequence_stop.clicked.connect(self.stop_priority); sequence_bar.addWidget(self.sequence_stop)
+        self.sequence_stop=QPushButton('停止列表循环'); self.sequence_stop.clicked.connect(lambda: self.stop_priority('手动停止')); sequence_bar.addWidget(self.sequence_stop)
         sequence_bar.addWidget(QLabel('循环方式'))
         self.sequence_loop=QComboBox()
         for label,value in (('不循环','none'),('普通循环','normal'),('切目标重置（需目标代次）','target'),('脱战重置','combat')): self.sequence_loop.addItem(label,value)
@@ -934,6 +937,16 @@ class Workbench(ProjectTransferActions,QMainWindow):
             scene=self.selected[2] if isinstance(self.selected[2],str) else None
             now=time.monotonic(); runtime=self.cast_history.state_for_rows(self.selected[3],now,class_token)
             runtime['priority_usage_counts']=self.selected_priority_usage()
+            active_apl=(self.dispatch_kind=='priority'
+                and isinstance(self.priority_config,tuple) and len(self.priority_config)>=3
+                and self.priority_config[0]==class_token and self.priority_config[1]==scene
+                and self.priority_config[2]==self.selected[3]
+                and (self.priority_active or self.priority_paused_config==(class_token,scene,self.selected[3])))
+            if active_apl:
+                runtime['group_consumed']=self.priority_group_consumed
+                if self.priority_group_run is not None and type(self.priority_group_index) is int:
+                    runtime['priority_group_run']=self.priority_group_run
+                    runtime['priority_group_index']=self.priority_group_index
             report=preview_priority(self.selected[3],self.latest_fields,now,runtime_state=runtime,
                                     trigger_policy=self.priority_trigger_policy,
                                     trigger_namespace=(class_token,scene,'apl') if class_token and scene else None)
@@ -1438,6 +1451,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             custom=((self.workspace.saved.get('apl') or {}).get('custom') or {})
             saved_rows=(custom.get(class_token) or {}).get(scene)
             if saved_rows!=rows: raise ValueError('当前优先级方案与已保存配置不一致')
+            resume_paused=(self.priority_paused_config==(class_token,scene,rows))
             enabled=((self.workspace.saved.get('enabledPlans') or {}).get('apl') or {})
             selected=(self.workspace.saved.get('selectedPlans') or {}).get('apl','single')
             if enabled.get(scene,scene=='single') is not True or selected!=scene: raise ValueError('请先启用并设为当前使用的优先级方案')
@@ -1458,17 +1472,24 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.priority_receipt=ReceiptMatcher(); self.priority_request_id=uuid.uuid4().hex
             self.priority_receipt_epoch=None; self.priority_receipt_state=None; self.priority_input_sent=False
             self.priority_usage_counts={}; self.priority_row_index=None
-            self.priority_group_run=None; self.priority_group_index=None; self.priority_group_step_index=None
+            if not resume_paused:
+                self.priority_group_run=None; self.priority_group_index=None; self.priority_group_step_index=None
+                self.priority_trigger_policy=TriggerPolicyState(); self.priority_pending_trigger=None
+            else:
+                self.priority_group_step_index=None
             self.priority_group_consumed=set(); self.priority_group_consumed_target=None
-            self.priority_trigger_policy=TriggerPolicyState(); self.priority_pending_trigger=None
             self.priority_combat_state=None; self.priority_combat_session=None
             self.priority_active=True; self.priority_retry_at=None
             if self.observer and (not self.observer.thread or not self.observer.thread.is_alive()): self.observer.start()
+            self.priority_paused_config=None
             self.priority_last_block=None; self.priority_audit.write('priority_ready')
             self.priority_status.setText('优先级派发：已手动启动连续评估；等待游戏门禁、APL策略与魔兽前台')
             self.sync_dispatch_toggle()
         except (ValueError,TypeError,RuntimeError) as exc:
             if self.priority_audit: self.priority_audit.write('priority_start_failed',reason=str(exc))
+            if locals().get('resume_paused') is False: self.priority_paused_config=None
+            elif locals().get('resume_paused') is True:
+                self.priority_paused_config=(class_token,scene,copy.deepcopy(rows))
             self.priority_active=False; self.priority_run.stop(); self.priority_config=None
             if self.maintenance_lease and not self.priority_run.attempted: self.maintenance_lease.close()
             self.priority_status.setText('优先级派发未启动：'+str(exc))
@@ -1478,6 +1499,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if self.maintenance_journal.exists(): raise ValueError('存在输入结果未知的待核查尝试；请先检查日志并手动解除锁定')
             if self.priority_active: raise ValueError('已有派发运行正在启动')
             self.priority_group_run=None; self.priority_group_index=None; self.priority_group_step_index=None
+            self.priority_paused_config=None
             self.dispatch_kind='sequence'
             if self.workspace.error or self.workspace.dirty or not isinstance(self.workspace.saved,dict): raise ValueError('请先保存工作区草稿，再启动列表循环')
             if not self.selected or self.selected[0]!='列表循环': raise ValueError('请先选择列表循环方案')
@@ -1519,14 +1541,23 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if self.maintenance_lease and not self.priority_run.attempted: self.maintenance_lease.close()
             self.sequence_status.setText('列表循环未启动：'+str(exc))
             self.sync_dispatch_toggle()
-    def stop_priority(self,reason='手动停止'):
+    def stop_priority(self,reason='手动停止',*,preserve_group=False):
         was_active=self.priority_active or self.priority_run.phase=='ARMED'; kind=self.dispatch_kind; self.priority_active=False; self.priority_run.stop()
-        self.priority_group_run=None; self.priority_group_index=None; self.priority_group_step_index=None
-        self.priority_pending_trigger=None; self.priority_trigger_policy=TriggerPolicyState()
+        preserve_runtime=(preserve_group and kind=='priority' and isinstance(self.priority_config,tuple)
+            and len(self.priority_config)>=3 and isinstance(self.priority_config[0],str)
+            and isinstance(self.priority_config[1],str) and isinstance(self.priority_config[2],dict))
+        if preserve_runtime:
+            self.priority_paused_config=(self.priority_config[0],self.priority_config[1],copy.deepcopy(self.priority_config[2]))
+        else:
+            self.priority_group_run=None; self.priority_group_index=None; self.priority_group_step_index=None
+            self.priority_pending_trigger=None; self.priority_trigger_policy=TriggerPolicyState()
+            self.priority_paused_config=None
+        self.priority_group_consumed.clear(); self.priority_group_consumed_target=None
         if kind=='sequence': self.sequence_run.stop(reason)
         if was_active and self.priority_audit: self.priority_audit.write('list_stopped' if kind=='sequence' else 'priority_stopped',reason=reason)
         if self.maintenance_lease: self.maintenance_lease.close()
-        if kind=='sequence': self.sequence_status.setText('列表循环派发：'+reason)
+        if kind=='sequence': self.sequence_status.setText('列表循环派发：'+str(reason))
+        elif preserve_runtime: self.priority_status.setText('优先级派发：已暂停；技能组进度已保留，重新启动后继续')
         else: self.priority_status.setText('优先级派发：'+self.priority_run.reason)
         self.sync_dispatch_toggle()
     def saved_run_configuration_matches(self,kind=None):
@@ -1919,12 +1950,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if self.priority_active:
             observed_at=time.monotonic()
             target_generation=fields.get('目标代次') if isinstance(fields,dict) else None
-            if type(target_generation) is int and 0<=target_generation<=0xffffffff:
-                if self.priority_group_consumed_target is None:
-                    self.priority_group_consumed_target=target_generation
-                elif target_generation!=self.priority_group_consumed_target:
-                    self.priority_group_consumed.clear()
-                    self.priority_group_consumed_target=target_generation
+            self.priority_group_consumed_target=reconcile_group_consumed_target(
+                self.priority_group_consumed,self.priority_group_consumed_target,target_generation)
             class_token=self.priority_config[0] if self.priority_config else None
             namespace=(class_token,self.priority_config[1],'apl') if self.priority_config else None
             runtime=self.cast_history.state_for_rows(self.priority_config[2],observed_at,class_token) if self.priority_config else {}
@@ -1979,13 +2006,13 @@ class Workbench(ProjectTransferActions,QMainWindow):
                             return
                         if self.priority_group_run.phase=='COMPLETED':
                             group_finished=True
-                            group_completed=self.priority_group_run.completed_groups>0
-                            if self.priority_group_run.completed_groups>0 and type(self.priority_group_index) is int:
-                                group_row=(self.priority_config[2].get(group_index) if self.priority_config else None)
-                                if isinstance(group_row,dict) and group_row.get('usagePolicy','always') in ('combat','target'):
-                                    self.priority_usage_counts[group_index]=self.priority_usage_counts.get(group_index,0)+1
-                                if isinstance(group_row,dict) and not group_row.get('behavior'):
-                                    self.priority_group_consumed.add(group_index)
+                            group_terminal=self.priority_group_run.last_group_terminal
+                            group_finished=(isinstance(group_terminal,dict)
+                                and group_terminal.get('finished') is True
+                                and group_terminal.get('parent_index')==1)
+                            group_completed=(group_finished and group_terminal.get('completed') is True)
+                            if group_finished and type(self.priority_group_index) is int:
+                                self.priority_group_consumed.add(self.priority_group_index)
                     if terminal=='SUCCEEDED' and self.priority_config:
                         self.cast_history.mark_strategy_success(self.priority_config[0],observed.get('spellID'))
                     consume_trigger=(terminal=='SUCCEEDED' and isinstance(pending_trigger,dict)
@@ -2098,10 +2125,12 @@ class Workbench(ProjectTransferActions,QMainWindow):
             namespace=(class_token,self.priority_config[1],'apl')
             runtime=self.cast_history.state_for_rows(priority_rows,now,class_token)
             runtime['priority_usage_counts']=dict(self.priority_usage_counts)
+            runtime['group_consumed']=self.priority_group_consumed
             if self.priority_group_run is None:
                 selection=preview_priority(priority_rows,fields,now,runtime,
                                             trigger_policy=self.priority_trigger_policy,
                                             observe_triggers=True,trigger_namespace=namespace)
+                record_finished_group_previews(selection,self.priority_group_consumed)
                 selected=selection.get('candidate')
                 if isinstance(selected,dict) and selected.get('trigger') in ('edge','combat'):
                     self.priority_pending_trigger={'key':selected.get('trigger_key'),'trigger':selected.get('trigger'),
@@ -2113,6 +2142,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
                     parent_index=selected['index']
                     group_row=copy.deepcopy(priority_rows[parent_index])
                     group_row['repeatCount']=1
+                    # 原版 APL 父策略不继承固定列表的 usagePolicy。
+                    group_row['usagePolicy']='always'
                     group_runner=ListLoopRun()
                     if not group_runner.arm({1:group_row}):
                         self.priority_status.setText('优先级技能组无法启动：'+group_runner.reason); return
@@ -2139,15 +2170,16 @@ class Workbench(ProjectTransferActions,QMainWindow):
                     runtime=self.cast_history.state_for_rows(candidate['dispatch_rows'],now,class_token)
                     runtime['priority_usage_counts']=self.priority_group_run.usage_counts()
                 elif group_status in ('COMPLETED','NO_CANDIDATE'):
-                    if self.priority_group_run.completed_groups>0 and type(self.priority_group_index) is int:
+                    terminal=self.priority_group_run.last_group_terminal
+                    terminal_finished=(isinstance(terminal,dict) and terminal.get('finished') is True
+                        and terminal.get('parent_index')==1)
+                    terminal_completed=terminal_finished and terminal.get('completed') is True
+                    if terminal_finished and type(self.priority_group_index) is int:
                         group_index=self.priority_group_index
-                        group_row=(self.priority_config[2].get(group_index) if self.priority_config else None)
-                        if isinstance(group_row,dict) and group_row.get('usagePolicy','always') in ('combat','target'):
-                            self.priority_usage_counts[group_index]=self.priority_usage_counts.get(group_index,0)+1
-                        if isinstance(group_row,dict) and not group_row.get('behavior'):
-                            self.priority_group_consumed.add(group_index)
+                        self.priority_group_consumed.add(group_index)
                         pending=self.priority_pending_trigger
-                        if isinstance(pending,dict) and pending.get('group') is True and pending.get('index')==group_index:
+                        if (terminal_completed and isinstance(pending,dict)
+                                and pending.get('group') is True and pending.get('index')==group_index):
                             if not self.priority_trigger_policy.succeeded(pending.get('key'),pending.get('trigger'),
                                     epoch=pending.get('epoch')):
                                 self.stop_priority('技能组完成后无法安全记录优先级触发额度')
@@ -2168,6 +2200,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                         self.stop_priority(self.priority_run.reason); return
                     runtime=self.cast_history.state_for_rows(priority_rows,now,class_token)
                     runtime['priority_usage_counts']=dict(self.priority_usage_counts)
+                    runtime['group_consumed']=self.priority_group_consumed
                 elif group_status=='STOPPED':
                     self.stop_priority(group_report.get('reason','技能组已停止'))
                     self.priority_status.setText('优先级技能组已停止：'+group_report.get('reason','状态机停止')); return

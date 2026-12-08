@@ -2,6 +2,17 @@
 
 更新时间：2026-12-08
 
+## 当前状态：原版技能组生命周期专项（2026-12-08）
+
+- 对照实际原版 `SkillGroups.lua`、`APL/Custom.lua`、`Sequence.lua`、`Runtime.lua`，分别处理父策略额度、组内步骤历史、组轮次、组消费、暂停和取消；没有把技能组当成普通固定列表循环。
+- 修正父 `edge/combat` 额度过早在第一个组内技能成功时消费的问题：现仅在完整组结束且至少一次精确成功后结算。全部明确跳过、维持条件退出、目标中断和取消不冒充父策略成功；组内步骤继续使用独立精确成功历史。
+- `ListLoopRun` 增加明确终态记录；显式停止／异常退出恢复父行并清除未完成组游标，报告为取消，不推进父额度。Qt 总派发开关暂停则保留匹配方案的组游标和触发状态，重新启动后继续；存在未确认输入结果时仍由持久尝试锁阻止恢复。
+- 预览期间活动组使用运行器副本，不推进实际组内游标；目标代次明确变化时清除旧目标消费，活动组按中断终态收口；未知代次不猜测目标身份。
+- 原版 Lua 差分、Python 合成状态、Qt 假输入器覆盖多轮成功、全部跳过、组内与维持 UNKNOWN、父策略 FALSE/UNKNOWN 重触发、取消、暂停恢复、重置、目标变化和预览无副作用。详细对照见[原版技能组生命周期对照](ORIGINAL_SKILL_GROUP_PARITY.md)。
+- 技能组定向回归：`test_list_loop.py`、`test_priority_preview.py`、`test_original_runtime_lifecycle.py`、`test_qt_workspace.py` 共 `175 passed`；实验目录完整回归 `1839 passed, 2 skipped`，25条现有 Pillow 弃用警告；Python `compileall` 通过。
+- 测试为离线／假输入器证据，不证明实机派发、实机目标变化或运行稳定性；Format 10 目标代次也不等于稳定 GUID。
+- 仅修改 `experiments/tef-next-mvp`；没有改正式 TEF、正式 TEK、TEAP v3 或 Format 10 协议，没有连接真实游戏输入。
+
 ## 当前状态：策略历史与触发额度差分（2026-12-08）
 
 - 已依据原版 `Tactic Echo Forever/APL/Custom.lua`、`SequenceUsage.lua`、`Sequence.lua` 修改并验证实验版历史状态。触发键隔离来源／职业／方案，且同一命名空间贯穿输入前初次、刷新和末次复核；普通 APL 不读取固定列表的重复数及使用额度；只有 `ReceiptMatcher` 接受并由运行态接受的精确成功才写入 `succeeded`。

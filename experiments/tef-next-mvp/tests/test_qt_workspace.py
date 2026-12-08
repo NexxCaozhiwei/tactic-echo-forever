@@ -57,8 +57,8 @@ def test_global_dispatch_toggle_starts_and_stops_the_selected_plan(app,tmp_path)
     calls=[]
     def start_priority():
         calls.append('priority_start'); w.priority_active=True; w.dispatch_kind='priority'; w.sync_dispatch_toggle()
-    def stop_priority(reason='手动停止'):
-        calls.append(('stop',reason)); w.priority_active=False; w.sync_dispatch_toggle()
+    def stop_priority(reason='手动停止',**kwargs):
+        calls.append(('stop',reason,kwargs.get('preserve_group',False))); w.priority_active=False; w.sync_dispatch_toggle()
     w.arm_priority_once=start_priority; w.stop_priority=stop_priority; w.sync_dispatch_toggle()
     assert w.dispatch_toggle.isEnabled() and not w.dispatch_toggle.isChecked()
     assert w.dispatch_toggle.text()=='启动优先级派发'
@@ -66,7 +66,7 @@ def test_global_dispatch_toggle_starts_and_stops_the_selected_plan(app,tmp_path)
     assert calls==['priority_start'] and w.dispatch_toggle.isChecked()
     assert w.dispatch_toggle.text()=='停止派发'
     w.dispatch_toggle.click()
-    assert calls[-1]==('stop','从工作台开关停止') and not w.dispatch_toggle.isChecked()
+    assert calls[-1]==('stop','从工作台开关停止',True) and not w.dispatch_toggle.isChecked()
     sequence_rows={1:{'spellID':10157,'enabled':True}}
     w.workspace.data['classProfiles']={'MAGE:base':{'single':sequence_rows}}
     w.workspace.data['selectedPlans']={'apl':'single','manual':'single'}
@@ -823,6 +823,25 @@ def test_other_class_does_not_show_current_class_actions(app,tmp_path):
     w.refresh_library(); assert w.library_model.rowCount()==0
     w.close()
 
+
+def test_qt_explicit_priority_stop_cancels_group_progress(app,tmp_path):
+    from types import SimpleNamespace
+    w=Workbench(tmp_path,observe=False)
+    w.dispatch_kind='priority'; w.priority_active=True
+    w.priority_config=('MAGE','single',{1:{'spellID':101}},'MAGE:base')
+    w.priority_group_run=SimpleNamespace(group_run={'step_index':2,'round':2})
+    w.priority_group_index=1; w.priority_group_step_index=2
+    w.priority_pending_trigger={'key':('priority',1),'trigger':'edge','group':True}
+    w.priority_paused_config=('MAGE','single',{1:{'spellID':101}})
+
+    w.stop_priority('用户显式停止')
+
+    assert not w.priority_active
+    assert w.priority_group_run is None and w.priority_group_index is None
+    assert w.priority_group_step_index is None and w.priority_pending_trigger is None
+    assert w.priority_paused_config is None
+    w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
+
 def test_live_profession_restores_per_class_plan_and_disconnect_keeps_historical_editing(app,tmp_path):
     import copy, queue, threading
     from types import SimpleNamespace
@@ -1323,6 +1342,18 @@ def test_qt_priority_executes_skill_group_steps_under_exact_receipts(app,tmp_pat
     assert w.priority_group_run.group_run['step_index']==2
     assert ('priority',1) not in w.priority_trigger_policy.consumed
     assert w.priority_usage_counts=={}
+    paused_runner=w.priority_group_run; paused_policy=w.priority_trigger_policy
+    w.stop_priority('从工作台开关停止',preserve_group=True)
+    assert not w.priority_active and w.priority_group_run is paused_runner
+    assert w.priority_group_run.group_run['step_index']==2
+    assert w.priority_trigger_policy is paused_policy
+    w.latest_fields=fields
+    w.update_strategy_preview()
+    assert 'ID 202' in w.strategy_preview.text()
+    w.arm_priority_once()
+    assert w.priority_active and w.priority_group_run is paused_runner
+    assert w.priority_group_run.group_run['step_index']==2
+    assert w.priority_trigger_policy is paused_policy
     w.priority_retry_at=None
     w.tick_priority(fields,actions)
     assert len(protection.dispatcher.sent)==2, w.priority_status.text()

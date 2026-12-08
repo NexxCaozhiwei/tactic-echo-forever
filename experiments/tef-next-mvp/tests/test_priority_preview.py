@@ -1,8 +1,11 @@
 import sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tek_next'))
-from priority_preview import preview_priority, reset_combat_usage_on_entry
+from priority_preview import (preview_priority, reset_combat_usage_on_entry,
+                              reconcile_group_consumed_target, record_finished_group_previews,
+                              observe_priority_edges)
 from trigger_policy import TriggerPolicyState
+from list_loop import ListLoopRun
 
 
 def fields(actions, pages=None):
@@ -136,6 +139,86 @@ def test_priority_preview_selects_group_waiting_for_matching_adopted_cast():
     assert result['candidate']['index']==1 and 'group_dispatch' in result['candidate']
     assert result['rows'][0]['result'] is True
     assert '等待公开成功或失败回执' in result['rows'][0]['reason']
+
+
+def test_priority_group_preview_uses_a_clone_of_the_active_inner_step():
+    import copy
+    group={'name':'当前步骤预览','rounds':1,'steps':{1:{'spellID':101},2:{'spellID':102}},
+           'maintain':False,'adoptCurrentCast':False,'exit':'next'}
+    parent={'spellID':101,'group':group,'usagePolicy':'combat'}
+    rows={1:parent}
+    group_row=copy.deepcopy(parent); group_row['repeatCount']=1; group_row['usagePolicy']='always'
+    runner=ListLoopRun(); assert runner.arm({1:group_row})
+    observed=fields([spell(101,1),spell(102,2)])
+    observed.update({'采集帧身份':{'session':1,'tick':1,'observed_at':5.0},
+        '施法事件观察':{'身份版本':2,'序号':1,'事件':[]},'目标代次':9})
+    first=runner.prepare(observed,observed['动作目录'],5.1)
+    assert first['candidate']['spellID']==101
+    assert runner.succeeded(1) and runner.group_run['step_index']==2
+    before=copy.deepcopy(runner.group_run)
+
+    report=preview_priority(rows,observed,5.1,runtime_state={
+        'priority_group_run':runner,'priority_group_index':1})
+    assert report['candidate']['group'] is True
+    assert report['candidate']['spellID']==102
+    assert report['candidate']['group_dispatch']['dispatch_index']==2
+    assert runner.group_run==before
+    assert runner.group_run['step_index']==2
+
+
+def test_group_consumption_resets_only_on_a_new_known_target_generation():
+    consumed={2}
+    assert reconcile_group_consumed_target(consumed,None,None) is None
+    assert consumed=={2}
+    assert reconcile_group_consumed_target(consumed,9,9)==9
+    assert consumed=={2}
+    assert reconcile_group_consumed_target(consumed,9,10)==10
+    assert consumed==set()
+
+
+def test_consumed_behaviorless_group_reopens_only_after_parent_strategy_is_false():
+    rows={1:{'spellID':101,'group':{'name':'组','rounds':1,'steps':{1:{'spellID':101}}},
+        'strategies':{1:{'mode':'use','conditions':{1:{'kind':'combat','value':True}}}}}}
+    consumed={1}; policy=TriggerPolicyState(); actions=[spell(101,1)]
+    true_fields=fields(actions); true_fields['战斗']=1
+    observe_priority_edges(rows,true_fields,5.1,policy,{'group_consumed':consumed})
+    assert consumed=={1}
+
+    unknown_fields=fields(actions); unknown_fields['战斗']=2
+    observe_priority_edges(rows,unknown_fields,5.2,policy,{'group_consumed':consumed})
+    assert consumed=={1}
+
+    false_fields=fields(actions); false_fields['战斗']=0
+    observe_priority_edges(rows,false_fields,5.3,policy,{'group_consumed':consumed})
+    assert consumed==set()
+
+    # 原版 CleanRows 会把显式空 behavior 清洗为默认 continuous 表；
+    # 因而 Admission 绕过无行为组的 consumed 清除路径。
+    explicit_behavior={1:{**rows[1],'behavior':{}}}
+    consumed={1}
+    observe_priority_edges(explicit_behavior,false_fields,5.4,policy,{'group_consumed':consumed})
+    assert consumed=={1}
+
+
+def test_priority_runtime_records_explicitly_exhausted_group_without_success_quota():
+    group={'name':'全部明确跳过','rounds':1,'steps':{
+        1:{'spellID':101,'skipUnavailable':True},2:{'spellID':102,'skipUnavailable':True}},
+        'maintain':False,'adoptCurrentCast':False,'exit':'next'}
+    rows={1:{'spellID':101,'group':group,
+        'strategies':{1:{'mode':'use','conditions':{1:{'kind':'combat','value':True}}}}}}
+    skipped=[spell(101,1),spell(102,2)]
+    skipped[0]['learned']=False; skipped[1]['learned']=False
+    observed=fields(skipped)
+    observed.update({'采集帧身份':{'session':1,'tick':1,'observed_at':5.0},
+        '施法事件观察':{'身份版本':2,'序号':1,'事件':[]},'目标代次':9})
+    report=preview_priority(rows,observed,5.1)
+    assert report['candidate'] is None
+    terminal=report['rows'][0].get('group_terminal')
+    assert terminal['finished'] is True and terminal['completed'] is False
+    consumed=set()
+    assert record_finished_group_previews(report,consumed)==(1,)
+    assert consumed=={1}
+    assert terminal['successful_steps']==0 and terminal['policy_consumed'] is False
 
 
 def test_priority_edge_consumes_only_after_exact_success_and_rearms_on_false():

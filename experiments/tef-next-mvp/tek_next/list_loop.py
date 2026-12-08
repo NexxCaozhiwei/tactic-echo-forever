@@ -29,6 +29,9 @@ class ListLoopRun:
         self.target_generation = None
         self.group_run = None
         self.completed_groups = 0
+        # 最近一次技能组终态。用于外层 APL 与只读预览消费同一完成事实；
+        # 它不替代 group_run，也不代表父策略触发额度已消耗。
+        self.last_group_terminal = None
         self.trigger_policy = TriggerPolicyState()
         self.candidate_trigger = None
         self.observed_combat = None
@@ -60,6 +63,7 @@ class ListLoopRun:
         self.target_generation = None
         self.group_run = None
         self.completed_groups = 0
+        self.last_group_terminal = None
         self.trigger_policy = TriggerPolicyState()
         self.candidate_trigger = None
         self.observed_combat = None
@@ -70,6 +74,21 @@ class ListLoopRun:
         return True
 
     def stop(self, reason="已停止"):
+        # 显式停止／异常出口对应原版 GROUP_STOPPED / GROUP_INVALIDATED：
+        # 恢复到父条目，不把半途进度误报为完成或消耗父策略额度。
+        group = self.group_run
+        if isinstance(group, dict):
+            self.last_group_terminal = {
+                "parent_index": group.get("parent_index"), "reason": reason,
+                "round": group.get("round"), "rounds": group.get("rounds"),
+                "successful_steps": group.get("successful_steps", 0),
+                "finished": False, "completed": False,
+                "policy_consumed": False, "cancelled": True,
+            }
+            self.index = group.get("parent_index", self.index)
+            self.group_run = None
+            self.step_successes = 0
+            self.candidate_trigger = None
         self.phase = "STOPPED"
         self.reason = reason
 
@@ -316,7 +335,7 @@ class ListLoopRun:
         trigger_result, trigger_key, trigger, trigger_epoch = self._trigger_ready(
             row, self.index, strategy, group_entry=True)
         if trigger_result[0] is None:
-            return "UNKNOWN", trigger_result[1], None
+            return "UNKNOWN", trigger_result[1]
         if strategy is False:
             return "SKIP", strategy_reason or "技能组使用策略未满足"
         if strategy is not True:
@@ -338,6 +357,7 @@ class ListLoopRun:
             "trigger_epoch": trigger_epoch,
             "adopted_cast": None,
         }
+        self.last_group_terminal = None
         self.candidate_trigger = None
         if definition["adoptCurrentCast"]:
             current = runtime_state.get("current_cast") if isinstance(runtime_state, dict) else None
@@ -663,7 +683,32 @@ class ListLoopRun:
         group = self.group_run
         if group is None:
             return
-        if reason == "技能组已完成" and group.get("successful_steps", 0) > 0:
+        successful_finish = reason == "技能组已完成" and group.get("successful_steps", 0) > 0
+        policy_consumed = False
+        # 原版在 GROUP_FINISHED 且整组至少有一次精确成功后才结算父策略；
+        # 首个子技能成功不能提前占用整组的 edge/combat 额度。
+        if successful_finish:
+            parent_key = group.get("trigger_key")
+            parent_trigger = group.get("trigger", "continuous")
+            if not self.trigger_policy.succeeded(
+                    parent_key, parent_trigger, epoch=group.get("trigger_epoch")):
+                self.stop("技能组完成后无法安全记录父策略触发额度")
+                self.last_group_terminal = {
+                    "parent_index": group.get("parent_index"), "reason": reason,
+                    "round": group.get("round"), "rounds": group.get("rounds"),
+                    "successful_steps": group.get("successful_steps", 0),
+                    "finished": False, "completed": False, "policy_consumed": False,
+                }
+                return
+            policy_consumed = parent_trigger != "continuous"
+        self.last_group_terminal = {
+            "parent_index": group.get("parent_index"), "reason": reason,
+            "round": group.get("round"), "rounds": group.get("rounds"),
+            "successful_steps": group.get("successful_steps", 0),
+            "finished": True, "completed": successful_finish,
+            "policy_consumed": policy_consumed,
+        }
+        if successful_finish:
             self.completed_groups += 1
         parent = self.rows.get(group["parent_index"], {})
         if isinstance(parent, dict) and parent.get("usagePolicy", "always") == "combat":
@@ -691,13 +736,6 @@ class ListLoopRun:
         if self.group_run:
             self.group_run["step_successes"] += 1
             self.group_run["successful_steps"] = self.group_run.get("successful_steps", 0) + 1
-            if self.group_run["successful_steps"] == 1:
-                parent_key = self.group_run.get("trigger_key")
-                parent_trigger = self.group_run.get("trigger", "continuous")
-                if not self.trigger_policy.succeeded(parent_key, parent_trigger,
-                                                     epoch=self.group_run.get("trigger_epoch")):
-                    self.stop("技能组成功后无法安全记录触发额度")
-                    return False
             count = self.group_run["step_successes"]
             self.step_successes = count
         else:

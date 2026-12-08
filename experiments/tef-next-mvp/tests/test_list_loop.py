@@ -117,9 +117,9 @@ def test_edge_trigger_does_not_rearm_when_strategy_is_unknown():
     assert still_consumed["status"]=="NO_CANDIDATE",still_consumed
 
 
-def test_group_entry_edge_is_consumed_by_first_confirmed_group_step():
+def test_group_entry_edge_is_consumed_only_after_successful_group_completion():
     now=time.monotonic()
-    group={"name":"边沿组","rounds":1,"steps":{1:{"spellID":101},2:{"spellID":202}},
+    group={"name":"边沿组","rounds":2,"steps":{1:{"spellID":101},2:{"spellID":202}},
            "maintain":False,"adoptCurrentCast":False,"exit":"next"}
     row={"spellID":101,"group":group,"behavior":{"trigger":"edge"},
          "strategies":{1:{"mode":"use","conditions":{1:{"kind":"combat","value":True}}}}}
@@ -127,12 +127,72 @@ def test_group_entry_edge_is_consumed_by_first_confirmed_group_step():
     actions=[action(101,1),action(202,2)]
     first_frame=frame(now,actions,tick=1,combat=1)
     first=candidate(run,first_frame,now); assert first["status"]=="CANDIDATE",first
-    assert run.succeeded(1) and ("group-entry",1) in run.trigger_policy.consumed
+    assert run.succeeded(1) and ("group-entry",1) not in run.trigger_policy.consumed
     second_frame=frame(now+0.1,actions,tick=2,combat=1)
     second=candidate(run,second_frame,now+0.1); assert second["candidate"]["index"]==2,second
-    assert run.succeeded(2) and run.completed_groups==1
+    assert run.succeeded(2) and run.group_run["round"]==2
+    assert ("group-entry",1) not in run.trigger_policy.consumed
     third_frame=frame(now+0.2,actions,tick=3,combat=1)
-    assert candidate(run,third_frame,now+0.2)["status"]=="NO_CANDIDATE"
+    third=candidate(run,third_frame,now+0.2); assert third["candidate"]["index"]==1,third
+    assert run.succeeded(1)
+    fourth_frame=frame(now+0.3,actions,tick=4,combat=1)
+    fourth=candidate(run,fourth_frame,now+0.3); assert fourth["candidate"]["index"]==2,fourth
+    assert run.succeeded(2) and run.completed_groups==1
+    assert ("group-entry",1) in run.trigger_policy.consumed
+    assert run.last_group_terminal=={
+        "parent_index":1,"reason":"技能组已完成","round":2,"rounds":2,
+        "successful_steps":4,"finished":True,"completed":True,"policy_consumed":True}
+    fifth_frame=frame(now+0.4,actions,tick=5,combat=1)
+    assert candidate(run,fifth_frame,now+0.4)["status"]=="NO_CANDIDATE"
+    unknown_frame=frame(now+0.5,actions,tick=6,combat=2)
+    run.observe_edges(unknown_frame,now+0.5)
+    still_spent=frame(now+0.6,actions,tick=7,combat=1)
+    assert candidate(run,still_spent,now+0.6)["status"]=="NO_CANDIDATE"
+    false_frame=frame(now+0.7,actions,tick=8,combat=0)
+    run.observe_edges(false_frame,now+0.7)
+    rearmed=frame(now+0.8,actions,tick=9,combat=1)
+    assert candidate(run,rearmed,now+0.8)["status"]=="CANDIDATE"
+
+
+def test_group_all_skipped_has_terminal_without_success_or_parent_quota():
+    now=time.monotonic()
+    group={"name":"全跳过组","rounds":1,"steps":{
+        1:{"spellID":101,"skipUnavailable":True},
+        2:{"spellID":202,"skipUnavailable":True}},
+        "maintain":False,"adoptCurrentCast":False,"exit":"next"}
+    parent={"spellID":101,"group":group,"behavior":{"trigger":"edge"},
+            "strategies":{1:{"mode":"use","conditions":{1:{"kind":"combat","value":True}}}}}
+    run=ListLoopRun(); assert run.arm({1:parent},"none")
+    live=frame(now,[action(101,learned=False),action(202,2,learned=False)],combat=1)
+    report=candidate(run,live,now)
+    assert report["status"]=="COMPLETED",report
+    assert run.completed_groups==0
+    assert ("group-entry",1) not in run.trigger_policy.consumed
+    assert run.last_group_terminal=={
+        "parent_index":1,"reason":"技能组已完成","round":1,"rounds":1,
+        "successful_steps":0,"finished":True,"completed":False,"policy_consumed":False}
+
+
+def test_explicit_stop_cancels_group_and_restores_parent_without_consuming_quota():
+    now=time.monotonic()
+    group={"name":"取消组","rounds":2,"steps":{
+        1:{"spellID":101},2:{"spellID":202}},
+        "maintain":False,"adoptCurrentCast":False,"exit":"next"}
+    parent={"spellID":101,"group":group,"behavior":{"trigger":"edge"},
+        "strategies":{1:{"mode":"use","conditions":{1:{"kind":"combat","value":True}}}}}
+    run=ListLoopRun(); assert run.arm({1:parent},"none")
+    actions=[action(101),action(202,2)]
+    assert candidate(run,frame(now,actions,tick=1,combat=1),now)["status"]=="CANDIDATE"
+    assert run.succeeded(1) and run.group_run["step_index"]==2
+
+    run.stop("内部异常")
+
+    assert run.phase=="STOPPED" and run.group_run is None and run.index==1
+    assert run.last_group_terminal=={
+        "parent_index":1,"reason":"内部异常","round":1,"rounds":2,
+        "successful_steps":1,"finished":False,"completed":False,
+        "policy_consumed":False,"cancelled":True}
+    assert ("group-entry",1) not in run.trigger_policy.consumed
 
 
 def test_combat_trigger_waits_at_current_step_and_rearms_after_observed_combat_exit():
@@ -261,6 +321,41 @@ def test_group_maintain_policy_exits_to_next_row_or_stops_as_configured():
     assert report["status"]=="STOPPED" and run.phase=="STOPPED"
 
 
+def test_group_maintain_unknown_preserves_current_step_until_explicit_false():
+    now=time.monotonic()
+    rows={1:{"spellID":101,"strategies":{1:{"mode":"use","conditions":{
+        1:{"kind":"combat","value":True}}}},"group":{"name":"未知保持",
+        "rounds":2,"steps":{1:{"spellID":101},2:{"spellID":202}},
+        "maintain":True,"adoptCurrentCast":False,"exit":"next"}},
+        2:{"spellID":303}}
+    actions=[action(101),action(202,2),action(303,3)]
+    run=ListLoopRun(); assert run.arm(rows,"none")
+    assert candidate(run,frame(now,actions,combat=1),now)["candidate"]["spellID"]==101
+    unknown=frame(now+.1,actions,tick=2,combat=2)
+    report=candidate(run,unknown,now+.1)
+    assert report["status"]=="UNKNOWN"
+    assert run.group_run["step_index"]==1 and run.last_group_terminal is None
+    ended=frame(now+.2,actions,tick=3,combat=0)
+    report=candidate(run,ended,now+.2)
+    assert report["candidate"]["spellID"]==303
+    assert run.group_run is None and run.last_group_terminal["finished"] is True
+    assert run.last_group_terminal["completed"] is False
+
+
+def test_group_inner_unknown_does_not_advance_or_create_terminal():
+    now=time.monotonic()
+    rows={1:{"spellID":101,"group":{"name":"组内未知","rounds":1,"steps":{
+        1:{"spellID":101,"strategies":{1:{"mode":"use","conditions":{
+            1:{"kind":"cdmBuff","spellID":999,"value":True}}}}},
+        2:{"spellID":202}},"maintain":False,"adoptCurrentCast":False,"exit":"next"}}}
+    run=ListLoopRun(); assert run.arm(rows,"none")
+    live=frame(now,[action(101),action(202,2)])
+    report=candidate(run,live,now)
+    assert report["status"]=="UNKNOWN"
+    assert run.group_run["step_index"]==1 and run.group_run["successful_steps"]==0
+    assert run.last_group_terminal is None
+
+
 def test_group_aborts_on_target_change_and_requires_target_epoch():
     now=time.monotonic()
     rows={1:{"spellID":101,"group":{"name":"G","rounds":2,"steps":{1:{"spellID":101}},
@@ -272,6 +367,8 @@ def test_group_aborts_on_target_change_and_requires_target_epoch():
     changed["目标代次"]=8
     assert candidate(run,changed,now+.1)["candidate"]["spellID"]==202
     assert run.group_run is None and run.index==2
+    assert run.last_group_terminal["reason"]=="目标已切换，技能组按原序列语义结束"
+    assert run.last_group_terminal["finished"] is True and run.last_group_terminal["completed"] is False
 
     run=ListLoopRun(); assert run.arm(rows,"none")
     missing=frame(now,[action(101),action(202,2)]); missing["目标代次"]=None
@@ -290,6 +387,7 @@ def test_single_group_finishes_cleanly_when_target_changes():
     report=candidate(run,changed,now+.1)
     assert report["status"]=="COMPLETED"
     assert "目标已切换" in report["reason"]
+    assert run.last_group_terminal["finished"] is True and run.last_group_terminal["completed"] is False
 
 
 def test_group_target_loop_restarts_at_first_row_and_adopt_cast_fails_closed():

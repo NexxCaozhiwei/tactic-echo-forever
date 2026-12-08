@@ -41,6 +41,34 @@ def reset_combat_usage_on_entry(rows, counts, previous_combat, current_combat):
     return result
 
 
+def reconcile_group_consumed_target(consumed, previous_generation, observed_generation):
+    """目标代次明确变化时清除本目标已完成组；UNKNOWN 不改写历史身份。"""
+    if (type(observed_generation) is int
+            and 0 <= observed_generation <= 0xFFFFFFFF):
+        if previous_generation is not None and observed_generation != previous_generation:
+            if hasattr(consumed,'clear'):
+                consumed.clear()
+        return observed_generation
+    return previous_generation
+
+
+def record_finished_group_previews(report, consumed):
+    """运行入口收取只读首轮检查中已明确耗尽的组；不结算父成功额度。"""
+    if not isinstance(report,dict) or not hasattr(consumed,'add'):
+        return ()
+    recorded=[]
+    for item in report.get('rows',()):
+        if not isinstance(item,dict):
+            continue
+        terminal=item.get('group_terminal')
+        index=item.get('index')
+        if (isinstance(terminal,dict) and terminal.get('finished') is True
+                and type(index) is int and index>0):
+            consumed.add(index)
+            recorded.append(index)
+    return tuple(recorded)
+
+
 def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None, observe_triggers=False,
                      selection_mode='priority', trigger_namespace=None):
     """求值优先级 APL；固定列表末次复核可显式选择 list 模式。"""
@@ -145,15 +173,36 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
             # 复用固定列表技能组状态机做只读入口检查，确保预览与实际执行
             # 使用同一套组条件、步骤策略、资格和跳过语义。
             from list_loop import ListLoopRun
-            group_row=copy.deepcopy(row)
-            group_row['repeatCount']=1
-            runner=ListLoopRun()
-            if not runner.arm({1:group_row}):
-                group_reason=runner.reason
-                group_status='UNKNOWN'
-                group_candidate=None
+            active_runner = runtime_state.get('priority_group_run') if isinstance(runtime_state,dict) else None
+            active_index = runtime_state.get('priority_group_index') if isinstance(runtime_state,dict) else None
+            if isinstance(active_runner,ListLoopRun) and active_index==index:
+                # 预览克隆当前运行状态，展示正在执行的子步骤；只读副本不得推进实际运行器。
+                runner=copy.deepcopy(active_runner)
             else:
-                group_report=runner.prepare(fields,actions,now,runtime_state)
+                group_row=copy.deepcopy(row)
+                group_row['repeatCount']=1
+                # priority APL 父条目不继承固定列表的按战斗/按目标额度。
+                group_row['usagePolicy']='always'
+                runner=ListLoopRun()
+                if not runner.arm({1:group_row}):
+                    group_reason=runner.reason
+                    group_status='UNKNOWN'
+                    group_candidate=None
+                else:
+                    group_runtime=dict(runtime_state) if isinstance(runtime_state,dict) else {}
+                    group_runtime.pop('priority_group_run',None)
+                    group_runtime.pop('priority_group_index',None)
+                    group_runtime['priority_usage_counts']=runner.usage_counts()
+                    group_report=runner.prepare(fields,actions,now,group_runtime)
+                    group_status=group_report.get('status')
+                    group_reason=group_report.get('reason','技能组入口状态未知')
+                    group_candidate=group_report.get('candidate')
+            if isinstance(active_runner,ListLoopRun) and active_index==index:
+                group_runtime=dict(runtime_state) if isinstance(runtime_state,dict) else {}
+                group_runtime.pop('priority_group_run',None)
+                group_runtime.pop('priority_group_index',None)
+                group_runtime['priority_usage_counts']=runner.usage_counts()
+                group_report=runner.prepare(fields,actions,now,group_runtime)
                 group_status=group_report.get('status')
                 group_reason=group_report.get('reason','技能组入口状态未知')
                 group_candidate=group_report.get('candidate')
@@ -188,6 +237,9 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
                                           'trigger_epoch':trigger_policy.combat_epoch if trigger=='combat' else None})
             elif group_status in ('COMPLETED','NO_CANDIDATE','SKIP'):
                 item={'index':index,'spellID':sid,'result':False,'reason':group_reason or '技能组当前没有可执行步骤'}
+                terminal=runner.last_group_terminal
+                if isinstance(terminal,dict) and terminal.get('finished') is True:
+                    item['group_terminal']=copy.deepcopy(terminal)
             elif group_status=='WAIT':
                 item={'index':index,'spellID':sid,'result':False,'reason':group_reason or '技能组步骤不可用，等待'}
             else:
@@ -297,8 +349,13 @@ def observe_priority_edges(rows, fields, now, trigger_policy, runtime_state=None
     except ValueError: return
     group_consumed=runtime_state.get('group_consumed') if isinstance(runtime_state,dict) else None
     for index,row in normalized.items():
-        behavior=row.get('behavior') if isinstance(row,dict) else None
         if not isinstance(row,dict) or row.get('enabled',True) is False: continue
+        try:
+            # Custom.CleanRows stores an explicit normalized behavior table even
+            # when the source config contains behavior={}; mirror its truthiness.
+            behavior=clean_behavior(row)
+        except (TypeError,ValueError):
+            continue
         strategy,_=evaluate_row(row,state)
         if isinstance(behavior,dict) and behavior.get('trigger','continuous')=='edge':
             key=_trigger_key(behavior.get('scope','entry'),index,row.get('spellID'),
