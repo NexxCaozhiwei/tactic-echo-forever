@@ -2567,6 +2567,29 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.priority_status.setText('优先级派发：已确认目标代次变化；目标作用域历史已清，人工内置 CD 保留')
         return True
 
+    def _confirm_auto_attack(self,fields,manual_clear):
+        confirmer=getattr(self,'attack_confirmation',None)
+        if (confirmer is None or self.dispatch_kind!='priority' or self.priority_group_run is not None
+                or self.priority_run.attempted_spell_id!=6603 or not self.priority_run.external_call_started
+                or self.priority_run.input_outcome!='INTERFACE_ACCEPTED_GAME_PENDING'
+                or self.priority_receipt.state!='PENDING'): return False
+        receipt=confirmer.observe(self.priority_request_id,fields,time.monotonic(),manual_clear)
+        if receipt is None:return False
+        log=self.priority_audit
+        if not log or not log.write('priority_auto_attack_state_confirmed',request_id=self.priority_request_id,
+                receipt=receipt,note='公开攻击状态由关闭变为开启；不记作施法成功，不更新成功历史或技能组计数'):
+            self.retry_unconfirmed_dispatch('攻击状态确认日志写入失败，保留核查');return True
+        if not self.maintenance_journal.resolve_action_active(self.priority_request_id,receipt):
+            self.retry_unconfirmed_dispatch('攻击状态记录无法结清，保留核查');return True
+        self.priority_input_sent=False
+        self.priority_run=SingleAttempt()
+        if self.priority_active and self.priority_config and self.saved_run_configuration_matches('priority'):
+            self.priority_run.arm_priority(self.priority_config[2],self.priority_config[0])
+        self.priority_receipt=ReceiptMatcher();self.attack_confirmation=None
+        self.priority_pending_trigger=None;self.priority_retry_at=None
+        self.priority_status.setText('自动攻击已由公开状态确认开启；不是施法成功回执，继续按既有门禁重评')
+        return True
+
     def tick_priority(self,fields,actions):
         if self.dispatch_kind!='priority': return
         if not self.update_priority_combat_lifecycle(fields): return
@@ -2603,12 +2626,18 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if isinstance(event_state,dict) and isinstance(identity,int):
                 result=self.priority_receipt.observe(identity,event_state.get('事件',()),True,(manual_clear if self.app_settings.get('diagnostic_manual_receipt_guard',False) else True),
                     event_state.get('身份版本'),event_state.get('序号'))
+                if self._confirm_auto_attack(fields,manual_clear): return
+                if (self.priority_run.attempted_spell_id==6603 and self.priority_receipt.state=='PENDING'
+                        and fields.get('自动攻击状态') is True and manual_clear is not True):
+                    self.priority_receipt.reason='自动攻击公开为开启，但人工操作已变化；不能将状态变化归因本次输入'
                 new_state=(self.priority_receipt.state,self.priority_receipt.reason)
                 if new_state!=self.priority_receipt_state:
                     if not persist_receipt_state(self.priority_audit,'priority_receipt_state',
                         request_id=self.priority_request_id,
                         state=new_state[0],reason=new_state[1],event_sequence=event_state.get('序号'),
                         matches=result,manual_input_unchanged=manual_clear,
+                        auto_attack_state=fields.get('自动攻击状态'),
+                        auto_attack_source=fields.get('自动攻击状态来源','UNKNOWN'),
                         **self.priority_receipt.diagnostic_fields()):
                         self.retry_unconfirmed_dispatch('回执状态日志写入失败；持久尝试保留待核查',
                             event_state.get('序号'))
@@ -2750,6 +2779,11 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 control_revision=decision.control_revision,event_baseline=decision.event_baseline,
                 manual_epoch=self.priority_receipt_epoch,journal_sealed=journal_sealed)
         def before_send(decision):
+            from attack_confirmation import AttackConfirmation
+            self.attack_confirmation=AttackConfirmation()
+            latest=self._latest_observation()
+            if decision.spell_id==6603 and self.priority_group_run is None and isinstance(latest,tuple) and latest[0] in ('VALID','OBSERVING'):
+                self.attack_confirmation.arm(self.priority_request_id,latest[2],time.monotonic())
             return persist_before_input_call(self.maintenance_journal,log,self.priority_request_id,
                 'priority_input_calling',row_index=decision.row_index,
                 group_index=self.priority_group_index,spellID=decision.spell_id)

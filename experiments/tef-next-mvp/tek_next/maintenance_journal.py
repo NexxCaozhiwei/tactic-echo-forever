@@ -5,7 +5,7 @@ import tempfile
 import uuid
 from pathlib import Path
 
-TERMINAL={'SUCCEEDED','FAILED','NOT_SENT','NO_START_TIMEOUT'}
+TERMINAL={'SUCCEEDED','FAILED','NOT_SENT','NO_START_TIMEOUT','ACTION_ACTIVE'}
 REVIEW_STAGES={'INPUT_CALLING','INPUT_UNKNOWN'}
 ACTIVE_STAGES={'PREPARED',*REVIEW_STAGES}
 KNOWN_STAGES={*ACTIVE_STAGES,'RESOLVED'}
@@ -172,6 +172,25 @@ class PendingJournal:
         active=data.get('active')
         if not isinstance(active,dict) or active.get('status')!='PENDING' or active.get('request_id')!=request_id: return False
         updated=dict(active); updated['status']=status; updated['stage']='RESOLVED'; updated['receipt']={k:receipt.get(k) for k in ('status','sequence','spellID','castToken','kind','basis')}
+        return self._replace({'version':2,'history':list(data.get('history',[]))[-MAX_HISTORY:],'active':updated})
+
+    def resolve_action_active(self,request_id,receipt):
+        """仅结清已接受的6603动作状态转换，不伪造施法成功。"""
+        if not isinstance(receipt,dict) or receipt.get('request_id')!=request_id:return False
+        if (receipt.get('basis')!='PUBLIC_AUTO_ATTACK_TRANSITION' or receipt.get('source')!='PUBLIC'
+                or receipt.get('spellID')!=6603 or receipt.get('before') is not False
+                or receipt.get('after') is not True or receipt.get('manual_clear') is not True):return False
+        data=self._read(); active=data.get('active') if isinstance(data,dict) else None
+        if (not isinstance(active,dict) or active.get('status')!='PENDING'
+                or active.get('stage')!='INPUT_UNKNOWN' or active.get('request_id')!=request_id
+                or active.get('spellID')!=6603 or active.get('source')!='priority'
+                or active.get('session')!=receipt.get('session')
+                or active.get('input_outcome')!='INTERFACE_ACCEPTED_GAME_PENDING'):return False
+        before,after=receipt.get('baseline_tick'),receipt.get('tick')
+        if type(before) is not int or type(after) is not int or not 0<=before<=0xffffffff or not 0<=after<=0xffffffff or not 0<(after-before)%0x100000000<0x80000000:return False
+        issued_tick=active.get('tick')
+        if type(issued_tick) is not int or not 0<=(before-issued_tick)%0x100000000<0x80000000:return False
+        updated=dict(active,status='ACTION_ACTIVE',stage='RESOLVED',receipt=dict(receipt))
         return self._replace({'version':2,'history':list(data.get('history',[]))[-MAX_HISTORY:],'active':updated})
 
     def clear(self):

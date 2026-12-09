@@ -1,5 +1,11 @@
 # TEF Next／TEK Next 当前状态
 
+## 2026-12-09 自动攻击状态确认
+
+完整回归 `1925 passed, 1 skipped`，构建回归 `105 passed`，打包及启动冒烟通过；新版已在用户关闭旧窗口后启动，尚未验证实机攻击状态结清。
+
+普通APL的6603新增独立公开攻击状态确认，不伪造施法成功。保留会话、目标、事件连续性、新鲜度和人工操作要求；核查或写入失败不自动解锁。说明、范围和待实机事项见[自动攻击状态整改记录](AUTO_ATTACK_STATE_CONFIRMATION_2026-12-09.md)。
+
 ## 2026-12-09 被动属性 UNKNOWN 与法术书目录整改
 
 完整回归 `1921 passed, 1 skipped`，构建回归 `103 passed`，打包及启动冒烟通过。[Qt候选](../../../dist/tef-next-passive-qualification-20261209/qt-candidate/TEK-Next-Qt-Workbench/TEK-Next-Qt-Workbench.exe) SHA-256 `1A5BF270398177E0C9ED316CFE60445180CFCFE4487C86F7D91BFE693027FAEA`；尚未替换当前工作台，新API实机及推荐待验收。

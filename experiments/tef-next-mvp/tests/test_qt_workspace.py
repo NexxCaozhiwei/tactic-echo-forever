@@ -2016,3 +2016,31 @@ def test_spellbook_reload_once_per_ap_session(app,tmp_path,monkeypatch):
     assert '法术书属性诊断' in w.latest_fields
     w.workspace.saved=__import__('copy').deepcopy(w.workspace.data)
     w.observer=None;w.close()
+
+
+def test_attack_state_confirmation_does_not_mark_spell_success(app,tmp_path,monkeypatch):
+    from types import SimpleNamespace
+    from attack_confirmation import AttackConfirmation
+    from maintenance_journal import PendingJournal
+    import qt_prototype.workbench as module
+    w=Workbench(tmp_path,observe=False)
+    w.dispatch_kind='priority';w.priority_request_id='attack';w.priority_receipt.state='PENDING'
+    w.priority_run.attempted_spell_id=6603;w.priority_run.external_call_started=True
+    w.priority_run.input_outcome='INTERFACE_ACCEPTED_GAME_PENDING';w.priority_input_sent=True
+    before={'观察帧时间':100,'采集帧身份':{'session':7,'tick':10},'目标代次':4,
+            '目标存在':1,'目标敌对':1,'目标存活':1,'自动攻击状态':False,'自动攻击状态来源':'PUBLIC'}
+    w.attack_confirmation=AttackConfirmation();assert w.attack_confirmation.arm('attack',before,100)
+    w.maintenance_journal=PendingJournal(tmp_path/'attack.json')
+    w.maintenance_journal.path.write_text(json.dumps({'version':2,'history':[],'active':{
+        'request_id':'attack','status':'PENDING','stage':'INPUT_UNKNOWN','spellID':6603,
+        'source':'priority','session':7,'tick':10,'input_outcome':'INTERFACE_ACCEPTED_GAME_PENDING'}}),encoding='utf8')
+    events=[];w.priority_audit=SimpleNamespace(write=lambda name,**data:events.append((name,data)) or True)
+    monkeypatch.setattr(module.time,'monotonic',lambda:100.1)
+    after=dict(before,观察帧时间=100.1,采集帧身份={'session':7,'tick':11},自动攻击状态=True)
+    history=__import__('copy').deepcopy(w.cast_history.__dict__)
+    assert w._confirm_auto_attack(after,True)
+    assert not w.maintenance_journal.exists() and not w.priority_input_sent
+    assert w.cast_history.__dict__==history
+    assert events[0][0]=='priority_auto_attack_state_confirmed'
+    assert w.priority_receipt.state=='IDLE'
+    w.close()
