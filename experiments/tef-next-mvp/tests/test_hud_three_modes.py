@@ -15,12 +15,14 @@ def test_three_modes_cycle_resize_and_lock():
     hud=ObservationHud(); hud.show()
     for mode,size in (('standard',(260,108)),('mini',(156,60)),('minimal',(44,44))):
         assert hud.display_mode==mode
-        assert (hud.width(),hud.height())==size
-        QTest.mouseClick(hud,Qt.MouseButton.LeftButton,pos=QPoint(size[0]-6,6))
+        assert (hud.width(),hud.height())==tuple(v+2*hud.MARGIN for v in size)
+        QTest.mouseClick(hud,Qt.MouseButton.LeftButton,pos=QPoint(size[0]-6+hud.MARGIN,6+hud.MARGIN))
     assert hud.display_mode=='standard'
     hud.set_mode('minimal'); hud.set_scale(2)
-    assert (hud.width(),hud.height())==(88,88)
+    assert (hud.width(),hud.height())==(104,104)
     hud.set_locked(True)
+    assert not hud.windowFlags()&Qt.WindowType.WindowTransparentForInput
+    hud.set_mouse_passthrough(True)
     assert hud.windowFlags()&Qt.WindowType.WindowTransparentForInput
     hud.set_locked(False); hud.close()
 

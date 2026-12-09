@@ -1255,7 +1255,7 @@ def test_spellbook_library_filters_profession_and_shows_public_learned_status(ap
 
 def test_hud_scale_and_mode_persist_separately(app,tmp_path):
     w=Workbench(tmp_path,observe=False); w.hud_mini.setChecked(True); w.hud.set_scale(1.5)
-    assert (w.hud.width(),w.hud.height())==(234,90)
+    assert (w.hud.width(),w.hud.height())==(246,102)
     with pytest.raises(ValueError): w.hud.set_scale(3)
     w.close(); restored=Workbench(tmp_path,observe=False)
     assert restored.hud.mini is True and restored.hud.scale==1.5

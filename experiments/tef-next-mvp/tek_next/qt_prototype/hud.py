@@ -1,106 +1,169 @@
-"""原版三模式图标HUD的Qt显示适配；绘制不触发求值、磁盘读取或输入。"""
+"""三模式HUD绘制及鼠标命中；不触发求值、文件读取或输入。"""
 import time
-from PySide6.QtCore import Qt,QRectF,Signal
+from PySide6.QtCore import Qt,QRectF,Signal,QTimer
 from PySide6.QtGui import QColor,QPainter,QPen,QFont,QIcon,QPainterPath
 from PySide6.QtWidgets import QApplication,QWidget
+from hud_binding_formatter import format_hud_binding
+from hud_visual_state import HudVisualState,COLORS,DOT_COLORS
 
 class ObservationHud(QWidget):
     mode_changed=Signal(str)
+    control_requested=Signal(str)
+    position_changed=Signal()
     STANDARD_SIZE=(260,108)
     COMPACT_SIZE=(156,60)
     SIZES={'standard':STANDARD_SIZE,'mini':COMPACT_SIZE,'minimal':(44,44)}
-    def __init__(self):
+    MARGIN=4
+    def __init__(self,clock=time.monotonic):
         super().__init__(None,Qt.WindowType.Tool|Qt.WindowType.FramelessWindowHint|Qt.WindowType.WindowStaysOnTopHint|Qt.WindowType.WindowDoesNotAcceptFocus)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.display_mode='standard'; self.mini=False; self.scale=1.; self.locked=False; self.drag=None
-        self.performance=None; self.mode='未知'; self.run_state='已停止'; self.cast='未知'
-        self.dispatch='未派发'; self.issue='无'; self.standard_lines=(); self.compact_line=''
-        self.recommendation_icon=QIcon(); self.recommendation_name='无推荐'
-        self.previews=[]; self.binding=''; self.source=''; self.preview_enabled=True; self.cast_fraction=None
-        self._resize()
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground);self.setMouseTracking(True)
+        self.display_mode='standard';self.mini=False;self.scale=1.;self.locked=False;self.passthrough=False;self.drag=None
+        self.hover=False;self.pressed=False;self._press=None;self._moved=False
+        self.performance=None;self.mode='未知';self.run_state='已停止';self.cast='未知';self.dispatch='未派发';self.issue='无'
+        self.standard_lines=();self.compact_line='';self.recommendation_icon=QIcon();self.recommendation_name='无推荐'
+        self.previews=[];self.binding='';self.source='';self.preview_enabled=True;self.cast_fraction=None
+        self.show_binding=True;self.command_glow=True;self.command_press=True
+        self.visual=HudVisualState(clock);self.game_state='unknown';self.local_active=False
+        self.visual_timer=QTimer(self);self.visual_timer.setTimerType(Qt.TimerType.PreciseTimer);self.visual_timer.setSingleShot(True);self.visual_timer.timeout.connect(self.update)
+        self._resize();self._tooltip()
+    def _tooltip(self):
+        game={'off':'意图关闭','waiting':'意图开启，门禁等待','open':'意图开启，门禁开放','unknown':'未知／过期'}[self.game_state]
+        self.setToolTip('\n'.join((*self.standard_lines,f'推荐：{self.recommendation_name}',f'完整键位：{self.binding or "无"}',
+            f'方案：{self.source}',f'Qt本地：{"运行" if self.local_active else "停止／暂停"}；游戏端：{game}',
+            '左键：本地启动／继续；右键：本地暂停（不单发）；Ctrl+左键：本地启停；Ctrl+右键：软件设置。',
+            '游戏门禁仅显示，需在游戏内控制；后续图标仅为只读预览。')))
     def set_snapshot(self,mode,run_state,cast,dispatch,issue):
-        values=tuple(str(x or '未知') for x in (mode,run_state,cast,dispatch,issue))
-        old=(self.mode,self.run_state,self.cast,self.dispatch,self.issue)
+        values=tuple(str(x or '未知') for x in (mode,run_state,cast,dispatch,issue));old=(self.mode,self.run_state,self.cast,self.dispatch,self.issue)
         self.mode,self.run_state,self.cast,self.dispatch,self.issue=values
-        self.standard_lines=(f'TEK派发：{self.run_state}',f'当前施法：{self.cast} · 当前派发：{self.dispatch}',f'问题：{self.issue}')
-        self.compact_line=f'当前派发：{self.dispatch}'
-        tooltip='\n'.join((*self.standard_lines,f'推荐：{self.recommendation_name}',f'方案：{self.source}','后续图标为只读候选预览，不代表必然执行。'))
-        if tooltip!=self.toolTip(): self.setToolTip(tooltip)
-        if values!=old: self.update()
+        self.standard_lines=(f'模式：{self.mode} · TEK派发：{self.run_state}',f'当前施法：{self.cast} · 当前派发：{self.dispatch}',f'问题：{self.issue}')
+        self.compact_line=f'当前派发：{self.dispatch}';self._tooltip()
+        if values!=old:self.update()
+    def set_control_state(self,game_state,local_active):
+        state=(game_state,bool(local_active))
+        if state!=(self.game_state,self.local_active):self.game_state,self.local_active=state;self._tooltip();self.update()
     def set_recommendation(self,icon,name):
         if self.recommendation_icon.cacheKey()!=icon.cacheKey() or self.recommendation_name!=name:
-            self.recommendation_icon=icon; self.recommendation_name=name; self.update()
+            self.recommendation_icon=icon;self.recommendation_name=name;self._tooltip();self.update()
     def set_details(self,*,previews=(),binding='',source='',cast_fraction=None,preview_enabled=True):
-        previews=list(previews)[:2]
-        signature=(tuple(icon.cacheKey() for icon in previews),binding,source,cast_fraction,preview_enabled)
+        previews=list(previews)[:2];signature=(tuple(icon.cacheKey() for icon in previews),binding,source,cast_fraction,preview_enabled)
         if signature!=getattr(self,'_details_signature',None):
-            self._details_signature=signature; self.previews=previews; self.binding=binding; self.source=source
-            self.cast_fraction=cast_fraction
-            self.preview_enabled=preview_enabled; self.update()
-    def set_mode(self,mode):
-        if mode not in self.SIZES: raise ValueError('HUD模式无效')
-        if mode==self.display_mode: return
-        self.display_mode=mode; self.mini=mode!='standard'; self._resize(); self.mode_changed.emit(mode)
-    def set_mini(self,enabled): self.set_mode('mini' if enabled else 'standard')
-    def set_scale(self,value):
-        if type(value) not in (int,float) or not .5<=value<=2: raise ValueError('HUD 缩放须为 0.5～2')
-        self.scale=float(value); self._resize()
-    def _resize(self):
-        w,h=self.SIZES[self.display_mode]; screen=self.screen() or QApplication.primaryScreen()
-        self.resize(round(w*self.scale),round(h*self.scale))
-        if screen:
-            rect=screen.availableGeometry()
-            self.move(max(rect.left(),min(self.x(),rect.right()-self.width()+1)),max(rect.top(),min(self.y(),rect.bottom()-self.height()+1)))
+            self._details_signature=signature;self.previews=previews;self.binding=binding;self.source=source
+            self.cast_fraction=cast_fraction;self.preview_enabled=preview_enabled;self._tooltip();self.update()
+    def dispatch_event(self,event):
+        if self.visual.observe(event):self.visual_timer.start(240);self.update()
+    def visual_style(self):
+        active=self.visual.active
+        return {'active':active,'color':COLORS[self.visual.kind] if active and self.command_glow else None,
+                'offset':2 if active and self.command_press else 0,'overlay':.22 if self.pressed else .12 if self.hover else .025}
+    def diagnostic_state(self):
+        return {'完整键位':self.binding,'显示缩写':format_hud_binding(self.binding),'游戏状态点':self.game_state,
+                'Qt本地意图':self.local_active,'请求脉冲':self.visual.active,'请求类型':self.visual.kind if self.visual.active else None}
+    def set_visual_options(self,*,binding=None,glow=None,press=None):
+        if binding is not None:self.show_binding=bool(binding)
+        if glow is not None:self.command_glow=bool(glow)
+        if press is not None:self.command_press=bool(press)
         self.update()
-    def set_locked(self,enabled):
-        self.locked=bool(enabled); visible=self.isVisible(); pos=self.pos()
-        self.setWindowFlag(Qt.WindowType.WindowTransparentForInput,self.locked)
-        if visible: self.show(); self.move(pos)
+    def set_mode(self,mode):
+        if mode not in self.SIZES:raise ValueError('HUD模式无效')
+        if mode==self.display_mode:return
+        self.display_mode=mode;self.mini=mode!='standard';self._resize();self.mode_changed.emit(mode)
+    def set_mini(self,enabled):self.set_mode('mini' if enabled else 'standard')
+    def set_scale(self,value):
+        if type(value) not in (int,float) or not .5<=value<=2:raise ValueError('HUD缩放须为0.5～2')
+        self.scale=float(value);self._resize()
+    def _resize(self):
+        w,h=self.SIZES[self.display_mode];self.resize(round((w+2*self.MARGIN)*self.scale),round((h+2*self.MARGIN)*self.scale))
+        screen=self.screen() or QApplication.primaryScreen()
+        if screen:
+            r=screen.availableGeometry();self.move(max(r.left(),min(self.x(),r.right()-self.width()+1)),max(r.top(),min(self.y(),r.bottom()-self.height()+1)))
+        self.update()
+    def set_locked(self,enabled):self.locked=bool(enabled)
+    def set_mouse_passthrough(self,enabled):
+        self.passthrough=bool(enabled);visible=self.isVisible();pos=self.pos()
+        self.setWindowFlag(Qt.WindowType.WindowTransparentForInput,self.passthrough)
+        self._press=None;self.pressed=False;self.drag=None
+        if visible:self.show();self.move(pos)
+    def primary_rect(self):
+        return QRectF(0,0,44,44) if self.display_mode=='minimal' else QRectF(6,8 if self.display_mode=='standard' else 6,44,44)
+    def mode_rect(self):
+        w,_=self.SIZES[self.display_mode];return QRectF(w-10,2,8,8)
+    def _point(self,event):return event.position()/self.scale-self._margin_point()
+    def _margin_point(self):
+        from PySide6.QtCore import QPointF
+        return QPointF(self.MARGIN,self.MARGIN)
+    def _hit(self,point):return 'mode' if self.mode_rect().contains(point) else 'primary' if self.primary_rect().contains(point) else 'background'
     def _text(self,p,text,rect,size=9,color='#e6f0fa',bold=False):
-        font=QFont('Microsoft YaHei UI',size); font.setBold(bold); p.setFont(font); p.setPen(QColor(color))
+        font=QFont('Microsoft YaHei UI',size);font.setBold(bold);p.setFont(font);p.setPen(QColor(color))
         p.drawText(rect,Qt.AlignmentFlag.AlignVCenter,p.fontMetrics().elidedText(str(text),Qt.TextElideMode.ElideRight,int(rect.width())))
-    def _card(self,p,icon,x,y,size,primary=False):
-        path=QPainterPath(); path.addRoundedRect(QRectF(x+2,y+2,size-4,size-4),4,4)
-        p.save(); p.setClipPath(path); icon.paint(p,x+2,y+2,size-4,size-4); p.restore()
-        p.setBrush(Qt.BrushStyle.NoBrush); p.setPen(QPen(QColor('#4dccff' if primary else '#486677'),1))
-        p.drawRoundedRect(QRectF(x+.5,y+.5,size-1,size-1),5,5)
+    def _card(self,p,icon,x,y,size,primary=False,style=None):
+        style=style or {};offset=style.get('offset',0) if primary else 0
+        path=QPainterPath();path.addRoundedRect(QRectF(x+2,y+2,size-4,size-4),4,4)
+        p.save();p.setClipPath(path);icon.paint(p,x+2,y+2+offset,size-4,size-4)
+        if primary:p.fillPath(path,QColor(255,255,255,round(style.get('overlay',.025)*255)))
+        p.restore();p.setBrush(Qt.BrushStyle.NoBrush)
+        color=QColor.fromRgbF(*style['color']) if primary and style.get('color') else QColor('#4dccff' if primary else '#486677')
+        p.setPen(QPen(color,1));p.drawRoundedRect(QRectF(x+.5,y+.5,size-1,size-1),5,5)
+    def keycap(self,p):
+        short=format_hud_binding(self.binding)
+        if not self.show_binding or not short:return None
+        r=self.primary_rect();font=QFont('Microsoft YaHei UI',8);font.setBold(True);p.setFont(font)
+        width=min(r.width()-4,max(18,p.fontMetrics().horizontalAdvance(short)+8))
+        return short,QRectF(r.right()-width-2,r.y()+(12 if self.display_mode=='minimal' else 2),width,16)
     def paintEvent(self,event):
-        started=time.perf_counter(); p=QPainter(self); p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.scale(self.scale,self.scale); w,h=self.SIZES[self.display_mode]; standard=self.display_mode=='standard'; minimal=self.display_mode=='minimal'
-        if not minimal:
-            p.setPen(QPen(QColor('#46708b'),1)); p.setBrush(QColor(8,15,24,238)); p.drawRoundedRect(QRectF(.5,.5,w-1,h-1),8,8)
-        x,y=(0,0) if minimal else (6,8 if standard else 6)
-        self._card(p,self.recommendation_icon,x,y,44,True)
+        started=time.perf_counter();p=QPainter(self);p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.scale(self.scale,self.scale);p.translate(self.MARGIN,self.MARGIN)
+        w,h=self.SIZES[self.display_mode];standard=self.display_mode=='standard';minimal=self.display_mode=='minimal';style=self.visual_style()
+        border=QColor.fromRgbF(*style['color']) if style['color'] else QColor('#46708b')
+        shell=QRectF(.5,.5,w-1,h-1)
+        if style['color']:
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            for width,alpha in ((6,35),(4,65),(2,160)):
+                glow=QColor(border);glow.setAlpha(alpha);p.setPen(QPen(glow,width));p.drawRoundedRect(shell,8,8)
+        if not minimal or style['color']:
+            p.setPen(QPen(border,1));p.setBrush(QColor(8,15,24,238) if not minimal else Qt.BrushStyle.NoBrush);p.drawRoundedRect(shell,8,8)
+            p.setBrush(Qt.BrushStyle.NoBrush);p.setPen(QPen(border if style['color'] else QColor('#233b50'),1));p.drawRoundedRect(QRectF(1.5,1.5,w-3,h-3),7,7)
+        r=self.primary_rect();self._card(p,self.recommendation_icon,int(r.x()),int(r.y()),44,True,style)
         if not minimal:
             if self.preview_enabled:
-                for i,icon in enumerate(self.previews): self._card(p,icon,(178+40*i) if standard else (62+46*i),12 if standard else 10,36)
+                for i,icon in enumerate(self.previews):self._card(p,icon,(178+40*i) if standard else (62+46*i),12 if standard else 10,36)
             p.fillRect(QRectF(6,54,w-12,3),QColor('#233a4b'))
             if isinstance(self.cast_fraction,tuple) and len(self.cast_fraction)==2:
-                low,high=self.cast_fraction
-                p.fillRect(QRectF(6,54,(w-12)*low,3),QColor('#54bfe8'))
-                p.fillRect(QRectF(6+(w-12)*low,54,(w-12)*(high-low),3),QColor('#346479'))
-        if self.binding:
-            # 文字阴影代替整块遮罩；三种模式均保留主键位。
-            self._text(p,self.binding,QRectF(x+5,y+3,34,16),8,color='#000000',bold=True)
-            self._text(p,self.binding,QRectF(x+4,y+2,34,16),8,bold=True)
-        danger=any(s in self.run_state+self.issue for s in ('核查','异常锁定'))
-        dot='#ed6570' if danger or any(s in self.run_state for s in ('停止','暂停')) else '#32d875' if '运行' in self.run_state else '#399ff3'
-        p.setBrush(QColor(dot)); p.setPen(QColor('#101b28')); p.drawEllipse(QRectF(x+4,y+34,7,7))
+                low,high=self.cast_fraction;p.fillRect(QRectF(6,54,(w-12)*low,3),QColor('#54bfe8'));p.fillRect(QRectF(6+(w-12)*low,54,(w-12)*(high-low),3),QColor('#346479'))
+        cap=self.keycap(p)
+        if cap:
+            text,rect=cap;p.setPen(QPen(border if style['color'] else QColor('#3880b8'),1));p.setBrush(QColor.fromRgbF(*(v*.16 for v in style['color'])) if style['color'] else QColor('#04080e'));p.drawRoundedRect(rect,4,4)
+            p.save();p.setPen(QColor('#eef8ff'));metrics=p.fontMetrics();factor=min(1.,(rect.width()-4)/max(1,metrics.horizontalAdvance(text)))
+            p.translate(rect.center().x(),rect.center().y()+style['offset']);p.scale(factor,1);p.drawText(QRectF(-rect.width()/factor/2,-8,rect.width()/factor,16),Qt.AlignmentFlag.AlignCenter,text);p.restore()
+        dot=DOT_COLORS[self.game_state];p.setBrush(QColor(dot));p.setPen(QColor('#101b28'));p.drawEllipse(QRectF(r.x()+4,r.y()+34,7,7))
+        # 小方点单独表示Qt本地意图，不能把它当成游戏门禁。
+        p.setBrush(QColor('#e6f0fa' if self.local_active else '#555d68'));p.drawRect(QRectF(r.x()+14,r.y()+36,4,4))
         if standard:
-            self._text(p,self.recommendation_name,QRectF(56,7,116,20),9,bold=True)
-            self._text(p,self.run_state,QRectF(56,30,116,18),8,color=dot)
-            self._text(p,self.cast,QRectF(6,58,248,16),8)
-            self._text(p,self.source,QRectF(6,74,248,15),8,color='#b7c9dc')
-            self._text(p,self.issue,QRectF(6,90,248,16),8,color='#efc277' if self.issue not in ('无','无阻断') else '#b7c9dc')
-        p.setPen(QColor('#78b9df')); p.setBrush(QColor('#142939')); p.drawRoundedRect(QRectF(w-10,2,8,8),2,2)
-        p.drawLine(w-8,5,w-4,5); p.drawLine(w-8,7,w-4,7); p.end()
-        if self.performance: self.performance.record('TEK HUD绘制毫秒',(time.perf_counter()-started)*1000)
+            self._text(p,self.recommendation_name,QRectF(56,7,116,20),9,bold=True);self._text(p,self.run_state,QRectF(56,30,116,18),8,color=dot)
+            self._text(p,self.cast,QRectF(6,58,248,16),8);self._text(p,self.source,QRectF(6,74,248,15),8,color='#b7c9dc');self._text(p,self.issue,QRectF(6,90,248,16),8,color='#efc277')
+        p.setPen(QColor('#78b9df'));p.setBrush(QColor('#142939'));p.drawRoundedRect(self.mode_rect(),2,2);p.drawLine(w-8,5,w-4,5);p.drawLine(w-8,7,w-4,7);p.end()
+        if self.performance:self.performance.record('TEK HUD绘制毫秒',(time.perf_counter()-started)*1000)
     def mousePressEvent(self,event):
-        if self.locked or event.button()!=Qt.MouseButton.LeftButton: return
-        w,_=self.SIZES[self.display_mode]; pos=event.position()/self.scale
-        if QRectF(w-10,2,8,8).contains(pos):
-            self.set_mode({'standard':'mini','mini':'minimal','minimal':'standard'}[self.display_mode]); event.accept(); return
-        self.drag=event.globalPosition().toPoint()-self.frameGeometry().topLeft(); event.accept()
+        if self.passthrough or event.button() not in (Qt.MouseButton.LeftButton,Qt.MouseButton.RightButton):return
+        self._press=(self._hit(self._point(event)),event.button(),event.globalPosition().toPoint(),self.pos())
+        self._moved=False;self.pressed=self._press[0]=='primary';self.drag=self._press;self.update();event.accept()
     def mouseMoveEvent(self,event):
-        if self.drag is not None and event.buttons()&Qt.MouseButton.LeftButton: self.move(event.globalPosition().toPoint()-self.drag); event.accept()
-    def mouseReleaseEvent(self,event): self.drag=None
+        point=self._point(event);self.hover=self.primary_rect().contains(point)
+        if self._press and event.buttons()&self._press[1]:
+            region,button,origin,start=self._press;delta=event.globalPosition().toPoint()-origin
+            if delta.manhattanLength()>=QApplication.startDragDistance():self._moved=True;self.pressed=False
+            if self._moved and button==Qt.MouseButton.LeftButton and not self.locked and region!='mode':self.move(start+delta)
+        self.update()
+    def mouseReleaseEvent(self,event):
+        press=self._press;self._press=None;self.drag=None;self.pressed=False;self.update()
+        if press and self.pos()!=press[3]:self.position_changed.emit()
+        if not press or self.passthrough or self._moved or event.button()!=press[1]:return
+        region=press[0]
+        if self._hit(self._point(event))!=region:return
+        if region=='mode' and event.button()==Qt.MouseButton.LeftButton:
+            self.set_mode({'standard':'mini','mini':'minimal','minimal':'standard'}[self.display_mode])
+        elif region=='primary':
+            ctrl=bool(event.modifiers()&Qt.KeyboardModifier.ControlModifier)
+            command=('settings' if ctrl else 'pause') if event.button()==Qt.MouseButton.RightButton else ('toggle' if ctrl else 'start')
+            self.control_requested.emit(command)
+    def leaveEvent(self,event):self.hover=False;self.pressed=False;self.update();super().leaveEvent(event)
+    def closeEvent(self,event):self.visual_timer.stop();super().closeEvent(event)

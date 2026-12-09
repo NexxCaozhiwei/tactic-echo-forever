@@ -95,7 +95,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.settings=QSettings(str(self.root/'layout.ini'),QSettings.Format.IniFormat)
         self.game_root=self.settings.value('game/root','')
         if self.game_root: self.assets.set_game_root(self.game_root)
-        self._build(); self.refresh_plans()
+        self._build()
+        from .hud_controller import HudController
+        self.hud_controller=HudController(self)
+        self.refresh_plans()
         self.icon_timer=QTimer(self); self.icon_timer.setSingleShot(True); self.icon_timer.timeout.connect(self.update_icons)
         self.assets.changed.connect(self.queue_icon_refresh); self.assets.failed.connect(lambda reason:self.statusBar().showMessage('资源处理失败：'+reason,10000))
         self.assets.manifest_loaded.connect(self.on_manifest_loaded)
@@ -492,6 +495,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.hud.set_details(previews=[self.assets.icon('spell',other) for other in preview_ids[:2]],
             binding=binding or '',source=source,cast_fraction=cast_fraction,
             preview_enabled=self.settings.value('hud/preview',True,type=bool))
+        self.hud_controller.sync(fields,fresh)
         self.hud.set_snapshot(mode,self._hud_run_state(snapshot),cast,dispatch,issue)
 
     def _hud_recommendation_report(self,fields,now):
@@ -593,7 +597,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
     def _session_log(self,directory):
         log=SessionLog(directory,max_bytes=self.app_settings['log_file_size_mb']*1024*1024,
                           retention_days=self.app_settings['log_retention_days'])
-        return IssueLog(log,self.issue_collector,self.issue_context,self.root)
+        from hud_visual_state import HudEventLog
+        return HudEventLog(IssueLog(log,self.issue_collector,self.issue_context,self.root),self.hud.dispatch_event)
 
     def issue_context(self):
         config=getattr(self,'priority_config',None)
@@ -671,7 +676,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.hud.set_mode(dialog.hud_mode.currentData())
         self.settings.setValue('hud/mode',self.hud.display_mode)
         self.settings.setValue('hud/preview',dialog.hud_preview.isChecked())
-        self.hud.set_locked(dialog.hud_locked.isChecked())
+        self.hud_controller.apply_dialog(dialog)
         self.hud.set_scale(int(dialog.hud_scale.currentData())/100)
         self.settings.setValue('hud/mode',self.hud.display_mode); self.settings.setValue('hud/position',self.hud.pos()); self.settings.setValue('hud/mini',self.hud.mini)
         self.settings.setValue('hud/locked',self.hud.locked); self.settings.setValue('hud/scale',self.hud.scale); self.settings.sync()
@@ -726,7 +731,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         mini.setVisible(False)
         for label,mode in (('标准图标HUD','standard'),('简略图标HUD','mini'),('最小图标HUD','minimal')):
             action=QAction(label,self); action.triggered.connect(lambda checked=False,m=mode:self.hud.set_mode(m)); view.addAction(action)
-        lock=QAction('锁定并鼠标穿透',self); self.hud_lock=lock; lock.setCheckable(True); lock.toggled.connect(self.hud.set_locked); view.addAction(lock)
+        lock=QAction('锁定HUD位置',self); self.hud_lock=lock; lock.setCheckable(True); lock.toggled.connect(self.hud.set_locked); view.addAction(lock)
         scale_menu=view.addMenu('HUD 缩放')
         for percent in (50,75,100,125,150,175,200):
             action=QAction(str(percent)+'%',self); action.triggered.connect(lambda checked=False,value=percent:self.hud.set_scale(value/100)); scale_menu.addAction(action)
@@ -3387,6 +3392,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if self.observer.thread: self.observer.thread.join(timeout=1)
         try: self.performance.save()
         except (OSError,ValueError,TypeError): pass
+        self.hud_controller.save()
         self.settings.setValue('hud/mode',self.hud.display_mode); self.settings.setValue('hud/position',self.hud.pos()); self.settings.setValue('hud/mini',self.hud.mini); self.settings.setValue('hud/locked',self.hud.locked); self.settings.setValue('hud/scale',self.hud.scale); self.hud.close()
         self.settings.setValue('window/geometry',self.saveGeometry()); self.settings.setValue('window/splitter',self.split.saveState()); self.settings.sync()
         super().closeEvent(event)

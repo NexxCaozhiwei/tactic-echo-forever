@@ -1,0 +1,147 @@
+"""HUD交互、展示身份和视觉效果；全部使用合成事件，不连接游戏输入。"""
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+import pytest
+sys.path[:0]=[str(Path(__file__).resolve().parents[1]/'tek_next'),str(Path(__file__).resolve().parents[1]/'tek_lab')]
+from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import Qt,QPoint,QPointF,QEvent
+from PySide6.QtGui import QPainter,QPixmap,QIcon,QColor,QMouseEvent
+from PySide6.QtTest import QTest
+from qt_prototype.hud import ObservationHud
+from qt_prototype.workbench import Workbench
+from hud_binding_formatter import format_hud_binding
+from hud_visual_state import HudVisualState,HudEventLog,game_dot_state,COLORS
+
+@pytest.fixture
+def hud():
+    app=QApplication.instance() or QApplication([])
+    h=ObservationHud();h.show();app.processEvents()
+    yield h
+    h.close()
+
+@pytest.mark.parametrize('binding,expected',[('CTRL+F2','C-F2'),('SHIFT+Q','S-Q'),('CTRL+MOUSEWHEELUP','C-MwU'),('SHIFT-MOUSEWHEELDOWN','S-MwD'),('ALT-BUTTON3','A-M3'),('CTRL-SHIFT+ALT-BUTTON4','C-S-A-M4'),('BUTTON5','M5'),('CTRL+-','C--'),('', ''),('未解析','')])
+def test_display_binding_keeps_modifiers_without_changing_identity(binding,expected):
+    original=binding
+    assert format_hud_binding(binding)==expected and original==binding
+
+@pytest.mark.parametrize('mode',list(ObservationHud.SIZES))
+@pytest.mark.parametrize('button,modifier,command',[(Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier,'start'),(Qt.MouseButton.RightButton,Qt.KeyboardModifier.NoModifier,'pause'),(Qt.MouseButton.LeftButton,Qt.KeyboardModifier.ControlModifier,'toggle'),(Qt.MouseButton.RightButton,Qt.KeyboardModifier.ControlModifier,'settings')])
+def test_primary_clicks_are_independent_of_mode_button(hud,mode,button,modifier,command):
+    hud.set_mode(mode);events=[];hud.control_requested.connect(events.append)
+    point=(hud.primary_rect().center()+QPointF(hud.MARGIN,hud.MARGIN)).toPoint()
+    QTest.mouseClick(hud,button,modifier,point)
+    assert events==[command] and hud.display_mode==mode
+
+@pytest.mark.parametrize('mode',list(ObservationHud.SIZES))
+def test_drag_never_dispatches_and_position_lock_keeps_clicks(hud,mode):
+    hud.set_mode(mode);hud.move(200,200);events=[];hud.control_requested.connect(events.append)
+    point=(hud.primary_rect().center()+QPointF(hud.MARGIN,hud.MARGIN)).toPoint();before=hud.pos()
+    QTest.mousePress(hud,Qt.MouseButton.LeftButton,pos=point)
+    global_point=QPointF(hud.mapToGlobal(point)+QPoint(35,24))
+    move=QMouseEvent(QEvent.Type.MouseMove,QPointF(point+QPoint(35,24)),global_point,Qt.MouseButton.NoButton,Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier)
+    QApplication.sendEvent(hud,move);QTest.mouseRelease(hud,Qt.MouseButton.LeftButton,pos=point)
+    assert hud.pos()!=before and events==[]
+    hud.set_locked(True);before=hud.pos()
+    QTest.mouseClick(hud,Qt.MouseButton.LeftButton,pos=point)
+    assert hud.pos()==before and events==['start']
+    hud.set_mouse_passthrough(True);QTest.mouseClick(hud,Qt.MouseButton.LeftButton,pos=point)
+    assert events==['start'] and hud.windowFlags()&Qt.WindowType.WindowTransparentForInput
+
+@pytest.mark.parametrize('kind',('ordinary','queue'))
+def test_pulse_deduplicates_requests_and_restores_at_240ms(kind):
+    now=[10.];v=HudVisualState(lambda:now[0]);e={'event':'priority_input_outcome','request_id':'r','input_outcome':'INTERFACE_ACCEPTED_GAME_PENDING'}
+    if kind=='queue':e['cast_queue']=True
+    assert v.observe(e) and v.active and v.kind==kind
+    now[0]=10.239;assert v.active and not v.observe(e)
+    now[0]=10.240;assert not v.active and not v.observe(e)
+    for name in ('priority_waiting','priority_attempt_sealed','recommendation_changed'):
+        assert not v.observe(dict(e,event=name,request_id='another'))
+    assert not v.observe(dict(e,request_id='bad',input_outcome='INTERFACE_PARTIAL_RESULT_UNKNOWN'))
+
+@pytest.mark.parametrize('mode',list(ObservationHud.SIZES))
+def test_pulse_pixels_keycap_and_preview_are_display_only(hud,mode):
+    now=[20.];hud.visual.clock=lambda:now[0];hud.set_mode(mode)
+    pix=QPixmap(44,44);pix.fill(QColor('#244d9c'));p=QPainter(pix);p.fillRect(0,0,44,20,QColor('#54bde8'));p.end()
+    hud.set_recommendation(QIcon(pix),'测试技能');hud.set_details(binding='CTRL+MOUSEWHEELUP',previews=[QIcon(pix)])
+    baseline=hud.grab().toImage();old=(hud.binding,hud.recommendation_icon.cacheKey(),tuple(i.cacheKey() for i in hud.previews))
+    hud.dispatch_event({'event':'priority_input_outcome','request_id':'r','input_outcome':'INTERFACE_ACCEPTED_GAME_PENDING'})
+    during=hud.grab().toImage();assert during!=baseline
+    assert hud.visual_style()['color']==COLORS['ordinary'] and hud.visual_style()['offset']==2
+    p=QPainter();short,rect=hud.keycap(p);assert short=='C-MwU' and rect.width()<=40
+    assert 'CTRL+MOUSEWHEELUP' in hud.toolTip() and hud.binding=='CTRL+MOUSEWHEELUP'
+    hud.set_visual_options(glow=False);assert hud.visual_style()['color'] is None and hud.visual_style()['offset']==2
+    hud.set_visual_options(glow=True,press=False);assert hud.visual_style()['color'] and hud.visual_style()['offset']==0
+    hud.set_visual_options(press=True);now[0]=20.241
+    assert not hud.visual_style()['active'] and hud.grab().toImage()==baseline
+    assert old==(hud.binding,hud.recommendation_icon.cacheKey(),tuple(i.cacheKey() for i in hud.previews))
+    hud.set_visual_options(binding=False);assert hud.keycap(p) is None
+
+@pytest.mark.parametrize('control,fresh,expected',[({'quality':'VALID','intent':False},True,'off'),({'quality':'VALID','intent':True,'permission':True,'signal':True,'gate':0},True,'waiting'),({'quality':'VALID','intent':True,'permission':True,'signal':True,'gate':1},True,'open'),({'quality':'VALID','intent':True,'permission':True,'signal':True,'gate':True},True,'unknown'),({'quality':'VALID','intent':True,'permission':True,'signal':True,'gate':1},False,'unknown'),({},True,'unknown')])
+def test_dot_uses_actual_game_values_and_staleness(control,fresh,expected):
+    assert game_dot_state(control,fresh)==expected
+
+def test_log_adapter_never_changes_audit_outcome_or_calls_input():
+    calls=[];log=SimpleNamespace(write=lambda *a,**kw:True,error=None)
+    adapted=HudEventLog(log,calls.append)
+    assert adapted.write('priority_input_outcome',request_id='r',input_outcome='INTERFACE_ACCEPTED_GAME_PENDING') is True
+    assert calls[0]['request_id']=='r'
+    adapted.callback=lambda e:(_ for _ in ()).throw(RuntimeError('模拟绘制失败'))
+    assert adapted.write('priority_input_outcome') is True and adapted.display_error=='RuntimeError'
+    log.write=lambda *a,**kw:False
+    assert adapted.write('priority_input_outcome') is False
+
+def test_workbench_hud_controls_use_only_existing_local_handlers(tmp_path):
+    app=QApplication.instance() or QApplication([]);w=Workbench(tmp_path,observe=False);calls=[]
+    w.toggle_dispatch=lambda enabled:calls.append(('local',enabled));w.show_software_settings=lambda:calls.append(('settings',None))
+    w.hud_controller.command('start');w.priority_active=True;w.hud_controller.command('pause');w.hud_controller.command('toggle');w.hud_controller.command('settings')
+    assert calls==[('local',True),('local',False),('local',False),('settings',None)]
+    w.priority_active=False;w.close()
+
+def test_legacy_combined_lock_migrates_and_new_controls_persist(tmp_path):
+    from PySide6.QtCore import QSettings
+    app=QApplication.instance() or QApplication([])
+    settings=QSettings(str(tmp_path/'layout.ini'),QSettings.Format.IniFormat);settings.setValue('hud/locked',True);settings.sync()
+    w=Workbench(tmp_path,observe=False);assert w.hud.locked and w.hud.passthrough
+    w.hud.set_mouse_passthrough(False);w.hud.set_visual_options(glow=False,press=True,binding=False);w.close()
+    w=Workbench(tmp_path,observe=False)
+    assert w.hud.locked and not w.hud.passthrough and not w.hud.command_glow and w.hud.command_press and not w.hud.show_binding
+    w.close()
+
+
+def test_hover_press_leave_and_dragging_mode_button_do_not_activate(hud):
+    point=(hud.primary_rect().center()+QPointF(hud.MARGIN,hud.MARGIN)).toPoint()
+    QTest.mouseMove(hud,point);assert hud.hover
+    QTest.mousePress(hud,Qt.MouseButton.LeftButton,pos=point);assert hud.pressed and hud.visual_style()['overlay']==.22
+    QApplication.sendEvent(hud,QEvent(QEvent.Type.Leave));assert not hud.hover and not hud.pressed
+    QTest.mouseRelease(hud,Qt.MouseButton.LeftButton,pos=QPoint(hud.width()-1,hud.height()-1))
+    events=[];hud.control_requested.connect(events.append);mode=hud.display_mode
+    point=(hud.mode_rect().center()+QPointF(hud.MARGIN,hud.MARGIN)).toPoint()
+    QTest.mousePress(hud,Qt.MouseButton.LeftButton,pos=point)
+    move=QMouseEvent(QEvent.Type.MouseMove,QPointF(point+QPoint(30,0)),QPointF(hud.mapToGlobal(point+QPoint(30,0))),Qt.MouseButton.NoButton,Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier)
+    QApplication.sendEvent(hud,move);QTest.mouseRelease(hud,Qt.MouseButton.LeftButton,pos=point)
+    assert hud.display_mode==mode and events==[]
+
+
+def test_visual_heartbeat_only_requests_repaint(hud,monkeypatch):
+    calls=[];monkeypatch.setattr(hud,'update',lambda:calls.append('paint'))
+    hud.dispatch_event({'event':'list_input_outcome','request_id':'r','input_outcome':'INTERFACE_ACCEPTED_GAME_PENDING'})
+    hud.visual_timer.timeout.connect(lambda:calls.append('timeout'))
+    QTest.qWait(300)
+    assert 'timeout' in calls and not hud.visual_timer.isActive()
+    assert not hud.visual.active
+
+
+@pytest.mark.parametrize('source',('priority','list','maintenance'))
+def test_actual_audit_adapter_drives_hud_once_without_input(tmp_path,source):
+    app=QApplication.instance() or QApplication([]);w=Workbench(tmp_path,observe=False)
+    log=w._session_log(tmp_path/'priority-audit')
+    assert log.write(source+'_input_outcome',request_id='r',input_outcome='INTERFACE_ACCEPTED_GAME_PENDING')
+    until=w.hud.visual.until
+    assert w.hud.visual.active and log.write(source+'_input_outcome',request_id='r',input_outcome='INTERFACE_ACCEPTED_GAME_PENDING')
+    assert w.hud.visual.until==until
+    w.hud.set_details(binding='SHIFT+MOUSEWHEELDOWN')
+    assert w.hud.diagnostic_state()['完整键位']=='SHIFT+MOUSEWHEELDOWN'
+    assert w.hud.diagnostic_state()['显示缩写']=='S-MwD'
+    assert not w.priority_run.attempted and not w.maintenance_run.attempted
+    w.close()
