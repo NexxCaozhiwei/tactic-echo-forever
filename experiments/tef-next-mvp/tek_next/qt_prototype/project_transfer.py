@@ -72,6 +72,8 @@ class ProjectTransferActions:
         if path:
             self.settings.setValue('assets/cascTool',path); self.settings.sync(); self.statusBar().showMessage('已保存本地 CASCConsole 路径。',5000)
     def sync_missing_resources(self):
+        if self.resource_progress is not None:
+            self.resource_progress.show();self.resource_progress.raise_();return
         tool=self.settings.value('assets/cascTool','')
         bundled=Path(__import__('sys').executable).resolve().parent/'tools'/'CASCConsole'/'CASCConsole.exe'
         if (not tool or not Path(tool).is_file()) and bundled.is_file(): tool=str(bundled)
@@ -90,7 +92,7 @@ class ProjectTransferActions:
         except (ValueError,OSError,RuntimeError) as exc:
             QMessageBox.warning(self,'无法同步资源',str(exc))
     def cancel_resource_sync(self):
-        self.assets.cancel_sync(); self.statusBar().showMessage('正在取消资源同步…',5000)
+        queued=self.assets.cancel_sync(); self.statusBar().showMessage('排队的资源同步已取消。' if queued else '正在取消资源同步…',5000)
     def export_pack(self):
         if self.workspace.data is None: return
         try:

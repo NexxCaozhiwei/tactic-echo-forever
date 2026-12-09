@@ -1,4 +1,3 @@
-from qualification_policy import row_has_unconfirmed_input
 """增益维护的单次受保护尝试单元；持续手动循环由 Qt 工作台逐次复用。"""
 from qualification_policy import passive_qualification_passes
 from dataclasses import dataclass
@@ -264,10 +263,6 @@ class SingleAttempt:
         else: ordered=sorted(self.rows.items())
         for index,row in ordered:
             if not isinstance(row,dict): self.reason='增益条目无效'; return None
-            if row_has_unconfirmed_input(row,state.get('unconfirmed_spell_ids',())):
-                self.reason='当前技能存在未确认输入记录；未认定成功，不重复发送'
-                if self.source=='maintenance':continue
-                return None
             enabled=row.get('enabled',True)
             if enabled is False: continue
             if enabled is not True: self.reason='条目启用状态未知'; return None

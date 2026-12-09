@@ -137,9 +137,10 @@ class _CascSyncJob(QRunnable):
 
     def run(self) -> None:
         try:
-            result = self._run()
+            result = dict(self._run(),identity=list(self.identity),cache=str(self.cache.resolve()))
             self.signals.finished.emit(result)
         except Exception as exc:
+            self.cancel()
             self.signals.failed.emit(f"{type(exc).__name__}: {exc}")
 
     def _run(self) -> dict:
@@ -256,7 +257,7 @@ class CascResourceService(QObject):
         self.signals = CascSyncSignals(self)
         self.signals.progress.connect(self.progress)
         self.signals.finished.connect(self._finished)
-        self.signals.failed.connect(self.failed)
+        self.signals.failed.connect(self._failed)
         self.job: _CascSyncJob | None = None
 
     def start(self, tool: str | Path, storage: str | Path, identity: tuple[str, str],
@@ -273,3 +274,7 @@ class CascResourceService(QObject):
     def _finished(self, result: object) -> None:
         self.job = None
         self.finished.emit(result)
+
+    def _failed(self,reason):
+        self.job=None
+        self.failed.emit(reason)

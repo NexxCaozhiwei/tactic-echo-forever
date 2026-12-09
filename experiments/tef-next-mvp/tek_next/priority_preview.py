@@ -1,4 +1,3 @@
-from qualification_policy import row_has_unconfirmed_input
 """优先级候选求值；按能力表消费有效的公开与原生视觉观察，不发输入。"""
 from qualification_policy import passive_qualification_passes
 import copy
@@ -96,9 +95,6 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
     for index,row in ordered:
         if not isinstance(row,dict):
             trace.append({'index':index,'result':None,'reason':'条目格式未知'}); unknown.append(index); continue
-        if row_has_unconfirmed_input(row,state.get('unconfirmed_spell_ids',())):
-            trace.append({'index':index,'spellID':row.get('spellID'),'result':None,'reason':'该技能有独立未确认输入记录；其他APL条目继续评估'})
-            unknown.append(index);continue
         enabled=row.get('enabled',True)
         if enabled is False:
             trace.append({'index':index,'spellID':row.get('spellID'),'result':False,'reason':'条目已停用'}); continue

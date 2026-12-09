@@ -614,24 +614,26 @@ def test_legacy_activity_condition_uses_public_cooldown_state():
     assert preview_priority(ready,fields([spell(101,1,cooldown_ready=False)]),5.1)['status']=='NO_CANDIDATE'
 
 
-def test_unconfirmed_exact_spell_does_not_stop_lower_apl_candidates():
+def test_unconfirmed_history_does_not_veto_current_apl_candidate():
     rows={1:{'spellID':101},2:{'spellID':102}}
     observed=fields([spell(101,1),spell(102,2)])
     result=preview_priority(rows,observed,5.1,runtime_state={'unconfirmed_spell_ids':{101}})
-    assert result['candidate']['spellID']==102
-    assert result['rows'][0]['result'] is None and '未确认' in result['rows'][0]['reason']
+    assert result['candidate']['spellID']==101
+    assert result['rows'][0]['result'] is True
     assert rows[1]['spellID']==101 and 'enabled' not in rows[1]
 
-def test_group_containing_unconfirmed_step_does_not_consume_parent_or_block_lower_row():
+def test_group_with_unconfirmed_history_still_checks_live_parent_and_steps():
     rows={1:{'spellID':101,'group':{'name':'组','steps':{1:{'spellID':101},2:{'spellID':102}},'rounds':1}},2:{'spellID':103}}
     observed=fields([spell(101,1),spell(102,2),spell(103,3)])
+    observed.update({'目标代次':7,'采集帧身份':{'session':1,'tick':1},'施法事件观察':{'身份版本':2,'序号':1,'事件':[]}})
     result=preview_priority(rows,observed,5.1,runtime_state={'unconfirmed_spell_ids':{102}})
-    assert result['candidate']['spellID']==103
+    assert result['candidate']['spellID']==101 and result['candidate']['group']
     assert not result['rows'][0].get('group_terminal')
 
 
 def test_list_unknown_input_does_not_skip_or_advance_step():
     run=ListLoopRun();assert run.arm({1:{'spellID':101,'skipUnavailable':True},2:{'spellID':102}})
     observed=fields([spell(101,1),spell(102,2)])
+    observed.update({'目标代次':7,'采集帧身份':{'session':1,'tick':1},'施法事件观察':{'身份版本':2,'序号':1,'事件':[]}})
     report=run.prepare(observed,observed['动作目录'],5.1,{'unconfirmed_spell_ids':{101}})
-    assert report['status']=='UNKNOWN' and run.index==1
+    assert report['status']=='CANDIDATE' and run.index==1

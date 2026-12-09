@@ -10,6 +10,7 @@ from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 from PySide6.QtGui import QColor, QIcon, QImage, QImageReader, QPainter, QPixmap, QPixmapCache
 from asset_manifest import discover_probe_data, discover_probe_manifests, discover_spellbook_snapshots, read_manifest
 from blp_poc import convert_blp
+from diagnostics import SessionLog
 from .casc_resources import CascResourceService, cache_png_path, read_resource_index
 
 # wowdev 公共名称表：interface/glues/charactercreate/ui-charactercreate-classes.blp。
@@ -20,13 +21,13 @@ CLASS_ICON_CELLS={'WARRIOR':(0,0),'MAGE':(1,0),'ROGUE':(2,0),'DRUID':(3,0),
 
 class _Signals(QObject):
     finished=Signal(str,object)
-    failed=Signal(str)
+    failed=Signal(str,str)
 
 class _Job(QRunnable):
     def __init__(self,kind,fn,args,signals): super().__init__(); self.kind=kind; self.fn=fn; self.args=args; self.signals=signals
     def run(self):
         try: self.signals.finished.emit(self.kind,self.fn(*self.args))
-        except Exception as exc: self.signals.failed.emit(str(exc))
+        except Exception as exc: self.signals.failed.emit(self.kind,str(exc))
 
 class AssetService(QObject):
     changed=Signal()
@@ -36,8 +37,12 @@ class AssetService(QObject):
     performance_ready=Signal(object)
     sync_progress=Signal(str,int,int,str)
     sync_finished=Signal(object)
+    sync_failed=Signal(str)
     def __init__(self,root,parent=None):
-        super().__init__(parent); self.base_cache=Path(root)/'resource-cache'
+        super().__init__(parent)
+        self.resource_audit=SessionLog(Path(root)/'resource-audit',max_bytes=2*1024*1024)
+        self._manifest_loads=0;self._queued_sync_tool=None
+        self.base_cache=Path(root)/'resource-cache'
         if Path(root).name=='TEKNextQtWorkspace':
             repository=next((p.parent for p in Path(sys.executable).parents if p.name=='dist'),None) if getattr(sys,'frozen',False) else Path(__file__).resolve().parents[4]
             if repository and (repository/'experiments').is_dir():
@@ -47,9 +52,10 @@ class AssetService(QObject):
         self.cache=self.base_cache/'unverified'; self.mapping={}; self.generation=0; self.pending=set(); self.missing=set()
         self.game_root=None; self.local_identity=None; self.manifest_identity=None; self.manifest=None; self.manifest_entries=[]; self.file_hashes={}; self.spellbook_catalogs=[]; self.performance_snapshots=[]
         self.pool=QThreadPool(self); self.pool.setMaxThreadCount(1); self.signals=_Signals(self)
-        self.signals.finished.connect(self._finished); self.signals.failed.connect(self.failed)
-        self.casc=CascResourceService(self.pool,self); self.casc.progress.connect(self.sync_progress); self.casc.finished.connect(self._sync_finished); self.casc.failed.connect(self.failed)
-    def load_manifest(self,path): self.pool.start(_Job('manifest',_load_manifest,(path,),self.signals))
+        self.signals.finished.connect(self._finished); self.signals.failed.connect(self._job_failed)
+        self.casc=CascResourceService(self.pool,self); self.casc.progress.connect(self.sync_progress); self.casc.finished.connect(self._sync_finished); self.casc.failed.connect(self._sync_failed)
+    def load_manifest(self,path):
+        self._manifest_loads+=1;self.pool.start(_Job('manifest',_load_manifest,(path,),self.signals))
     def convert(self,path,file_id): self.pool.start(_Job('convert',convert_blp,(path,self.cache,file_id),self.signals))
     @staticmethod
     def _read_client_identity(root):
@@ -156,28 +162,63 @@ class AssetService(QObject):
         return bool(self.local_identity)
     def load_probe_data(self):
         if not self.game_root: return False
+        self._manifest_loads+=1
         self.pool.start(_Job('probe_data',discover_probe_data,(self.game_root,),self.signals)); return True
     def load_spellbook_snapshots(self):
         if not self.game_root: self.spellbooks_ready.emit([]); return False
         self.pool.start(_Job('spellbooks',discover_spellbook_snapshots,(self.game_root,),self.signals)); return True
     def load_probe_manifest_from_game(self):
         if not self.game_root: return False
+        self._manifest_loads+=1
         self.pool.start(_Job('probe_manifests',discover_probe_manifests,(self.game_root,),self.signals)); return True
+    def _manifest_load_finished(self,success):
+        self._manifest_loads=max(0,self._manifest_loads-1)
+        if not success and self._queued_sync_tool:
+            self._queued_sync_tool=None;self._sync_failed('资源目录加载失败，未使用旧清单进行同步');return
+        if self._manifest_loads==0 and self._queued_sync_tool:
+            tool=self._queued_sync_tool;self._queued_sync_tool=None
+            try:self._start_resource_sync(tool)
+            except (ValueError,OSError,RuntimeError) as exc:self._sync_failed(str(exc))
+    def _job_failed(self,kind,reason):
+        self.resource_audit.write('resource_load_error',kind=kind,reason=reason)
+        if kind in ('manifest','probe_manifests','probe_data'):self._manifest_load_finished(False)
+        self.failed.emit(reason)
+    def _sync_failed(self,reason):
+        self.resource_audit.write('resource_sync_error',reason=reason)
+        self.failed.emit(reason);self.sync_failed.emit(reason)
     def sync_resources(self,tool):
+        if not self.game_root or not self.local_identity or self.local_identity[0]!='wowf' or not self.local_identity[1]:
+            raise ValueError('请先设置并验证 Forever 游戏目录及 Build。')
+        if self.casc.job is not None:raise RuntimeError('已有资源同步任务正在运行')
+        self._queued_sync_tool=str(tool)
+        if not self._manifest_loads:self.load_probe_data()
+        self.resource_audit.write('resource_sync_waiting_manifest',pending_loads=self._manifest_loads)
+        self.sync_progress.emit('等待目录',0,0,'刷新本插件资源目录后自动同步缺失图标')
+    def _start_resource_sync(self,tool):
         if not self.game_root or not self.local_identity or self.local_identity[0]!='wowf' or not self.local_identity[1]:
             raise ValueError('请先设置并验证 Forever 游戏目录及 Build。')
         selected=Path(self.game_root)
         storage=selected if (selected/'_forever_'/'.flavor.info').is_file() else selected.parent if selected.name.lower()=='_forever_' else selected
         entries=list(self.manifest_entries)+[{'quality':'PUBLIC','fileDataID':CLASS_ATLAS_ID}]
+        self.resource_audit.write('resource_sync_started',client=list(self.local_identity),entries=len(entries),file_ids=len({e.get('fileDataID') for e in entries if isinstance(e,dict)}))
         self.casc.start(tool,storage,self.local_identity,self.cache,entries,self.file_hashes)
-    def cancel_sync(self): self.casc.cancel()
+    def cancel_sync(self):
+        queued=self._queued_sync_tool is not None
+        self._queued_sync_tool=None;self.casc.cancel()
+        if queued and self.casc.job is None:
+            self._sync_finished({'identity':list(self.local_identity or ()),'cache':str(self.cache.resolve()),'cancelled':True,'requested':0,'converted':0,'failed':{},'fileHashes':dict(self.file_hashes)})
+        return queued
     def _finished(self,kind,result):
+        try:self._apply_finished(kind,result)
+        except (OSError,ValueError,TypeError,RuntimeError) as exc:self._job_failed(kind,str(exc))
+    def _apply_finished(self,kind,result):
         if kind=='probe_data':
             candidates=result if isinstance(result,list) else []
             self.spellbook_catalogs=[{"snapshot":item["snapshot"],"modified":item.get("modified",0)}
                 for item in candidates if isinstance(item,dict) and isinstance(item.get("snapshot"),dict)]
             self.spellbooks_ready.emit(self.spellbook_catalogs)
             self._apply_probe_candidates(candidates)
+            self._manifest_load_finished(self.manifest is not None)
             return
         if kind=='spellbooks':
             self.spellbook_catalogs=result if isinstance(result,list) else []
@@ -185,6 +226,7 @@ class AssetService(QObject):
         if kind=='probe_manifests':
             candidates=result if isinstance(result,list) else []
             self._apply_probe_candidates(candidates)
+            self._manifest_load_finished(self.manifest is not None)
             return
         if kind=='icon':
             key,image=result; self.pending.discard(key)
@@ -194,7 +236,8 @@ class AssetService(QObject):
         if kind=='manifest':
             path=None
             if isinstance(result,tuple): path,result=result
-            self._apply_manifest_result(path,result); return
+            self._apply_manifest_result(path,result)
+            self._manifest_load_finished(self.manifest is not None); return
     def _apply_probe_candidates(self,candidates):
         self.performance_snapshots=[{"modified":entry.get("modified",0),"path":entry.get("path"),"snapshot":entry.get("performance")}
             for entry in candidates if isinstance(entry,dict) and isinstance(entry.get("performance"),dict)]
@@ -247,6 +290,11 @@ class AssetService(QObject):
         if path: self.manifest_loaded.emit(path)
         self.generation+=1; self.missing.clear(); self.changed.emit()
     def _sync_finished(self,result):
+        if (not isinstance(result,dict) or result.get('identity')!=list(self.local_identity or ())
+                or result.get('cache')!=str(self.cache.resolve())):
+            self.resource_audit.write('resource_sync_stale',reason='同步完成时产品、Build或缓存已变化，不应用旧任务结果')
+            self.sync_finished.emit(dict(result,stale=True) if isinstance(result,dict) else {'stale':True});return
+        self.resource_audit.write('resource_sync_finished',client=result.get('identity'),requested=result.get('requested'),cached=result.get('cached'),converted=result.get('converted'),cancelled=result.get('cancelled'),failed={str(k):v for k,v in list(result.get('failed',{}).items())[:32]})
         if isinstance(result,dict) and isinstance(result.get('fileHashes'),dict):
             self.file_hashes={int(key):value for key,value in result['fileHashes'].items() if type(key) is int and isinstance(value,str)}
         self.generation+=1; self.missing.clear(); self.changed.emit(); self.sync_finished.emit(result)
@@ -281,6 +329,7 @@ class AssetService(QObject):
                                 round(atlas.width()/4),round(atlas.height()/4)))
 
     def close(self):
+        self._queued_sync_tool=None
         if self.casc.job: self.casc.cancel()
         return self.pool.waitForDone(3000)
 

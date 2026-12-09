@@ -113,7 +113,8 @@ def test_unknown_receipt_is_retained_without_global_lock_or_success(tmp_path):
     assert j.defer_unconfirmed('old','人工变化，没有匹配起手',{'receipt_failure_code':'UNSTARTED_TERMINAL_UNATTRIBUTABLE'})
     assert not j.exists() and j.unconfirmed_spell_ids()=={sid}
     assert j.unconfirmed()[0]['status']=='UNCONFIRMED'
-    assert not j.seal(decision(),'same-skill')
+    assert j.seal(decision(),'same-skill')
+    assert j.resolve_not_called('same-skill','本测试未调用输入器')
     other=decision();other.spell_id=10220
     assert j.seal(other,'next')
     restored=PendingJournal(j.path)
@@ -121,7 +122,7 @@ def test_unknown_receipt_is_retained_without_global_lock_or_success(tmp_path):
     assert restored.acknowledge_unconfirmed('old')
     assert not restored.unconfirmed()
     data=json.loads(j.path.read_text(encoding='utf8'))
-    assert data['history'][0]['status']=='REVIEWED_UNKNOWN'
+    assert next(r for r in data['history'] if r.get('request_id')=='old')['status']=='REVIEWED_UNKNOWN'
     assert data['active']['request_id']=='next'
 
 def test_review_storage_failure_and_interface_errors_keep_global_protection(tmp_path,monkeypatch):

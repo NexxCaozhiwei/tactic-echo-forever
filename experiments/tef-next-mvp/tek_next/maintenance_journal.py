@@ -122,8 +122,6 @@ class PendingJournal:
                 active=dict(active,status='NOT_SENT',stage='RESOLVED',resolution='上次进程在输入调用前结束')
             else:
                 return False
-        records=list(data.get('history',[]))+([active] if isinstance(active,dict) else [])
-        if any(r.get('status')=='UNCONFIRMED' and r.get('spellID')==decision.spell_id for r in records):return False
         history=list(data.get('history',[]))
         if isinstance(active,dict): history.append(active)
         updated={'version':2,'history':self._bounded_history(history),'active':record}
@@ -254,7 +252,7 @@ class PendingJournal:
         return self._replace({'version':2,'history':self._bounded_history(data.get('history',[])),'active':record})
 
     def acknowledge_unconfirmed(self,request_id):
-        """用户独立核查后解除该技能限制；不认定成功，不推进策略。"""
+        """用户标注已核查；仅整理记录，不改变资格或认定成功。"""
         data=self._read()
         if data is None:return False
         changed=False

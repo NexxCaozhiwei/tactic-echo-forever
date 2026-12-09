@@ -10,7 +10,7 @@ import zipfile
 
 MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_BUNDLE_BYTES = 20 * 1024 * 1024
-LOG_DIRS = ("logs", "maintenance-audit", "priority-audit", "list-audit")
+LOG_DIRS = ("logs", "maintenance-audit", "priority-audit", "list-audit", "resource-audit")
 LOG_SUFFIXES = {".jsonl", ".log"}
 
 
