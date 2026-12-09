@@ -1,4 +1,5 @@
 """增益维护的单次受保护尝试单元；持续手动循环由 Qt 工作台逐次复用。"""
+from qualification_policy import passive_qualification_passes
 from dataclasses import dataclass
 import copy
 import math
@@ -316,10 +317,10 @@ class SingleAttempt:
                         self.diagnostic={'stage':'APL 派发前复核','category':'公开资格未知','detail':detail,
                                          'row_index':index,'spellID':sid,'field':'range_eligibility','value':range_status}
                         self.reason=detail; return None
-                if state.get('passive',{}).get(sid) is True:
+                if not passive_qualification_passes(state.get('passive',{}).get(sid)):
                     self.reason='法术书公开标记为被动技能'; return None
-                if state.get('passive',{}).get(sid) is not False:
-                    self.reason='法术书被动属性未知；不能确认该项为主动施放技能'; return None
+                if state.get('passive',{}).get(sid) is None:
+                    passed_unknown.append('被动属性')
                 cooldown_active=state.get('cooldown_active',{}).get(sid)
                 if cooldown_active is True:
                     detail='技能处于公开冷却中；默认禁止派发'
@@ -343,10 +344,10 @@ class SingleAttempt:
                         self.reason=('公开技能资格未通过：' if value is False else '公开技能资格未知：')+label
                         return None
                     if unknown_qualification_passes(field,value): passed_unknown.append(label)
-                if qualifications.get('passive',{}).get(sid) is True:
+                if not passive_qualification_passes(qualifications.get('passive',{}).get(sid)):
                     self.reason='法术书公开标记为被动技能'; return None
-                if qualifications.get('passive',{}).get(sid) is not False:
-                    self.reason='法术书被动属性未知；不能确认该项为主动施放技能'; return None
+                if qualifications.get('passive',{}).get(sid) is None:
+                    passed_unknown.append('被动属性')
                 cooldown_active=state.get('cooldown_active',{}).get(sid)
                 if cooldown_active is True: self.reason='技能公开冷却状态为冷却中'; return None
                 if cooldown_active is not False: self.reason='技能公开冷却状态未知'; return None

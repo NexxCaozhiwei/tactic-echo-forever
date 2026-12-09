@@ -1,4 +1,5 @@
 """优先级候选求值；按能力表消费有效的公开与原生视觉观察，不发输入。"""
+from qualification_policy import passive_qualification_passes
 import copy
 from binding_codes import binding_from_token
 from offline_priority import check as check_row
@@ -299,10 +300,8 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
             ('known','技能未学'),('usable','技能当前不可用'),('power_ok','当前资源不足'),
             ('loss_control_clear','该技能逐技能失控资格不满足'))
             if normalized.get(key) is False),None)
-        if unavailable is None and normalized.get('passive') is True:
+        if unavailable is None and not passive_qualification_passes(normalized.get('passive')):
             unavailable='法术书公开标记为被动技能'
-        if outcome is True and normalized.get('passive') is None:
-            outcome=None
         if unavailable is None and sid!=6603 and normalized.get('range_eligibility')=='FALSE':
             unavailable='当前单位超出该目标技能范围'
         if unavailable is None and cooldown_active is True:
@@ -314,7 +313,6 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
             reason='策略满足，但%s；继续检查下一优先级条目' % unavailable
         elif strategy_result is True and outcome is None:
             unknown_qualifications=(('known','技能学习状态'),
-                                    ('passive','技能被动属性'),
                                     ('cooldown_active','技能冷却状态'))
             unknown_qualification=next((label for key,label in unknown_qualifications
                           if normalized.get(key) is None and not (key=='in_range' and sid==6603)),None)
@@ -338,6 +336,7 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
                                 if (normalized.get(key) is None if key!='in_range'
                                     else normalized.get('range_eligibility')=='UNKNOWN')]
                 notes=[]
+                if normalized.get('passive') is None: notes.append('被动属性 UNKNOWN，不单独否决')
                 if passed_unknown:
                     notes.append('技能资格未知按约束放行：'+', '.join(sorted(passed_unknown)))
                 if normalized.get('range_eligibility')=='NOT_APPLICABLE':
@@ -359,7 +358,7 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
             elif normalized['range_eligibility']=='FALSE': reason='当前单位超出已确认目标技能范围'
             elif strategy_result is True and outcome is None:
                 unknown_qualification=next((label for key,label in (
-                    ('known','技能学习状态'),('passive','技能被动属性'),
+                    ('known','技能学习状态'),
                     ('cooldown_active','技能冷却状态'))
                     if normalized.get(key) is None and not (key=='in_range' and sid==6603)),None)
                 reason=('公开%s未知；保留未知诊断并继续检查下一项' % unknown_qualification

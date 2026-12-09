@@ -1,5 +1,11 @@
 # TEF Next／TEK Next 当前状态
 
+## 2026-12-09 被动属性 UNKNOWN 与法术书目录整改
+
+完整回归 `1921 passed, 1 skipped`，构建回归 `103 passed`，打包及启动冒烟通过。[Qt候选](../../../dist/tef-next-passive-qualification-20261209/qt-candidate/TEK-Next-Qt-Workbench/TEK-Next-Qt-Workbench.exe) SHA-256 `1A5BF270398177E0C9ED316CFE60445180CFCFE4487C86F7D91BFE693027FAEA`；尚未替换当前工作台，新API实机及推荐待验收。
+
+统一仅明确被动否决，未知保留诊断、不单独否决。已确认本机71346客户端与71309快照不匹配；用户重载后PALADIN目录已为71346，2495／20116／20925均为明确非被动。新增分类诊断、冲突保护、会话变化后台重载及公开精确ID属性查询。技术证据及实机边界见[技能资格矩阵](SPELL_ELIGIBILITY_MATRIX.md)。
+
 ## 2026-12-09 策略新增入口精简
 
 候选：[策略精简 Qt 工作台](../../../dist/tef-next-strategy-slim-20261209/qt-candidate/TEK-Next-Qt-Workbench/TEK-Next-Qt-Workbench.exe)；SHA-256 `ECE2C5E7FFB9845E7C586056F508FA2CE695A6DB0908137304856A1BFDF7DBAC`。PyInstaller 和启动冒烟检查通过，尚未替换活动程序；界面实测待验收。

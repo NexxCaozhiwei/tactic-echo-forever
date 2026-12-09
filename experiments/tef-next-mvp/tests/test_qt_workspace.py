@@ -1998,3 +1998,21 @@ def test_both_editors_enforce_other_learned_spell(app,monkeypatch):
     assert not changed and '其他技能' in editor.message.text()
     editor.identity.setText('10220'); editor.apply()
     assert changed[-1]['kind']=='learned' and changed[-1]['spellID']==10220
+
+
+def test_spellbook_reload_once_per_ap_session(app,tmp_path,monkeypatch):
+    import queue,threading,time
+    from types import SimpleNamespace
+    w=Workbench(tmp_path,observe=False)
+    w.game_root=str(tmp_path)
+    reloaded=[]
+    monkeypatch.setattr(w.assets,'load_probe_data',lambda:reloaded.append(True))
+    w.observer=SimpleNamespace(events=queue.Queue(),stop_event=threading.Event())
+    for session in (7,7,8):
+        fields={'职业':2,'观察帧时间':time.monotonic(),
+                '采集帧身份':{'session':session,'tick':1},'动作目录':[]}
+        w.observer.events.put(('OBSERVING','测试',fields));w.poll()
+    assert len(reloaded)==2
+    assert '法术书属性诊断' in w.latest_fields
+    w.workspace.saved=__import__('copy').deepcopy(w.workspace.data)
+    w.observer=None;w.close()

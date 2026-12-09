@@ -4,6 +4,7 @@
 `usable`、`power_ok`、`in_range` 资格未知按用户约束不作否决，且原始值仍为 UNKNOWN；
 缺少目标代次、施法身份或其他公开策略状态时仍失败关闭，不降级为普通按键派发。
 """
+from qualification_policy import passive_qualification_passes
 import copy
 import math
 import time
@@ -621,10 +622,8 @@ class ListLoopRun:
             if range_eligibility == "FALSE": unavailable.append("in_range")
             elif range_eligibility == "UNKNOWN" and not unknown_qualification_passes("in_range", None):
                 unknown.append("in_range")
-        if qualifications.get("passive", {}).get(sid) is True:
+        if not passive_qualification_passes(qualifications.get("passive", {}).get(sid)):
             unavailable.append("passive")
-        elif qualifications.get("passive", {}).get(sid) is not False:
-            unknown.append("passive")
         cooldown_active = qualifications.get("cooldown_active", {}).get(sid)
         if cooldown_active is True:
             unavailable.append("cooldown_active")

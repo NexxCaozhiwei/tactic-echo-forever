@@ -657,3 +657,21 @@ def test_unknown_higher_priority_row_is_diagnosed_then_lower_candidate_is_select
     run=SingleAttempt(); assert run.arm_priority(config['rows'],'MAGE:base')
     decision=run.choose(fields,actions,10.2)
     assert decision is not None and decision.spell_id==10157
+
+
+def test_unknown_passive_non_veto_in_final_priority_and_maintenance_checks():
+    for passive in (None,False,True):
+        for priority in (False,True):
+            config,fields,actions=data()
+            fields['动作目录']=actions
+            fields['技能属性目录'][10157]['passive']=passive
+            run=SingleAttempt()
+            if priority: assert run.arm_priority(config['rows'],'MAGE')
+            else: assert run.arm(config,'MAGE')
+            chosen=run.choose(fields,actions,10.1)
+            assert (chosen is not None) is (passive is not True)
+            assert fields['技能属性目录'][10157]['passive'] is passive
+    config,fields,actions=data(); fields['动作目录']=actions
+    fields.pop('技能属性目录'); actions[0]['public_state']['cooldown_ready']=False
+    run=SingleAttempt(); assert run.arm_priority(config['rows'],'MAGE')
+    assert run.choose(fields,actions,10.1) is None

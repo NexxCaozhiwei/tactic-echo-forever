@@ -143,3 +143,18 @@ def test_performance_snapshot_contains_bounded_lua_cpu_and_memory_sample():
       assert(result.counters["完整采集帧"]==1)
       assert(TEF10DB.performanceSnapshot.source=="PUBLIC_READONLY_PROBE")
     ''')
+
+
+def test_direct_exact_passive_api_fills_missing_book_flag_and_conflict_stays_unknown():
+    lua=_runtime()
+    lua.execute("""
+      C_SpellBook.IsSpellBookItemPassive=function() return nil end
+      called={}
+      C_Spell={IsSpellPassive=function(id) called[id]=true; return false end}
+      lab.SpellbookCatalog.refresh()
+      assert(called[10157] and called[777] and called[10161])
+      assert(lab.SpellbookCatalog.rows[1].passive==false)
+      C_SpellBook.IsSpellBookItemPassive=function() return true end
+      lab.SpellbookCatalog.invalidate();lab.SpellbookCatalog.refresh()
+      assert(lab.SpellbookCatalog.rows[1].passive==nil)
+    """)

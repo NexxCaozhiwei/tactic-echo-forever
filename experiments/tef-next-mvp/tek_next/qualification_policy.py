@@ -68,3 +68,8 @@ def target_mode_decision(raw_mode, fields):
     elif mode == 'ground':
         note = '地面目标方式不执行鼠标点地；仅透传已绑定按键'
     return True, mode, note
+
+
+def passive_qualification_passes(value):
+    """仅公开明确被动才否决；未知不等于主动。"""
+    return value is not True

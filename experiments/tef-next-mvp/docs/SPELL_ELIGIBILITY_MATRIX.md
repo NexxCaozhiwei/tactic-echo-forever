@@ -20,7 +20,7 @@
 | 地面目标技能 | 原版对配置目标 `ground` 不以单位 `target` 距离判定；没有该配置时可能按 `harmful=true` 回退为 `enemy` | 当前 AP 无落点／地面目标字段，`in_range` 仍查询 `target` | 只有用户明确指定 `ground` 时，当前单位距离为 `NOT_APPLICABLE`；API 回退本身不确认地面技能，桌面不自动点地 | 当前单位范围误读已整改；地面技能自动识别及落点能力不支持 |
 | 自身中心 AOE 与目标中心 AOE | 原版配置可为技能提供目标属性；`harmful`、`helpful` 不是范围中心 API | `GetSpellInfo` 的范围和伤害／有益标记不足以区别玩家中心、目标中心、地面中心 | 未发现可靠公开字段或配置来源时目标中心保持 `UNKNOWN`，不按技能名或少量 SpellID 猜测 | 未实现自动分类，保持未知 |
 | `IsSelfBuff` | 原版目标推断没有把该字段当作目标类型 | `SpellbookCatalog` 独立读取 `IsSelfBuff` | 仅展示“效果仅作用于玩家”；不据此判定自身施法、单位距离不适用或目标中心 | 已纠正此前可能的混淆 |
-| 被动技能 | 原版 `Custom.Read` 使用 `IsSpellPassive`，被动明确为 true 时不生成主动技能候选；必要时未知元数据不视为已确认主动技能 | Format 10 动作 AP 无被动字段；当前角色法术书快照可用 `IsSpellBookItemPassive` 按精确条目读取 | 被动 true 不作为主动技能候选；缺少同职业、同 Build 精确公开被动状态时为 `UNKNOWN` 并阻断该项，不猜为主动 | 离线模型已收紧；需要同步匹配的法术书快照才能恢复候选 |
+| 被动技能 | 原版 `Custom.Read` 使用 `IsSpellPassive`，被动明确为 true 时不生成主动技能候选；必要时未知元数据不视为已确认主动技能 | Format 10 动作 AP 无被动字段；当前角色法术书快照可用 `IsSpellBookItemPassive` 按精确条目读取 | 明确被动 true 排除；false 正常求值；缺少匹配元数据时保持 UNKNOWN，不单独否决，不猜为主动 | 2026-12-09 用户调整为未知不否决；目录匹配检查仍保留 |
 | 属性未知技能 | 原版 `Custom.Read` 无法确定被动／目标属性时会返回具体未知原因 | 当前 AP 不传目标类别、AOE 中心或逐技能被动；资源快照也可能缺失或重复 | 元数据校验精确检查 SpellID、`C_SpellBook` 来源、公开质量和 API 来源；冲突项剔除。资格未知与 `NOT_APPLICABLE` 分开 | 未知不伪装成明确满足 |
 | 逐技能失控资格 | 原版 `State.LossOfControl(id)` 调用 `C_Spell.GetSpellLossOfControlCooldownInfo(id)`，与全局 `ProbeControl()` 分离；`ActionTerms` 将逐技能资格列为普通技能条件 | Format 10 当前只输出全局失控类型观察，不输出每个技能的 `isActive` | 移除把全局失控状态映射成逐技能资格的行为；缺失逐技能字段保留 `UNKNOWN` | 协议字段缺失；普通 APL、列表、技能组可能因该资格未知而不能成为候选 |
 | 可用、资源、冷却 | 原版 `IsSpellUsable` 的可用结果与资源不足返回值分开；`Ready` 另查实际冷却，普通 APL 是否要求 ready 由 `Engine.RuleNeedsReady` 决定 | Format 10 动作槽分别采样 `IsSpellUsable`、资源不足、当前目标范围和 `cooldown_ready` | 四项分别读写；未知的 `usable`、`power_ok`、`in_range` 按用户已有约束不否决，但仍保持未知；冷却中或冷却未知默认阻断 | 分层已实现；冷却默认阻断是用户指定的 TEFN 产品规则，与原版普通 APL 默认资格并不完全等价 |
@@ -64,7 +64,7 @@
 | 自身中心／目标中心／地面中心 AOE | 没有已确认的通用公开 API 或结构化配置来源 | 无法把目标距离结果解释为 AOE 有效范围 | 仅在获得公开属性或可靠配置证据后建立分类；不得按名称猜测 |
 | 每技能失控冷却 `isActive` | 原版 API 可按 SpellID 查询；Format 10 动作格未编码此值 | 原版 `loss_control_clear` 条件在 TEFN 仍未知，可阻止普通技能候选 | 需提出独立 AP 协议变更方案并测试；本轮不改协议 |
 | 实际执行目标操作 | 当前桌面端只读取动作栏按键和策略目标模式；执行器不操作目标选择、地面光标 | 选 `friendly`、`enemy`、`ground` 不代表已验证游戏目标会按期望改变 | 由用户配置和客户端既有按键行为完成；桌面不增加输入操作 |
-| 法术书被动状态的新鲜性 | 当前使用匹配产品、Build、职业的已保存公开法术书快照 | 没同步快照、目录冲突或状态未知时该技能不作为候选 | 游戏端重载后同步法术书目录；保持精确身份和来源校验 |
+| 法术书被动状态的新鲜性 | 当前使用匹配产品、Build、职业的已保存公开法术书快照 | 没同步快照、目录冲突或状态未知时被动属性保持 UNKNOWN，不单独否决候选 | 游戏端重载后同步法术书目录；保持精确身份和来源校验 |
 
 ## 整改实现与证据
 
@@ -79,7 +79,7 @@
 
 ## 验证状态
 
-- 已实现：目标属性和资格四态、精确来源校验、来源分层、逐技能 LOC 不复用全局 LOC、原始 `in_range` 保留、宏／同技能重复动作身份处理、被动未知阻断。
+- 已实现：目标属性和资格四态、精确来源校验、来源分层、逐技能 LOC 不复用全局 LOC、原始 `in_range` 保留、宏／同技能重复动作身份处理、被动未知不单独否决，明确被动排除。
 - 离线通过：`test_skill_eligibility.py` 中原版 Lua 对照及合成公开状态；法术书目录元数据测试；资源清单校验；普通 APL、固定列表、技能组与增益路径回归。最新精确命令和真实结果见 [`CURRENT_STATUS.md`](CURRENT_STATUS.md)。
 - 实机通过：本专项没有开展新增游戏内实机验收；没有宣称新属性采集或候选资格在游戏中验收通过。
 - 待验证：真实职业法术书属性同步、无目标自身技能、不同目标关系、地面技能及游戏动作结果；匹配法术书快照是否能覆盖测试角色当前所有技能。
@@ -89,3 +89,19 @@
 
 - 原版：`Tactic Echo Forever/APL/Custom.lua:215`；`Tactic Echo Forever/APL/State.lua:265-318`；`Tactic Echo Forever/APL/Conditions.lua:29-42`；`Tactic Echo Forever/APL/Engine.lua:8-21`；`Tactic Echo Forever/Dispatch.lua:845-884`。
 - 新版：`format10_lab/Format10Actions.lua:53-89`；`format10_lab/SpellbookCatalog.lua:30-60,140-157`；`tek_next/skill_eligibility.py:21-109`；`tek_next/strategy_preview.py:33-110`；`tek_next/priority_preview.py:66-370`；`tek_next/list_loop.py:550-705`；`tek_next/maintenance_dispatch.py:280-356`。
+
+## 2026-12-09 法术书依赖专项
+
+原版 `Custom.Read` 优先用精确 ID 调用 `C_Spell.IsSpellPassive`，回退 `IsPassiveSpell`；缺乏静态技能目标目录且被动未知时返回 `CUSTOM_PASSIVE_UNKNOWN`。新版本轮按用户要求显式改变未知被动的否决语义，不宣称此处与原版完全等价。游戏端增加同样的公开精确ID查询，回退保留法术书槽属性；公开来源冲突保持未知，不按名称推断。
+
+本机实际根因：Qt 客户端 Build 71346，旧 PALADIN 快照为 71309，三个技能均收录且 passive=false，但被正确隔离。用户重载后快照更新为71346，三个属性仍为false，证明原采集及保存有效。Qt新增按AP会话变化重新读取目录，避免仅在启动时加载过期快照。构建匹配检查未放松。
+
+新增 `spellbook_attributes.py` 提供没有目录、空目录、产品／Build／职业不匹配、技能未收录、属性未知和身份冲突诊断。修复同一ID的 A/B/A 冲突被后续A重新覆盖的问题；最新同时间快照冲突也剔除。较旧快照不覆盖最新快照。其他目标元数据缺失仍按既有未知适用性解释，不新增静态目录强制依赖。
+
+## 被动属性专项验证结果
+
+完整隔离回归 `1921 passed, 1 skipped, 27 warnings`；候选构建回归 `103 passed`，PyInstaller 与 `--smoke-test` 通过。166 个跟踪 Lua 文件语法及仓库基线契约通过。覆盖明确主动／被动／未知、空目录、Build／职业不匹配、技能未收录、A/B/A冲突、最终APL及维护复核、冷却明确不满足、精确ID查询回退和会话变化只加载一次。
+
+本机真实保存数据经新匹配器确认 `wowf/71346/PALADIN` 为 MATCHED，2495／20116／20925均为 KNOWN 且 passive=false。该证据证明保存目录匹配，不证明真实派发。新精确ID采集API、客户端重载后Qt自动刷新及候选实机行为仍待验证。
+
+游戏端单文件已备份部署，源／目标哈希一致；备份位于 `dist/deployment-backups/TEF_Format10_Probe/passive-20261209-104154`。该次代码在用户前一次重载之后部署，新API需下一次重载才生效；前一次重载生成的71346法术书已经可供桌面使用。

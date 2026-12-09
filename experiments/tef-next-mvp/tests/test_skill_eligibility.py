@@ -317,7 +317,7 @@ def test_unmatched_local_skill_metadata_keeps_ap_frame_usable_but_target_unknown
     assert invalid_result['candidate'] is None
 
 
-def test_unknown_or_confirmed_passive_never_becomes_an_active_candidate():
+def test_unknown_passive_is_non_veto_but_confirmed_passive_is_excluded():
     action={'kind':'spell','id':101,'key':5,'learned':True,
             'public_state':{'usable':True,'power_ok':True,'in_range':True,
                             'cooldown_ready':True,'loss_control_clear':True}}
@@ -325,7 +325,8 @@ def test_unknown_or_confirmed_passive_never_becomes_an_active_candidate():
         '环境观察原始页':{0:2,2:12*64+12,3:0,10:0},'动作目录':[action],
         '技能属性目录':{101:{'spellID':101,'source':'C_SpellBook'}},'CDM观察':[]}
     unknown=preview_priority({1:{'spellID':101}},fields,5.1)
-    assert unknown['candidate'] is None and '被动属性未知' in unknown['rows'][0]['reason']
+    assert unknown['candidate'] is not None and unknown['rows'][0]['passive'] is None
+    assert '被动属性 UNKNOWN' in unknown['rows'][0]['reason']
 
     fields['技能属性目录'][101]['passive']=True
     passive=preview_priority({1:{'spellID':101}},fields,5.1)
@@ -336,4 +337,4 @@ def test_unknown_or_confirmed_passive_never_becomes_an_active_candidate():
         '当前精确技能资格':{101:True}})
     run=ListLoopRun(); assert run.arm({1:{'spellID':101}},'none')
     fields['技能属性目录'][101]['passive']=None
-    assert run.prepare(fields,fields['动作目录'],5.1)['status']=='UNKNOWN'
+    assert run.prepare(fields,fields['动作目录'],5.1)['status']=='CANDIDATE'

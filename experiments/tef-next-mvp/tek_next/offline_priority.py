@@ -1,4 +1,5 @@
 """仅供原版差分的公开策略候选模型，不连接真实执行。"""
+from qualification_policy import passive_qualification_passes
 from maintenance_preview import evaluate_row, distance_compare
 from plan_model import sequence
 from offline_lifecycle import OfflinePolicy
@@ -13,8 +14,8 @@ def check(row,action,state,index=None):
     if row.get('invalid') or type(enabled) is not bool or enabled is False: return False
     action=action if isinstance(action,dict) else {}
     if action.get('reason') in ('CUSTOM_SPELL_UNSUPPORTED','CUSTOM_PASSIVE_SPELL'): return False
-    if action.get('reason') in ('CUSTOM_TARGET_UNKNOWN','CUSTOM_PASSIVE_UNKNOWN','CUSTOM_METADATA_UNKNOWN'): return None
-    if action.get('passive') is True: return False
+    if action.get('reason') in ('CUSTOM_TARGET_UNKNOWN','CUSTOM_METADATA_UNKNOWN'): return None
+    if not passive_qualification_passes(action.get('passive')): return False
     group=row.get('group')
     if group is not None:
         steps=group.get('steps',{}) if isinstance(group,dict) else {}

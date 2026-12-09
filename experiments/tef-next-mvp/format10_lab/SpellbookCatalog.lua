@@ -142,6 +142,15 @@ local function scan()
        if type(api.IsSpellBookItemPassive)=="function" then
         local good,raw=pcall(api.IsSpellBookItemPassive,slot,player); local value,valid=public(raw,"boolean"); if good and valid then passive=value end
        end
+       local passiveAPI=type(C_Spell)=="table" and C_Spell.IsSpellPassive or nil
+       if type(passiveAPI)~="function" then passiveAPI=IsPassiveSpell end
+       if type(passiveAPI)=="function" then
+        local good,raw=pcall(passiveAPI,exactID); local value,valid=public(raw,"boolean")
+        if good and valid then
+         if passive~=nil and passive~=value then passive=nil; partial=true
+         else passive=value end
+        end
+       end
        if type(api.IsSpellBookItemLowRank)=="function" then
         local good,raw=pcall(api.IsSpellBookItemLowRank,slot,player); local value,valid=public(raw,"boolean"); if good and valid then lowRank=value end
        end

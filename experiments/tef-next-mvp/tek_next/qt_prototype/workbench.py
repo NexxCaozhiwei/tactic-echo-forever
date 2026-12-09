@@ -1252,7 +1252,13 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 '资源：'+status('power_ok','足够','不足'),
                 '单位范围适用性：'+str(range_state)+'（原始 '+str(raw)+'）',
                 '逐技能失控资格：'+status('loss_control_clear','无限制','受限')])
-            text+='\n可用／资源／范围／逐技能失控 UNKNOWN 按现有约束不否决；冷却、已学及被动属性未知不能确认为合格。'
+            text+='\n可用／资源／范围／逐技能失控 UNKNOWN 按现有约束不否决；冷却及已学未知不能确认为合格；被动属性 UNKNOWN 不单独否决，也不代表已确认主动。'
+        from spellbook_attributes import skill_attribute_status,STATUS_NAMES
+        report=(fields or {}).get('法术书属性诊断',getattr(self,'skill_attribute_diagnostics',{}))
+        code=skill_attribute_status(report,row.get('spellID'))
+        text+='\n法术书属性：'+STATUS_NAMES.get(code,code)+'（'+code+'）；'+str(report.get('reason','尚未加载诊断'))
+        if code in ('BUILD_MISMATCH','PRODUCT_MISMATCH'):
+            text+='；本地 '+str(report.get('expected'))+'，已存目录 '+str(report.get('available',[]))
         notes=legacy_qualification_notes(row)
         self.qualification_diagnostic.setText(text+('\n旧策略检查：'+'；'.join(notes) if notes else ''))
 
@@ -1560,44 +1566,18 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.library_status.setText('法术书快照：该职业尚未同步；游戏中重载后再同步。')
     def _skill_attribute_catalog(self,class_token):
         """只用同一 Forever 产品、Build、职业的本插件公开法术书快照。"""
-        identity=getattr(self.assets,'local_identity',None)
-        if (not isinstance(identity,(tuple,list)) or len(identity)!=2 or not class_token
-                or not isinstance(getattr(self,'spellbook_catalogs',None),list)):
-            return {}
-        product,build=str(identity[0]).lower(),str(identity[1])
-        candidates=[]
-        for entry in self.spellbook_catalogs:
-            snapshot=entry.get('snapshot') if isinstance(entry,dict) else None
-            client=snapshot.get('client') if isinstance(snapshot,dict) else None
-            if (not isinstance(snapshot,dict) or snapshot.get('class')!=class_token
-                    or snapshot.get('status') not in ('PUBLIC','PARTIAL')
-                    or not isinstance(client,dict) or str(client.get('product','')).lower()!=product
-                    or str(client.get('build',''))!=build):
-                continue
-            candidates.append(entry)
-        candidates.sort(key=lambda entry:entry.get('modified',0),reverse=True)
-        if not candidates: return {}
-        rows=candidates[0]['snapshot'].get('rows')
-        if not isinstance(rows,list): return {}
-        grouped={}
-        for row in rows:
-            sid=row.get('spellID') if isinstance(row,dict) else None
-            if type(sid) is not int or sid<=0 or row.get('source')!='C_SpellBook': continue
-            metadata={key:row.get(key) for key in (
-                'spellID','source','passive','minRange','maxRange','harmful','helpful','selfBuff','hasRange','targetProfile',
-                'targetProfileQuality','targetProfileSource') if key in row}
-            previous=grouped.get(sid)
-            if previous is None: grouped[sid]=metadata
-            elif previous!=metadata: grouped[sid]=None
-        return {sid:row for sid,row in grouped.items() if isinstance(row,dict)}
+        from spellbook_attributes import attribute_catalog
+        catalog,self.skill_attribute_diagnostics=attribute_catalog(
+            getattr(self.assets,'local_identity',None),class_token,getattr(self,'spellbook_catalogs',[]))
+        return catalog
     def _decorate_observation(self,result):
         """将本地属性快照作为独立元数据附加；不修改观察器收到的 AP 帧。"""
         if not isinstance(result,tuple) or len(result)!=3 or result[0] not in ('VALID','OBSERVING') or not isinstance(result[2],dict):
             return result
         token=public_class(result[0],result[2])
         catalog=self._skill_attribute_catalog(token)
-        if not catalog: return result
         fields=dict(result[2]); fields['技能属性目录']=catalog
+        fields['法术书属性诊断']=self.skill_attribute_diagnostics
         return result[0],result[1],fields
     def _latest_observation(self):
         return self._decorate_observation(self.observer.latest) if self.observer else None
@@ -3257,6 +3237,11 @@ class Workbench(ProjectTransferActions,QMainWindow):
                           if control.get('quality')=='VALID' else ' · 游戏控制 '+control.get('reason','未知'))
         else: control_hint=''
         token=public_class(status,fields)
+        frame_identity=fields.get('采集帧身份') if isinstance(fields,dict) else None
+        catalog_session=(frame_identity.get('session'),token) if isinstance(frame_identity,dict) and token else None
+        if catalog_session and catalog_session!=getattr(self,'_spellbook_reload_session',None):
+            self._spellbook_reload_session=catalog_session
+            if self.game_root: self.assets.load_probe_data()
         if self.latest_fields is not None:
             tracked=self._configured_internal_cooldown_spell_ids(token) if token else set()
             self.cast_history.observe(self.latest_fields,time.monotonic(),tracked)
