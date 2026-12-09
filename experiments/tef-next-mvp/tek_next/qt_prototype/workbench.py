@@ -36,6 +36,7 @@ from dispatch_records import (persist_before_input_call, persist_input_outcome,
                               persist_receipt_state, persist_receipt_resolution,
                               settle_not_called_attempt)
 from diagnostics import SessionLog
+from issue_collector import IssueCollector,IssueLog
 from strategy_preview import preview_row
 from priority_preview import (preview_priority, reset_combat_usage_on_entry,
                               reconcile_group_consumed_target, record_finished_group_previews,
@@ -61,6 +62,7 @@ def _receipt_basis_text(receipt):
 class Workbench(ProjectTransferActions,QMainWindow):
     def __init__(self,root,observe=True):
         super().__init__(); self.root=Path(root); self.workspace=Workspace(self.root/'workspace.json')
+        self.issue_collector=IssueCollector(self.root/'issues'/'issues-v1.json')
         self.app_settings_store=AppSettingsStore(self.root/'app-settings.json'); self.app_settings=self.app_settings_store.load()
         self.current_class=None; self.historical_class=None; self.browse='自动'; self.plans=[]; self.selected=None; self.actions=[]; self.action_signature=None; self.history=[]; self.future=[]; self.latest_fields=None
         self.observation_status='DISCONNECTED'; self.observation_reason='等待观察'
@@ -136,6 +138,11 @@ class Workbench(ProjectTransferActions,QMainWindow):
         app=QApplication.instance()
         if app: app.focusChanged.connect(self._focus_disarms)
         self.sync_dispatch_toggle()
+        self.issue_timer=QTimer(self);self.issue_timer.timeout.connect(self.update_issue_count);self.issue_timer.start(1000)
+        self.update_issue_count()
+        if observe:
+            import threading
+            threading.Thread(target=self.issue_collector.import_logs,args=(self.root,),daemon=True).start()
 
     def _constrain_to_screen(self):
         app=QApplication.instance()
@@ -291,6 +298,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 snapshot=snapshot_reader() if callable(snapshot_reader) else {'state':'INPUT_UNKNOWN'}
                 stage=snapshot.get('state')
                 outcome=snapshot.get('input_outcome')
+                if stage=='UNREADABLE':
+                    self.issue_collector.ingest({'event':'pending_journal_unreadable','issue_event_id':'pending-journal-unreadable'},self.issue_context())
                 outcome_text={
                     'INTERFACE_ACCEPTED_GAME_PENDING':'Windows 输入接口已接受序列；仍须等待游戏公开回执',
                     'INTERFACE_PARTIAL_RESULT_UNKNOWN':'输入接口报告部分输入；游戏结果未知',
@@ -582,8 +591,36 @@ class Workbench(ProjectTransferActions,QMainWindow):
         menu.addAction(action); return action
 
     def _session_log(self,directory):
-        return SessionLog(directory,max_bytes=self.app_settings['log_file_size_mb']*1024*1024,
+        log=SessionLog(directory,max_bytes=self.app_settings['log_file_size_mb']*1024*1024,
                           retention_days=self.app_settings['log_retention_days'])
+        return IssueLog(log,self.issue_collector,self.issue_context,self.root)
+
+    def issue_context(self):
+        config=getattr(self,'priority_config',None)
+        if getattr(self,'priority_active',False) and config:return {'class':config[0],'plan':config[1]}
+        selected=getattr(self,'selected',None)
+        return {'class':getattr(self,'current_class',None),'plan':selected[2] if selected else None}
+
+    def update_issue_count(self):
+        count,total=self.issue_collector.counts()
+        self.issue_button.setText('问题库写入异常' if self.issue_collector.error else f'问题 {count}（{total}次）')
+        self.issue_button.setToolTip(self.issue_collector.error or '集中查看分类、次数、关联请求及日志；不改变派发保护')
+
+    def show_issues(self):
+        from .issue_window import IssueWindow
+        IssueWindow(self.issue_collector,self.export_diagnostics,self).exec()
+
+    def settle_rejected_interface(self,run,log,request_id,source):
+        if (run.input_outcome!='INTERFACE_REJECTED_BEFORE_NATIVE_CALL'
+                or run.input_outcome_persisted is not True or run.persistence_failure):return False
+        if not log or not log.write(source+'_attempt_rejected_not_sent',request_id=request_id,
+                spellID=run.attempted_spell_id,reason=run.input_reason,input_call_started=True,native_call_started=False):return False
+        try:cleared=self.maintenance_journal.resolve_rejected_before_native(request_id,run.input_reason)
+        except Exception:cleared=False
+        if not cleared:return False
+        self.issue_collector.mark_resolved(request_id)
+        run.attempted=False;run.phase='ARMED';run.reason='原生发送前拒绝；按配置问题处理，不计系统失败'
+        return True
 
     def open_log_directory(self):
         directory=self.root/'logs'; directory.mkdir(parents=True,exist_ok=True)
@@ -720,6 +757,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.dispatch_toggle.toggled.connect(self.toggle_dispatch); top.addWidget(self.dispatch_toggle)
         self.dispatch_stop_button=QPushButton('结束运行'); self.dispatch_stop_button.clicked.connect(self.stop_current_dispatch); top.addWidget(self.dispatch_stop_button)
         self.dispatch_reset_button=QPushButton('重置进度'); self.dispatch_reset_button.clicked.connect(self.reset_dispatch_progress); top.addWidget(self.dispatch_reset_button)
+        self.issue_button=QPushButton('问题 0');self.issue_button.setFixedWidth(120);self.issue_button.clicked.connect(self.show_issues);top.addWidget(self.issue_button)
         self.dispatch_state=QLabel('工作台：未启动'); self.dispatch_state.setObjectName('dispatchState'); top.addWidget(self.dispatch_state)
         self.state=QLabel('等待观察'); self.state.setMaximumWidth(300); self.state.setToolTip('等待观察'); top.addStretch(); top.addWidget(self.state); save=QPushButton('保存工作区'); save.clicked.connect(self.save); top.addWidget(save); layout.addLayout(top)
         self.dispatch_readiness=QLabel('本地启停：等待方案  ｜  游戏门禁：等待有效观察')
@@ -2045,6 +2083,12 @@ class Workbench(ProjectTransferActions,QMainWindow):
         return len(matches)==1
     def retry_unconfirmed_dispatch(self,reason,event_sequence=None):
         kind='list' if self.dispatch_kind=='sequence' else 'priority'
+        if self.settle_rejected_interface(self.priority_run,self.priority_audit,self.priority_request_id,kind):
+            self.priority_input_sent=False;self.priority_receipt=ReceiptMatcher()
+            self.priority_request_id=uuid.uuid4().hex;self.priority_retry_at=time.monotonic()+DISPATCH_FAILURE_RETRY_SECONDS
+            label=self.sequence_status if kind=='list' else self.priority_status
+            label.setText('配置阻断：接口明确未调用原生发送；问题已收集，不推进步骤，不消耗系统失败预算')
+            self.sync_dispatch_toggle();return True
         if not self.priority_run.external_call_started and self.maintenance_journal.exists():
             if self.priority_audit:
                 self.priority_audit.write(kind+'_attempt_not_sent_record_locked',
@@ -2183,6 +2227,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if kind=='list': self.sequence_status.setText('列表循环已锁定：持久尝试无法结清；需人工核查')
             if self.maintenance_lease: self.maintenance_lease.close()
             self.sync_dispatch_toggle(); return False
+        self.issue_collector.mark_resolved(attempt.request_id)
         self.priority_input_sent=False; self.priority_run=replacement
         self.priority_receipt=ReceiptMatcher(); self.priority_request_id=uuid.uuid4().hex
         self.priority_receipt_epoch=None; self.priority_receipt_state=None; self.priority_row_index=None
@@ -2319,7 +2364,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
             identity=frame.get('session') if isinstance(frame,dict) else None
             if isinstance(event_state,dict) and type(identity) is int:
                 matches=self.maintenance_receipt.observe(identity,event_state.get('事件',()),True,(manual_clear if self.app_settings.get('diagnostic_manual_receipt_guard',False) else True),
-                    event_state.get('身份版本'),event_state.get('序号'))
+                    event_state.get('身份版本'),event_state.get('序号'),
+                    unstarted_terminal_allowed=manual_clear,observed_at=time.monotonic())
                 new_state=(self.maintenance_receipt.state,self.maintenance_receipt.reason)
                 if new_state!=self.maintenance_receipt_state:
                     if not persist_receipt_state(self.maintenance_audit,'maintenance_receipt_state',
@@ -2338,6 +2384,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                         self.maintenance_active=False
                         self.maintenance_status.setText('增益维护已锁定：终态日志或持久尝试结清失败；需人工核查')
                         self.sync_dispatch_toggle(); return
+                    self.issue_collector.mark_resolved(self.maintenance_request_id)
                     if terminal=='SUCCEEDED':
                         self.cast_history.mark_strategy_success('MAGE',observed.get('spellID'))
                     self.maintenance_input_sent=False; self.maintenance_receipt=ReceiptMatcher()
@@ -2445,6 +2492,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 self.maintenance_active=False
                 self.maintenance_status.setText('增益维护已锁定：结果日志写入失败；输入结果需人工核查')
             elif result is not True:
+                if self.settle_rejected_interface(self.maintenance_run,log,self.maintenance_request_id,'maintenance'):
+                    self.maintenance_input_sent=False;self.maintenance_receipt=ReceiptMatcher()
+                    self.maintenance_request_id=uuid.uuid4().hex;self.maintenance_retry_at=time.monotonic()+DISPATCH_FAILURE_RETRY_SECONDS
+                    self.maintenance_status.setText('配置阻断：原生发送前拒绝；已收集问题，未记成功');return
                 self.maintenance_active=False
                 if self.maintenance_run.external_call_started:
                     self.maintenance_status.setText('增益维护已锁定：'+self.maintenance_run.input_outcome+'；游戏结果未知，持久锁保留；需人工核查')
@@ -2581,6 +2632,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.retry_unconfirmed_dispatch('攻击状态确认日志写入失败，保留核查');return True
         if not self.maintenance_journal.resolve_action_active(self.priority_request_id,receipt):
             self.retry_unconfirmed_dispatch('攻击状态记录无法结清，保留核查');return True
+        self.issue_collector.mark_resolved(self.priority_request_id)
         self.priority_input_sent=False
         self.priority_run=SingleAttempt()
         if self.priority_active and self.priority_config and self.saved_run_configuration_matches('priority'):
@@ -2625,7 +2677,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
             identity=frame.get('session') if isinstance(frame,dict) else None
             if isinstance(event_state,dict) and isinstance(identity,int):
                 result=self.priority_receipt.observe(identity,event_state.get('事件',()),True,(manual_clear if self.app_settings.get('diagnostic_manual_receipt_guard',False) else True),
-                    event_state.get('身份版本'),event_state.get('序号'))
+                    event_state.get('身份版本'),event_state.get('序号'),
+                    unstarted_terminal_allowed=manual_clear,observed_at=time.monotonic())
                 if self._confirm_auto_attack(fields,manual_clear): return
                 if (self.priority_run.attempted_spell_id==6603 and self.priority_receipt.state=='PENDING'
                         and fields.get('自动攻击状态') is True and manual_clear is not True):
@@ -2653,6 +2706,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                         self.retry_unconfirmed_dispatch('精确回执已观察，但终态日志或持久记录结清失败；待人工核查',
                             event_state.get('序号'))
                         return
+                    self.issue_collector.mark_resolved(self.priority_request_id)
                     if terminal=='SUCCEEDED' and type(self.priority_row_index) is int:
                         row=(self.priority_config[2].get(self.priority_row_index) if self.priority_config else None)
                         if isinstance(row,dict) and row.get('usagePolicy','always') in ('combat','target'):
@@ -2975,7 +3029,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
             identity=frame.get('session') if isinstance(frame,dict) else None
             if isinstance(event_state,dict) and isinstance(identity,int):
                 result=self.priority_receipt.observe(identity,event_state.get('事件',()),True,(manual_clear if self.app_settings.get('diagnostic_manual_receipt_guard',False) else True),
-                    event_state.get('身份版本'),event_state.get('序号'))
+                    event_state.get('身份版本'),event_state.get('序号'),
+                    unstarted_terminal_allowed=manual_clear,observed_at=time.monotonic())
                 new_state=(self.priority_receipt.state,self.priority_receipt.reason)
                 if new_state!=self.priority_receipt_state:
                     if not persist_receipt_state(self.priority_audit,'list_receipt_state',
@@ -2996,6 +3051,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                         self.retry_unconfirmed_dispatch('列表精确回执已观察，但终态日志或持久记录结清失败；待人工核查',
                             event_state.get('序号'))
                         return
+                    self.issue_collector.mark_resolved(self.priority_request_id)
                     if terminal=='SUCCEEDED' and not self.sequence_run.succeeded(self.priority_row_index):
                         self.priority_active=False
                         self.priority_audit.write('list_progress_error',reason=self.sequence_run.reason)
@@ -3249,6 +3305,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if not self.observer or self.observer.stop_event.is_set(): self.sync_dispatch_toggle(); return
         try: status,reason,fields=self.observer.events.get_nowait()
         except queue.Empty: self.sync_dispatch_toggle(); return
+        if status in ('INVALID','STALE') and (status,reason)!=getattr(self,'_last_issue_observation',None):
+            self.issue_collector.ingest({'event':'observation_invalid','reason':str(reason)},self.issue_context())
+        self._last_issue_observation=(status,reason)
         self.observation_status=status; self.observation_reason=reason
         self.latest_fields=fields if status=='OBSERVING' and isinstance(fields,dict) else None
         if status not in ('VALID','OBSERVING') and self.priority_active:

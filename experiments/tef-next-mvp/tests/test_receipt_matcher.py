@@ -152,3 +152,18 @@ def test_empty_poll_retains_last_foreign_event_evidence_and_late_failure():
     assert matcher.diagnostic_fields()['receipt_observed_events']==before
     result=matcher.observe(7,[event(2022,20116,9,1360)],True,True,2,2022)
     assert matcher.state=='FAILED' and result[0]['spellID']==20116
+
+
+def test_unstarted_failure_after_manual_change_or_late_window_is_not_old_receipt():
+    for clear,now in ((False,100.1),(True,125.0)):
+        matcher=ReceiptMatcher();assert matcher.begin(attempt())
+        assert matcher.observe(7,[event(11,kind=9)],True,True,2,11,
+            unstarted_terminal_allowed=clear,observed_at=now)==[]
+        assert matcher.state=='AMBIGUOUS' and matcher.failure_code=='UNSTARTED_TERMINAL_UNATTRIBUTABLE'
+
+def test_known_cast_identity_still_matches_late_terminal_during_other_manual_input():
+    matcher=ReceiptMatcher();assert matcher.begin(attempt())
+    matcher.observe(7,[event(11)],True,True,2,11,observed_at=100.1)
+    result=matcher.observe(7,[event(12,kind=8)],True,True,2,12,
+        unstarted_terminal_allowed=False,observed_at=125.0)
+    assert matcher.state=='SUCCEEDED' and result[0]['castToken']==5

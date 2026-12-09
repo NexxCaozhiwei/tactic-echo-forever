@@ -93,3 +93,13 @@ def test_failed_initial_write_cannot_be_mistaken_for_a_clean_state(tmp_path,monk
         assert saved['active']['request_id']=='request-2'
     else:
         assert recovered.exists() and not recovered.seal(decision(),'request-2')
+
+
+def test_only_proven_native_rejection_can_be_settled_without_game_receipt(tmp_path):
+    for outcome in ('INTERFACE_REJECTED_BEFORE_NATIVE_CALL','INTERFACE_ACCEPTED_GAME_PENDING',
+                    'INTERFACE_PARTIAL_RESULT_UNKNOWN','INTERFACE_EXCEPTION_RESULT_UNKNOWN'):
+        j=PendingJournal(tmp_path/(outcome+'.json'))
+        assert j.seal(decision(),'request') and j.mark_input_calling('request')
+        assert j.mark_input_outcome('request',outcome,'unsupported_key:TEST')
+        assert j.resolve_rejected_before_native('request','unsupported_key:TEST') is (outcome=='INTERFACE_REJECTED_BEFORE_NATIVE_CALL')
+        assert j.exists() is (outcome!='INTERFACE_REJECTED_BEFORE_NATIVE_CALL')

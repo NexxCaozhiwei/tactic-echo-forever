@@ -152,3 +152,9 @@ def test_real_hook_can_start_and_stop_without_input():
         assert protection.monitor.health_reason() is None
     finally:
         assert protection.stop()[0]
+
+
+def test_mapping_rejection_does_not_consume_system_failure_budget():
+    p,_,_,_,_=setup()
+    for _ in range(8):p.record_dispatch_result(SimpleNamespace(sent=False,reason='unsupported_key:TEST'))
+    assert not p.error_locked and p.failure_tracker.snapshot()['recent_failures']==0

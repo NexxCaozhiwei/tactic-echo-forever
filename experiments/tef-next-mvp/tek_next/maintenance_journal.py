@@ -164,6 +164,17 @@ class PendingJournal:
         self.last_request_id=request_id
         return True
 
+    def resolve_rejected_before_native(self,request_id,reason):
+        """仅结清接口明确声明原生发送前拒绝，保留接口实际调用事实。"""
+        data=self._read();active=data.get('active') if isinstance(data,dict) else None
+        if (not isinstance(active,dict) or active.get('status')!='PENDING'
+                or active.get('stage')!='INPUT_UNKNOWN' or active.get('request_id')!=request_id
+                or active.get('input_outcome')!='INTERFACE_REJECTED_BEFORE_NATIVE_CALL'
+                or active.get('input_reason')!=reason):return False
+        resolved=dict(active,status='NOT_SENT',stage='RESOLVED',resolution='接口明确在原生发送前拒绝',
+            receipt={'basis':'INTERFACE_REJECTED_BEFORE_NATIVE_CALL','native_call_started':False})
+        return self._replace({'version':2,'history':list(data.get('history',[]))[-MAX_HISTORY:],'active':resolved})
+
     def resolve(self,request_id,status,receipt):
         """结清当前请求的精确施法回执或已核实的无起手超时；保留记录历史。"""
         if not isinstance(request_id,str) or not request_id or status not in {'SUCCEEDED','FAILED','NO_START_TIMEOUT'} or not isinstance(receipt,dict): return False

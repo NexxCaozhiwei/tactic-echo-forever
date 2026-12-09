@@ -467,7 +467,7 @@ def test_priority_failed_terminal_without_start_retries_same_top_candidate(app,t
     w.priority_run.attempted_spell_id=101; w.priority_run.attempted_row_index=1; w.priority_run.external_call_started=True
     w.priority_row_index=1; w.priority_request_id='request-1'; w.priority_receipt_epoch=4
     receipt=ReceiptMatcher(); w.priority_receipt=receipt
-    assert w.priority_receipt.begin(Attempt('request-1',7,10,101,100.0))
+    assert w.priority_receipt.begin(Attempt('request-1',7,10,101,time.monotonic()))
     w.priority_audit=Audit(); w.maintenance_journal=Journal()
     w.protection=SimpleNamespace(guard=SimpleNamespace(epoch=lambda:4),started=True)
     failed={'序号':11,'类型':9,'技能ID':101,'施法身份':9}
@@ -2043,4 +2043,57 @@ def test_attack_state_confirmation_does_not_mark_spell_success(app,tmp_path,monk
     assert w.cast_history.__dict__==history
     assert events[0][0]=='priority_auto_attack_state_confirmed'
     assert w.priority_receipt.state=='IDLE'
+    w.close()
+
+
+def test_problem_button_and_archive_window_do_not_clear_journal(app,tmp_path):
+    from qt_prototype.issue_window import IssueWindow
+    w=Workbench(tmp_path,observe=False)
+    w.issue_collector.ingest({'event':'priority_attempt_unconfirmed','spellID':6603,'reason':'待核查','request_id':'r'})
+    w.update_issue_count();assert '1' in w.issue_button.text()
+    before=w.maintenance_journal.snapshot()
+    dialog=IssueWindow(w.issue_collector,lambda:None,w)
+    assert dialog.table.rowCount()==1
+    dialog.archive()
+    assert w.issue_collector.counts()==(0,0) and w.maintenance_journal.snapshot()==before
+    dialog.close();w.close()
+
+
+def test_proven_rejection_clears_only_pending_journal_without_success_or_progress(app,tmp_path):
+    from maintenance_journal import PendingJournal
+    from types import SimpleNamespace
+    w=Workbench(tmp_path,observe=False)
+    w.maintenance_journal=PendingJournal(tmp_path/'pending.json')
+    decision=SimpleNamespace(spell_id=10157,token=6,session=3,tick=12,observed_at=10.,control_revision=4,row_index=1,source='priority',event_baseline=81)
+    assert w.maintenance_journal.seal(decision,'r') and w.maintenance_journal.mark_input_calling('r')
+    assert w.maintenance_journal.mark_input_outcome('r','INTERFACE_REJECTED_BEFORE_NATIVE_CALL','unsupported_key:TEST')
+    w.priority_active=True;w.priority_run.phase='LOCKED';w.priority_run.attempted=True
+    w.priority_run.external_call_started=True;w.priority_run.attempted_spell_id=10157
+    w.priority_run.input_outcome='INTERFACE_REJECTED_BEFORE_NATIVE_CALL';w.priority_run.input_reason='unsupported_key:TEST'
+    w.priority_run.input_outcome_persisted=True
+    w.priority_request_id='r';w.priority_audit=w._session_log(tmp_path/'priority-audit')
+    history=__import__('copy').deepcopy(w.cast_history.__dict__)
+    assert w.retry_unconfirmed_dispatch('接口拒绝')
+    assert w.priority_active and w.priority_run.phase=='ARMED' and not w.maintenance_journal.exists()
+    assert w.cast_history.__dict__==history
+    assert w.issue_collector.snapshot()['issues'][0]['category']=='CONFIGURATION'
+    w.priority_active=False;w.close()
+
+def test_failed_native_rejection_settlement_preserves_pending_and_issue(app,tmp_path,monkeypatch):
+    from maintenance_journal import PendingJournal
+    from types import SimpleNamespace
+    w=Workbench(tmp_path,observe=False)
+    w.maintenance_journal=PendingJournal(tmp_path/'pending.json')
+    decision=SimpleNamespace(spell_id=10157,token=6,session=3,tick=12,observed_at=10.,control_revision=4,row_index=1,source='priority',event_baseline=81)
+    assert w.maintenance_journal.seal(decision,'r') and w.maintenance_journal.mark_input_calling('r')
+    assert w.maintenance_journal.mark_input_outcome('r','INTERFACE_REJECTED_BEFORE_NATIVE_CALL','unsupported_key:TEST')
+    w.priority_run.input_outcome='INTERFACE_REJECTED_BEFORE_NATIVE_CALL'
+    w.priority_run.input_outcome_persisted=True;w.priority_run.input_reason='unsupported_key:TEST'
+    w.priority_run.attempted_spell_id=10157
+    log=w._session_log(tmp_path/'priority-audit')
+    w.issue_collector.ingest({'event':'priority_attempt_unconfirmed','request_id':'r','reason':'待核查'})
+    monkeypatch.setattr(w.maintenance_journal,'resolve_rejected_before_native',lambda *args:False)
+    assert not w.settle_rejected_interface(w.priority_run,log,'r','priority')
+    assert w.maintenance_journal.exists()
+    assert all(not i['resolved'] for i in w.issue_collector.snapshot()['issues'])
     w.close()

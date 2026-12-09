@@ -38,7 +38,7 @@ class ReceiptMatcher:
         self.pending=attempt; self.state='PENDING'; self.reason='等待公开施法事件'
         self.last_sequence=attempt.event_baseline; self.cast_token=None; return True
 
-    def observe(self,session,events,continuity,manual_clear,identity_version=2,latest_sequence=None):
+    def observe(self,session,events,continuity,manual_clear,identity_version=2,latest_sequence=None,*,unstarted_terminal_allowed=True,observed_at=None):
         if self.state!='PENDING': return []
         self.failure_code=None
         batch_events=[]
@@ -109,6 +109,9 @@ class ReceiptMatcher:
                 continue
             if kind in (8,9,10,11):
                 if self.cast_token is None:
+                    if (kind in (9,11) or self.pending.spell_id==6603 and kind==8) and (unstarted_terminal_allowed is not True or (observed_at is not None and
+                            (type(observed_at) not in (int,float) or not math.isfinite(observed_at) or not 0<=observed_at-self.pending.issued_at<=.75))):
+                        return self._ambiguous('UNSTARTED_TERMINAL_UNATTRIBUTABLE','终态没有已确认起手身份，且人工操作变化或超出确认窗口；不能归因本次输入')
                     # 自动攻击没有普通法术START。只接受当前请求之后、
                     # 身份完整且本批唯一的6603成功，不推广到其他瞬发技能。
                     if (self.pending.spell_id==6603 and spell_id==6603 and kind==8

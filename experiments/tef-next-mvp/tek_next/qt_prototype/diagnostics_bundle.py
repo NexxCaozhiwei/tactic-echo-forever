@@ -72,6 +72,7 @@ def runtime_diagnostic_snapshot(workbench):
                            if isinstance(fields, dict) and isinstance(fields.get("采集帧身份"), dict) else None),
                  "帧序号": (fields.get("采集帧身份", {}).get("tick")
                            if isinstance(fields, dict) and isinstance(fields.get("采集帧身份"), dict) else None)},
+        "问题收集": workbench.issue_collector.snapshot() if hasattr(workbench,"issue_collector") else {},
         "输入保护": protection_state,
         "待处理尝试阶段": getattr(getattr(workbench, "maintenance_journal", None), "state", lambda: "未知")(),
         "方案身份": {"职业": getattr(workbench, "current_class", None),
@@ -114,14 +115,20 @@ def export_diagnostic_bundle(root, settings, snapshot, destination):
                 files.append((path, resolved.relative_to(root).as_posix()))
             except (OSError, ValueError):
                 continue
-    files.sort(key=lambda item: (item[0].stat().st_mtime, item[1]), reverse=True)
+    issue_snapshot=snapshot.get('问题收集',{})
+    references={ref.replace('\\','/') for issue in issue_snapshot.get('issues',[]) for ref in issue.get('log_refs',[])}
+    def related(name):
+        return name in references or any(name.startswith(ref[:-6]+'.') and name.endswith('.jsonl') for ref in references if ref.endswith('.jsonl'))
+    files.sort(key=lambda item: (related(item[1]),item[0].stat().st_mtime,item[1]),reverse=True)
     included = []
     total = 0
     manifest = {"格式版本": 1, "仅含TEK Next实验日志": True, "不含截图": True,
                 "不含策略工作区": True, "日志文件": included,
-                "未纳入原因": "单文件或总大小达到上限时，保留最新日志优先"}
+                "未纳入原因": "优先关联问题日志，再按新近程度；超过单文件或总上限时只保留有界内容",
+                "关联日志未找到": sorted(ref for ref in references if not any(related(name) and (name==ref or name.startswith(ref[:-6]+'.')) for _,name in files))}
     with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
         archive.writestr("settings.json", json.dumps(settings, ensure_ascii=False, indent=2).encode("utf-8"))
+        archive.writestr("issues.json",json.dumps(issue_snapshot,ensure_ascii=False,indent=2).encode("utf-8"))
         archive.writestr("status.json", json.dumps(snapshot, ensure_ascii=False, indent=2).encode("utf-8"))
         for path, name in files:
             if total >= MAX_BUNDLE_BYTES:
