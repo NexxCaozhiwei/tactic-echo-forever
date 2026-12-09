@@ -80,11 +80,14 @@ def test_terminal_spell_and_cast_identity_mismatches_are_separated():
         assert matcher.observe(7,[event(),terminal],True,True,2,12)==[]
         assert matcher.failure_code==code
 
-def test_other_spell_or_other_cast_identity_makes_attempt_ambiguous():
+def test_other_spell_waits_for_exact_terminal_without_erasing_matched_start():
     matcher=ReceiptMatcher(); assert matcher.begin(attempt())
     assert matcher.observe(7,[event()],True,True,2,11)==[]
-    assert matcher.observe(7,[event(12,spell=22783)],True,True,2,12)==[]
-    assert matcher.state=='AMBIGUOUS'
+    assert matcher.observe(7,[event(12,spell=22783,token=6)],True,True,2,12)==[]
+    assert matcher.state=='PENDING' and matcher.foreign_cast_observed
+    result=matcher.observe(7,[event(13,kind=8)],True,True,2,13)
+    assert matcher.state=='SUCCEEDED' and result[0]['castToken']==5
+
 
 def test_missing_ring_event_gap_or_legacy_identity_blocks_matching():
     cases=((12,[event(12)],2),(11,[event(token=0)],2),(11,[event()],1))
@@ -119,3 +122,33 @@ def test_unrelated_failure_alone_waits_for_requested_receipt():
     matcher=ReceiptMatcher(); assert matcher.begin(attempt())
     assert matcher.observe(7,[event(11,spell=20415,kind=11)],True,True,2,11)==[]
     assert matcher.state=='PENDING' and matcher.last_sequence==11
+
+
+def test_manual_other_spell_then_requested_failed_terminal_matches_logged_case():
+    matcher=ReceiptMatcher(); assert matcher.begin(Attempt('日志复现',7,1082,20271,100))
+    result=matcher.observe(7,[event(1083,1152,3,748),event(1084,1152,8,748),
+                              event(1085,20271,9,749)],True,True,2,1085)
+    assert matcher.state=='FAILED'
+    assert result[0]['spellID']==20271 and result[0]['status']=='OBSERVED_FAILED'
+    assert matcher.foreign_cast_observed
+
+def test_foreign_cast_without_requested_terminal_is_never_a_receipt():
+    matcher=ReceiptMatcher(); assert matcher.begin(attempt())
+    assert matcher.observe(7,[event(11,1152,3,748),event(12,1152,8,748)],True,True,2,12)==[]
+    assert matcher.state=='PENDING' and matcher.foreign_cast_observed
+    matcher.reset(); assert not matcher.foreign_cast_observed
+
+def test_shared_public_token_between_spells_stays_ambiguous():
+    matcher=ReceiptMatcher(); assert matcher.begin(attempt())
+    matcher.observe(7,[event(11,1152,3,5),event(12,10157,9,5)],True,True,2,12)
+    assert matcher.state=='AMBIGUOUS' and matcher.failure_code=='PUBLIC_CAST_IDENTITY_CONFLICT'
+
+
+def test_empty_poll_retains_last_foreign_event_evidence_and_late_failure():
+    matcher=ReceiptMatcher(); assert matcher.begin(Attempt('晚到',7,2019,20116,100))
+    matcher.observe(7,[event(2020,20600,3,1359),event(2021,20600,8,1359)],True,True,2,2021)
+    before=matcher.diagnostic_fields()['receipt_observed_events']
+    matcher.observe(7,[],True,True,2,2021)
+    assert matcher.diagnostic_fields()['receipt_observed_events']==before
+    result=matcher.observe(7,[event(2022,20116,9,1360)],True,True,2,2022)
+    assert matcher.state=='FAILED' and result[0]['spellID']==20116

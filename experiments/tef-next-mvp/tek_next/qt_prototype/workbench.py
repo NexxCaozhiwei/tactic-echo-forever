@@ -303,10 +303,16 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 elif stage=='PREPARED': stage_text='记录已封存；等待调用输入器，当前记录本身不表示已派发'
                 elif stage=='UNREADABLE': stage_text='待处理记录不可读取'
                 else: stage_text='存在待核查输入尝试'
-                message=stage_text+'。请先核对游戏状态、实验日志和相关按键释放；解除锁定不会认定旧施法成功。'
+                if active and not error_locked:
+                    message='正在等待回执（未锁定）：'+stage_text+'；技能 ID '+str(snapshot.get('spellID','未知'))+'。'
+                else:
+                    receipt=self.maintenance_receipt if snapshot.get('source')=='maintenance' else self.priority_receipt
+                    detail=(str(receipt.failure_code)+'：'+receipt.reason) if receipt.failure_code else receipt.reason
+                    message='已停止，待人工核查：'+stage_text+'；技能 ID '+str(snapshot.get('spellID','未知'))+'。'+detail+'。请核对游戏状态和按键释放；解除锁定不会认定旧施法成功。'
             else:
                 message='输入保护处于异常锁定。请先核查实验日志和按键状态；手动恢复不会自动派发。'
             self.pending_lock_label.setText(message)
+            self.pending_lock_action.setVisible(not active or error_locked)
             self.pending_lock_action.setEnabled(not maintenance_active and not priority_active)
         if hasattr(self,'dispatch_stop_button'):
             self.dispatch_stop_button.setEnabled(maintenance_active or priority_active or
@@ -2066,7 +2072,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 note='输入接口调用后结果未知或回执无法确认；停止运行，不自动重发')
         status='回执未确认（'+str(reason)+'）；已暂停且不重发，运行进度保留；请核查日志后解除锁定'
         self.pause_priority('输入结果未知；待人工核查')
-        self.priority_input_sent=False; self.priority_retry_at=None
+        # 停止新的输入，但保留 PENDING 匹配器的只读监听资格。
+        self.priority_input_sent=(self.priority_receipt.state=='PENDING')
+        self.priority_retry_at=None
         if self.dispatch_kind=='sequence': self.sequence_run.pause('输入结果未知；不自动重发')
         if kind=='list': self.sequence_status.setText('列表循环：'+status)
         else: self.priority_status.setText('优先级派发：'+status)
@@ -2082,6 +2090,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
             return '没有确认输入调用已发生'
         if self.priority_receipt.state!='PENDING' or pending is None:
             return '施法回执状态不允许安全重评'
+        if getattr(self.priority_receipt,'foreign_cast_observed',False):
+            return '观察到其他技能施法，但本次尝试缺少可关联终态；不能证明没有起手'
         if self.priority_receipt.cast_token is not None:
             return '已观察到施法起手但没有精确终态；结果未知，不能自动重评'
         if not isinstance(fields,dict): return '当前观察帧缺失'
@@ -2176,10 +2186,12 @@ class Workbench(ProjectTransferActions,QMainWindow):
         else: self.priority_status.setText('优先级派发：'+status)
         return True
     def wait_or_retry_unconfirmed_dispatch(self,event_sequence=None,fields=None):
+        # 已暂停的未决尝试只监听晚到终态，不再次触发超时、重试或输入。
+        if not self.priority_active: return
         now=time.monotonic(); attempt=self.priority_receipt.pending
         if fields is None: fields=self.latest_fields
         if self.priority_receipt.state=='AMBIGUOUS':
-            self.retry_unconfirmed_dispatch('施法回执存在歧义；结果未知，保留待核查记录',event_sequence)
+            self.retry_unconfirmed_dispatch('施法回执无法关联：'+str(self.priority_receipt.failure_code)+'；'+self.priority_receipt.reason+'；保留待核查记录',event_sequence)
             return
         if isinstance(fields,dict) and fields.get('施法')!=0:
             status='游戏仍报告施法中或施法状态未知；等待当前施法结束'

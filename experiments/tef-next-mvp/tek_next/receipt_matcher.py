@@ -14,6 +14,7 @@ class ReceiptMatcher:
     def __init__(self):
         self.pending=None; self.state='IDLE'; self.reason='无在途请求'
         self.last_sequence=None; self.cast_token=None; self.failure_code=None; self.last_events=[]
+        self.foreign_cast_observed=False
 
     def _ambiguous(self,code,reason):
         self.state='AMBIGUOUS'; self.failure_code=code; self.reason=reason
@@ -39,7 +40,8 @@ class ReceiptMatcher:
 
     def observe(self,session,events,continuity,manual_clear,identity_version=2,latest_sequence=None):
         if self.state!='PENDING': return []
-        self.failure_code=None; self.last_events=[]
+        self.failure_code=None
+        batch_events=[]
         if session!=self.pending.session:
             return self._ambiguous('SESSION_MISMATCH','AP 会话与本次尝试不一致')
         if continuity is not True:
@@ -64,7 +66,8 @@ class ReceiptMatcher:
             snapshot={'sequence':serial,'kind':kind,
                       'spellID':spell_id if type(spell_id) is int and spell_id>0 else None,
                       'castToken':token if type(token) is int and token>0 else None}
-            self.last_events.append(snapshot)
+            batch_events.append(snapshot)
+            self.last_events=batch_events[-8:]
             if kind==0:
                 return self._ambiguous('PUBLIC_SPELL_ID_UNAVAILABLE','事件技能身份不可公开读取')
             if type(spell_id) is not int or spell_id<=0 or type(token) is not int or token<=0:
@@ -81,7 +84,19 @@ class ReceiptMatcher:
             if not fresh or fresh[0][0]!=expected or fresh[-1][0]!=latest_sequence or any(b[0]!=a[0]+1 for a,b in zip(fresh,fresh[1:])):
                 return self._ambiguous('EVENT_RING_GAP','施法事件环丢失了在途期间的记录')
         self.last_sequence=latest_sequence
-        relevant=[item for item in fresh if not (item[1] in (9,11) and item[2]!=self.pending.spell_id)]
+        # 先完成整批连续性和身份检查，再按本次技能筛选。其他技能不证明
+        # 本次成功或失败，也不应抢先覆盖随后到达的精确终态。
+        foreign=[item for item in fresh if item[2]!=self.pending.spell_id]
+        if any(item[1] in (3,4,6,8,10) for item in foreign):
+            self.foreign_cast_observed=True
+        if any(item[3]==self.cast_token and item[1] not in (9,11) for item in foreign) and self.cast_token is not None:
+            return self._ambiguous('TERMINAL_SPELL_ID_MISMATCH','其他技能使用了本次已确认的 castGUID 身份')
+        relevant=[item for item in fresh if item[2]==self.pending.spell_id]
+        if foreign and not relevant:
+            self.reason='观察到其他技能事件；等待本次技能精确回执'
+        # 同一公开 castGUID 不可同时属于两个技能。
+        if {item[3] for item in foreign if item[1] not in (9,11)} & {item[3] for item in relevant}:
+            return self._ambiguous('PUBLIC_CAST_IDENTITY_CONFLICT','同一 castGUID 身份对应多个技能')
         result=[]
         for serial,kind,spell_id,token in relevant:
             if kind in (3,4,6):
@@ -134,3 +149,4 @@ class ReceiptMatcher:
     def reset(self):
         self.pending=None; self.state='IDLE'; self.reason='已清除'; self.last_sequence=None; self.cast_token=None
         self.failure_code=None; self.last_events=[]
+        self.foreign_cast_observed=False

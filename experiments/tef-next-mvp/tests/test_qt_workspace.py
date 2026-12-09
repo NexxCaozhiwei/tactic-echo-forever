@@ -1902,3 +1902,46 @@ def test_hud_uses_running_saved_plan_during_receipt_wait(app,tmp_path):
     assert captures==[rows]*5
     assert w.priority_config[2]==rows
     w.priority_active=False; w.close()
+
+
+def test_pending_receipt_banner_distinguishes_waiting_from_review(app,tmp_path):
+    from maintenance_journal import PendingJournal
+    w=Workbench(tmp_path,observe=False)
+    w.maintenance_journal=PendingJournal(tmp_path/'pending.json')
+    w.maintenance_journal.path.write_text(json.dumps({'version':2,'history':[],'active':{
+        'request_id':'waiting','status':'PENDING','stage':'INPUT_UNKNOWN','spellID':20271,
+        'source':'priority','input_outcome':'INTERFACE_ACCEPTED_GAME_PENDING'}}),encoding='utf8')
+    w.priority_active=True; w.sync_dispatch_toggle()
+    assert '未锁定' in w.pending_lock_label.text()
+    assert w.pending_lock_action.isHidden()
+    w.priority_active=False
+    w.priority_receipt.failure_code='OTHER_CAST_START_SPELL'
+    w.priority_receipt.reason='在途期间观察到其他施法起手'
+    w.sync_dispatch_toggle()
+    assert '已停止，待人工核查' in w.pending_lock_label.text()
+    assert 'OTHER_CAST_START_SPELL' in w.pending_lock_label.text()
+    assert '20271' in w.pending_lock_label.text()
+    assert not w.pending_lock_action.isHidden()
+    assert w.maintenance_journal.exists()
+    w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
+
+
+def test_review_keeps_pending_listener_without_repeating_timeout(app,tmp_path):
+    from receipt_matcher import Attempt
+    w=Workbench(tmp_path,observe=False)
+    class Journal:
+        def exists(self): return True
+    class Audit:
+        def __init__(self): self.events=[]
+        def write(self,name,**data): self.events.append((name,data)); return True
+    w.maintenance_journal=Journal(); w.priority_audit=Audit(); w.priority_active=True
+    w.priority_run.phase='LOCKED'; w.priority_run.attempted=True
+    w.priority_run.external_call_started=True; w.priority_input_sent=True
+    assert w.priority_receipt.begin(Attempt('晚到',7,2019,20116,100))
+    w.retry_unconfirmed_dispatch('其他技能介入，无本次终态',2021)
+    assert not w.priority_active and w.priority_input_sent
+    assert w.priority_run.phase=='LOCKED' and w.maintenance_journal.exists()
+    count=len(w.priority_audit.events)
+    w.wait_or_retry_unconfirmed_dispatch(2021,{})
+    assert len(w.priority_audit.events)==count
+    w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
