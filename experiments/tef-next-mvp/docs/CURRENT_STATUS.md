@@ -14,7 +14,9 @@
 
 完整实验回归 `2038 passed`（27 条既有警告）；基线契约、66 份 Lua 5.1 语法及 Python 编译检查通过。以上为源码与离线测量结果，未做游戏实机验证。
 
-[最新Qt程序](../../../dist/tek-next-archive-review-20261209/TEK-Next-Qt-Workbench/TEK-Next-Qt-Workbench.exe) 已构建并通过启动冒烟，SHA-256 `a2be389ba8a75592ef216ac420a07fe0cdc44b2f587d6d22d703f0ca34d60f85`。未替换当前活动程序；滚动归档与组从头重来的实机表现仍待验收。
+[最新Qt程序](../../../dist/tek-next-strategy-footer-20261209/TEK-Next-Qt-Workbench/TEK-Next-Qt-Workbench.exe) 已构建并通过启动冒烟，SHA-256 `e099adfccfffd5038a83c66eee497761f329a8ca3b61d26757818b09b4760784`（292 个文件、283.4 MB，含 `tools/CASCConsole`）。已启动为实验候选 PID 14828，窗口标题“TEK Next Qt · 迁移候选”。旧候选 `tek-next-archive-review-20261209`（PID 9696）托盘使其未随窗口关闭退出，未强制结束；同一工作区不建议同时保存草稿，请从托盘“退出”后只保留新版。滚动归档、组从头重来、配置引用图标与固定页脚仍待实机验收。
+
+[上一候选](../../../dist/tek-next-archive-review-20261209/TEK-Next-Qt-Workbench/TEK-Next-Qt-Workbench.exe) SHA-256 `a2be389ba8a75592ef216ac420a07fe0cdc44b2f587d6d22d703f0ca34d60f85`。
 ## 2026-12-09 图标同步修复及取消历史技能隔离
 
 按用户最新决定，取消独立未确认历史对同技能及包含它的技能组的隔离，覆盖普通APL、固定列表、技能组、增益维护和末次复核。原始记录、问题计数及真实未知结论保留；未知不算成功、不推进步骤、不消耗成功额度。当前在途、冷却、身份、新鲜度、前台、人工操作、频率、接口异常和持久化故障保护继续生效。无需先人工核查旧记录才能重新参与实时求值。
