@@ -1,5 +1,9 @@
 # TEF Next／TEK Next 当前状态
 
+## 2026-12-09 HUD 独立只读推荐
+
+HUD 不再依赖运行候选报告的 Python 对象身份；独立读取封存运行方案及生命周期副本。实验全量 `1907 passed, 1 skipped`，构建回归 `98 passed`，真实游戏图标连续性待验收。设计、测试边界与验收步骤见[HUD 独立推荐整改记录](HUD_INDEPENDENT_RECOMMENDATION_2026-12-09.md)。
+
 ## 2026-12-08 自动攻击维护与项目本地图标缓存
 
 - 最终候选：`dist/tek-next-attack-maintenance-20261208/qt-candidate/TEK-Next-Qt-Workbench/TEK-Next-Qt-Workbench.exe`，SHA256 `F3A14A9DC1FE2064717AA43069246867464C2F615659A2DC48C9E5154870733B`。构建及正常窗口启动完成。

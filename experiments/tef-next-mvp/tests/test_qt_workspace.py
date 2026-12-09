@@ -1880,3 +1880,25 @@ def test_apl_library_name_is_display_only(app,tmp_path):
     assert w.row_model.item(0,0).text()=='寒冰箭 / 116'
     assert w.selected[3][1]=={'spellID':116,'enabled':True}
     w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
+
+
+def test_hud_uses_running_saved_plan_during_receipt_wait(app,tmp_path):
+    import copy
+    w=Workbench(tmp_path,observe=False)
+    w.current_class='MAGE'; w.priority_active=True; w.dispatch_kind='priority'
+    rows={1:{'spellID':10157}}
+    w.priority_config=('MAGE','single',copy.deepcopy(rows),'MAGE:base')
+    w.selected=('优先级推荐','MAGE','third',{1:{'spellID':10220}})
+    w.priority_retry_at=9999999999
+    captures=[]
+    class Recommendation:
+        def refresh(self,fields,now,identity,selected_rows,*args):
+            captures.append(copy.deepcopy(selected_rows))
+            return {'status':'CANDIDATE','candidate':{'spellID':10157},'rows':[]}
+    w.hud_recommendation=Recommendation()
+    for tick in range(5):
+        fields={'观察帧时间':10+tick*.1,'采集帧身份':{'session':1,'tick':tick}}
+        assert w._hud_recommendation_report(fields,10+tick*.1)['candidate']['spellID']==10157
+    assert captures==[rows]*5
+    assert w.priority_config[2]==rows
+    w.priority_active=False; w.close()

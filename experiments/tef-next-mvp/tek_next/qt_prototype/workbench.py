@@ -436,7 +436,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
             snapshot={'state':'INPUT_UNKNOWN' if callable(exists) and exists() else 'CLEAR'}
         dispatch=self._hud_current_dispatch(snapshot)
         issue=self._hud_current_issue(fields,fresh,snapshot)
-        report=getattr(self,'_hud_report',{}) if fresh and getattr(self,'_hud_report_fields',None) is fields else {}
+        report=self._hud_recommendation_report(fields,time.monotonic()) if fresh else {}
+        recommendation_status=report.get('status','UNKNOWN')
+        if recommendation_status not in ('CANDIDATE','NO_CANDIDATE'):
+            issue='推荐状态：'+recommendation_status+' · '+report.get('reason','等待有效推荐')
         candidate=report.get('candidate')
         if not candidate and any(item.get('spellID')==6603 and item.get('reason')=='本目标自动攻击已公开确认启动；避免重复切换' for item in report.get('rows',[])):
             # 展示已经确认的托底攻击状态，不修改实际发键候选或重复切换攻击。
@@ -449,7 +452,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if sid:
             self.hud.set_recommendation(self.assets.icon('spell',sid),self._hud_spell_name(sid))
         else:
-            self.hud.set_recommendation(self.assets.class_icon(self.current_class if fresh else None), '职业图标')
+            self.hud.set_recommendation(self.assets.class_icon(self.current_class if fresh and recommendation_status=='NO_CANDIDATE' else None),
+                '职业图标' if recommendation_status=='NO_CANDIDATE' else '推荐未知')
         preview_ids=[]
         for item in report.get('rows',[]):
             other=item.get('spellID')
@@ -474,6 +478,40 @@ class Workbench(ProjectTransferActions,QMainWindow):
             binding=binding or '',source=source,cast_fraction=cast_fraction,
             preview_enabled=self.settings.value('hud/preview',True,type=bool))
         self.hud.set_snapshot(mode,self._hud_run_state(snapshot),cast,dispatch,issue)
+
+    def _hud_recommendation_report(self,fields,now):
+        from hud_recommendation import HudRecommendation
+        if not hasattr(self,'hud_recommendation'): self.hud_recommendation=HudRecommendation()
+        config=self.priority_config if self.priority_active else None
+        runner=None
+        if config:
+            token,scene,rows=config[:3]
+            kind='列表循环' if self.dispatch_kind=='sequence' else '优先级推荐'
+            if self.dispatch_kind=='sequence': runner=self.sequence_run
+        else:
+            # 显示使用已保存选用方案；浏览和未保存编辑不改变推荐身份。
+            token=self.current_class
+            db=self.workspace.saved
+            if not token or not isinstance(db,dict):
+                return {'status':'UNKNOWN','candidate':None,'rows':[],'reason':'职业或已保存方案未知'}
+            scene=db.get('selectedPlans',{}).get('apl','single')
+            kind='优先级推荐'
+            rows=db.get('apl',{}).get('custom',{}).get(token,{}).get(scene,{})
+            if db.get('enabledPlans',{}).get('apl',{}).get(scene) is not True:
+                return {'status':'NO_CANDIDATE','candidate':None,'rows':[],'reason':'已保存选用方案停用'}
+        if token!=self.current_class:
+            return {'status':'UNKNOWN','candidate':None,'rows':[],'reason':'运行职业与实时职业不一致'}
+        runtime=copy.deepcopy(self.cast_history).state_for_rows(rows,now,token)
+        runtime['priority_usage_counts']=dict(self.priority_usage_counts) if config else {}
+        if config and self.dispatch_kind=='priority':
+            runtime['group_consumed']=self.priority_group_consumed
+            if self.priority_group_run is not None:
+                runtime['priority_group_run']=self.priority_group_run
+                runtime['priority_group_index']=self.priority_group_index
+        if runner is not None: runtime['priority_usage_counts']=runner.usage_counts()
+        identity=(token,scene,kind,fields.get('目标代次'),fields.get('采集帧身份'))
+        return self.hud_recommendation.refresh(fields,now,identity,rows,runtime,
+            self.priority_trigger_policy,(token,scene,'apl'),runner)
 
     def save_hud_mode(self,mode):
         self.settings.setValue('hud/mode',mode); self.settings.sync()
@@ -1196,8 +1234,6 @@ class Workbench(ProjectTransferActions,QMainWindow):
             report=preview_priority(self.selected[3],self.latest_fields,now,runtime_state=runtime,
                                     trigger_policy=self.priority_trigger_policy,
                                     trigger_namespace=(class_token,scene,'apl') if class_token and scene else None)
-            if not self.priority_active:
-                self._hud_report=report; self._hud_report_fields=self.latest_fields
             candidate=report.get('candidate')
             if candidate:
                 title='当前候选：第 %s 项 · ID %s · %s' % (candidate['index'],candidate['spellID'],candidate['binding'])
@@ -2704,7 +2740,6 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 selection=preview_priority(priority_rows,fields,now,runtime,
                                             trigger_policy=self.priority_trigger_policy,
                                             observe_triggers=True,trigger_namespace=namespace)
-                self._hud_report=selection; self._hud_report_fields=fields
                 record_finished_group_previews(selection,self.priority_group_consumed)
                 selected=selection.get('candidate')
                 if isinstance(selected,dict) and selected.get('trigger') in ('edge','combat'):
@@ -2730,7 +2765,6 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 adopted_before=self.priority_group_run.adopted_success_count
                 failed_before=self.priority_group_run.adopted_failure_count
                 group_report=self.priority_group_run.prepare(fields,actions,now,group_runtime)
-                self._hud_report=group_report; self._hud_report_fields=fields
                 adopted_success=self.priority_group_run.adopted_success_count>adopted_before
                 adopted_failure=self.priority_group_run.adopted_failure_count>failed_before
                 group_status=group_report.get('status')
@@ -2960,7 +2994,6 @@ class Workbench(ProjectTransferActions,QMainWindow):
             adopted_success_before=self.sequence_run.adopted_success_count
             adopted_failure_before=self.sequence_run.adopted_failure_count
             report=self.sequence_run.prepare(fields,actions,now,runtime)
-            self._hud_report=report; self._hud_report_fields=fields
             adopted_success=self.sequence_run.adopted_success_count>adopted_success_before
             adopted_failure=self.sequence_run.adopted_failure_count>adopted_failure_before
             if report['status']=='STOPPED':
