@@ -42,4 +42,32 @@
 
 全新缓存本来就没有索引文件，属正常状态，此路径不报错也不弹窗，只留审计；只有索引损坏或版本不符才记录诊断。
 
+## 2026-12-09 配置引用图标补齐（P1）
+
+用户报告“同步缺失图标资源不成功，只同步了部分图标”。复核结论：**同步链路没有失败，缺的是清单条目本身**。
+
+实测证据（2026-12-09 21:45 那次同步）：
+
+| 观测项 | 数值 |
+|---|---|
+| 资源同步审计 | `resource_sync_started entries=297 file_ids=94`，`resource_sync_finished requested=94 converted=94 failed={}`，再次同步 `cached=94` |
+| 探针清单 `TEF10DB.assetManifest` | `schemaVersion=3`、`partial=false`、297 条，来源 法术书176／CDM57／动作栏52／光环11，去重纹理94 |
+| Qt 导入配置引用的法术 | 56 个 spellID，清单只覆盖其中 25 个，缺 31 个（如 `75`、`1130`、`3044`、`14260` 等猎人条目） |
+| 缺口分布 | 当前法师 `MAGE:base` 与三个固定方案全部覆盖；`HUNTER:base` 5 条全部缺失 |
+
+原因：探针清单原来只由**当前登录角色**的法术书、动作栏、CDM 观察集合与光环配置生成，其他职业与方案引用但未学会的技能没有条目；`assets.py` 的 `mapping` 对应键缺失，`icon()` 回退 `missing.png`，界面表现为部分图标长期 `?`。
+
+修复（源码改动，未构建未实机验收）：
+
+| 文件／入口 | 修复 |
+|---|---|
+| `format10_lab/ConfigCatalog.lua`（新增） | 只读扫描原版 `TEF_DB` 的配置区，收集精确 `spellID` 与 `itemID`；跳过 `*Diagnostics`／`*Evicted` 运行记录；上限 4096 条、2 万个节点，超限时给出截断原因 |
+| `format10_lab/AssetCatalog.lua` | 清单新增来源 `ConfigCatalog`，同一身份只写一条；配置引用解析不到图标时记 `quality=UNKNOWN`，**不**把清单标为残缺 |
+| `format10_lab/Format10Assets.lua` | 刷新时先调用 `ConfigCatalog.collect(TEF_DB)` 再导出清单；`TEF_DB` 不存在时按空集合处理 |
+| `tek_lab/asset_manifest.py` | 来源白名单加入 `ConfigCatalog`；`spell` 与 `item` 类别允许该来源，`cdm`／`aura` 仍只接受原来源 |
+
+离线验证：用本机真实 `TEF_DB`（477 KB）驱动 `ConfigCatalog.collect`，收集到 50 个配置法术；此前缺失的 30 个中 22 个已覆盖。其余 8 个（`680`、`3910`、`5614`、`10274`、`22734`、`1259691`、`1286024`、`1309405`）在当前 `TEF_DB` 中已不存在，只剩 Qt 工作区的旧导入配置引用它们，属导入快照残留，不由本次补齐负责。
+
+仍需游戏内确认：本次只改源码并把插件文件复制到 `Interface/AddOns/TEF_Format10_Probe`，尚未在游戏里重新导出清单，也未重新同步纹理。验证步骤是登录后 `/reload`，等探针刷新清单，再在 Qt 里点“同步缺失图标资源”，确认审计里 `entries` 明显多于 297 且 `file_ids` 增加。
+
 完整回归、构建及最新候选见[当前状态](CURRENT_STATUS.md)。

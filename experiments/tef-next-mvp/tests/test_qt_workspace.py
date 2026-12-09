@@ -1897,6 +1897,20 @@ def test_apl_library_name_is_display_only(app,tmp_path):
     w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
 
 
+def test_strategy_action_buttons_stay_outside_the_scroll_area(app,tmp_path):
+    from PySide6.QtWidgets import QPushButton, QScrollArea
+    w=Workbench(tmp_path,observe=False)
+    labels={button.text() for button in w.strategy_actions.findChildren(QPushButton)}
+    assert labels=={'使用策略','跳过策略','添加条件','编辑条件','删除'}
+    for button in w.strategy_actions.findChildren(QPushButton):
+        node=button.parentWidget()
+        while node is not None and node is not w:
+            assert not isinstance(node,QScrollArea)
+            node=node.parentWidget()
+    assert w.strategy_actions.parentWidget() is not None
+    w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
+
+
 def test_hud_uses_running_saved_plan_during_receipt_wait(app,tmp_path):
     import copy
     w=Workbench(tmp_path,observe=False)

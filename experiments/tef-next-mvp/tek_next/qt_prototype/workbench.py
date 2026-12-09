@@ -10,7 +10,7 @@ from PySide6.QtCore import Qt, QTimer, QSortFilterProxyModel, QSettings, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QShortcut, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QFormLayout,
     QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton, QSpinBox, QSplitter, QDialog, QDialogButtonBox,
-    QTreeView, QVBoxLayout, QWidget, QDoubleSpinBox, QInputDialog, QPlainTextEdit, QDockWidget, QScrollArea, QToolButton, QProgressDialog, QFileDialog)
+    QTreeView, QVBoxLayout, QWidget, QDoubleSpinBox, QInputDialog, QPlainTextEdit, QDockWidget, QScrollArea, QToolButton, QProgressDialog, QFileDialog, QFrame)
 from bridge import Observer, key_label, library as plan_library
 from plan_model import set_fields, set_behavior, set_internal_cd, replace_group, replace_strategies, sequence
 from .condition_dialog import ConditionDialog, KINDS
@@ -894,12 +894,18 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.strategy_model=QStandardItemModel(self); self.strategy_tree=QTreeView(); self.strategy_tree.setModel(self.strategy_model); self.strategy_tree.setHeaderHidden(True); self.strategy_tree.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers); self.strategy_tree.setMinimumHeight(150); rv.addWidget(self.strategy_tree)
         self.inline_area=QScrollArea(); self.inline_area.setWidgetResizable(True); self.inline_area.setMaximumHeight(220); rv.addWidget(self.inline_area)
         self.strategy_tree.selectionModel().currentChanged.connect(self.select_condition)
+        rv.addStretch(); right.setWidget(inspector)
+        # 策略编辑按钮固定在滚动区下方，滚动策略列表时始终可见。
+        panel=QWidget(); pv=QVBoxLayout(panel); pv.setContentsMargins(0,0,0,0); pv.setSpacing(0); pv.addWidget(right,1)
+        strategy_actions=QWidget(); strategy_actions.setObjectName('strategy_actions'); av=QVBoxLayout(strategy_actions); av.setContentsMargins(8,6,8,6); av.setSpacing(6)
+        rule=QFrame(); rule.setFrameShape(QFrame.Shape.HLine); rule.setFrameShadow(QFrame.Shadow.Sunken); av.addWidget(rule)
         for title,buttons in (('新建',(('使用策略',lambda:self.add_condition('use')),('跳过策略',lambda:self.add_condition('skip')))),('编辑',(('添加条件',lambda:self.add_condition(None)),('编辑条件',self.edit_condition),('删除',self.delete_condition)))):
             line=QHBoxLayout(); line.addWidget(QLabel(title))
             for text,callback in buttons:
                 button=QPushButton(text); button.clicked.connect(callback); line.addWidget(button)
-            rv.addLayout(line)
-        rv.addStretch(); right.setWidget(inspector); split.addWidget(right); split.setSizes([230,540,390])
+            av.addLayout(line)
+        self.strategy_actions=strategy_actions; pv.addWidget(strategy_actions)
+        split.addWidget(panel); split.setSizes([230,540,390])
         self.statusBar().showMessage('Qt 独立工作区 · Format 10 观察 · 输入仅限手动启动的受保护实验')
         self.enable_editor(False)
 

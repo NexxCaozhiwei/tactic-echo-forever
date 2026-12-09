@@ -34,7 +34,7 @@ local function clientIdentity()
  -- 此实验插件仅面向 Forever 客户端；客户端 CASC 产品标识为 wowf。
  return {product="wowf",build=buildNumber,version=version}
 end
-function A.build(catalog,cdm,spellbook,plan)
+function A.build(catalog,cdm,spellbook,plan,config)
  local result={schemaVersion=3,entries={},partial=false,client=clientIdentity()}; local seen={}
  if not catalog or not catalog.available then result.partial=true
  else
@@ -99,13 +99,29 @@ function A.build(catalog,cdm,spellbook,plan)
    else result.partial=true end
   end
  end
+ -- 配置引用（原版 TEF_DB）不只是当前角色的法术书，其他职业与方案的条目也从这里补图标。
+ -- 这类条目缺失图标不算清单残缺：配置引用的技能可能尚未学会，品质记为 UNKNOWN。
+ if type(config)=="table" then
+  for _,row in ipairs(config) do
+   local object=type(row)=="table" and id(row.id) or nil
+   if object then
+    local kind=row.kind=="item" and "item" or "spell"
+    local key="ConfigCatalog:"..kind..":"..object
+    if not seen[key] then
+     seen[key]=true
+     local file=icon(kind,object)
+     result.entries[#result.entries+1]={category=kind,objectID=object,fileDataID=file,source="ConfigCatalog",quality=file and "PUBLIC" or "UNKNOWN"}
+    end
+   end
+  end
+ end
  if not result.client then result.partial=true end
  return result
 end
-function A.export(db,catalog,cdm,spellbook,plan)
+function A.export(db,catalog,cdm,spellbook,plan,config)
  local root=public(db,"table")
  if not root then return false,"实验配置不可用" end
- local manifest=A.build(catalog,cdm,spellbook,plan)
+ local manifest=A.build(catalog,cdm,spellbook,plan,config)
  local ok=pcall(function() root.assetManifest=manifest end)
  if not ok then return false,"资源目录写入失败" end
  return true,manifest

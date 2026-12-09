@@ -10,7 +10,9 @@ function M.update()
    and M.spellbookRevision==(spellbook and spellbook.revision) and M.planRevision==planRevision
    and not lab.CDMCatalog.dirty then return true end
  local cdm=lab.CDMCatalog.discover()
- local ok,result=lab.AssetCatalog.export(TEF10DB,actions,cdm,spellbook,plan)
+ local config=nil
+ if lab.ConfigCatalog then config=lab.ConfigCatalog.collect(TEF_DB) end
+ local ok,result=lab.AssetCatalog.export(TEF10DB,actions,cdm,spellbook,plan,config)
  if not ok then M.reason=result or "资源索引更新失败"; return false end
  M.revision=actions and actions.revision; M.cdmRevision=lab.CDMCatalog.revision
  M.spellbookRevision=spellbook and spellbook.revision; M.planRevision=planRevision

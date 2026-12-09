@@ -12,6 +12,7 @@ ActionCatalog.lua
 SpellbookCatalog.lua
 ObservationNames.lua
 CDMCatalog.lua
+ConfigCatalog.lua
 AssetCatalog.lua
 Environment.lua
 Format10Environment.lua

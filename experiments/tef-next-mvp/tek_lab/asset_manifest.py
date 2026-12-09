@@ -142,7 +142,7 @@ def read_manifest(path: str | Path) -> dict:
     if set(entries) != set(range(1, len(entries) + 1)):
         raise ValueError("资源条目不连续")
     allowed = {"category", "objectID", "fileDataID", "source", "quality", "cdmCategory", "spellID"}
-    sources = {"ActionCatalog", "CDMCatalog", "SpellbookCatalog", "AuraObservationConfig"}
+    sources = {"ActionCatalog", "CDMCatalog", "SpellbookCatalog", "AuraObservationConfig", "ConfigCatalog"}
     clean = []
     for i in range(1, len(entries) + 1):
         entry = entries[i]
@@ -157,9 +157,9 @@ def read_manifest(path: str | Path) -> dict:
             if entry["source"] != "AuraObservationConfig" or "cdmCategory" in entry or "spellID" in entry:
                 raise ValueError("光环资源身份无效")
         elif entry["category"] == "item":
-            if entry["source"] != "ActionCatalog" or "cdmCategory" in entry or "spellID" in entry:
+            if entry["source"] not in ("ActionCatalog", "ConfigCatalog") or "cdmCategory" in entry or "spellID" in entry:
                 raise ValueError("物品资源身份无效")
-        elif entry["source"] not in ("ActionCatalog", "SpellbookCatalog") or "cdmCategory" in entry or "spellID" in entry:
+        elif entry["source"] not in ("ActionCatalog", "SpellbookCatalog", "ConfigCatalog") or "cdmCategory" in entry or "spellID" in entry:
             raise ValueError("动作资源身份无效")
         if entry.get("quality") not in ("PUBLIC", "UNKNOWN"):
             raise ValueError("资源质量无效")

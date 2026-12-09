@@ -150,3 +150,29 @@ def test_reads_bounded_public_probe_performance_snapshot(tmp_path):
     assert result["metrics"]["采集帧总耗时"]["p95"]==0.4
     path.write_text('TEF10DB={performanceSnapshot={schemaVersion=1,source="NATIVE_VISUAL",product="wowf",mode="PUBLIC_READONLY",metrics={},counters={}}}',encoding="utf-8")
     with pytest.raises(ValueError): read_performance_snapshot(path)
+
+
+def test_config_catalog_entries_are_optional_and_do_not_require_learned_spells(tmp_path):
+    path=tmp_path/"TEF10.lua"
+    path.write_text('''TEF10DB={assetManifest={schemaVersion=3,partial=false,
+ client={product="wowf",build=71309,version="1.60.1"},entries={
+ {category="spell",objectID=75,fileDataID=135735,source="ConfigCatalog",quality="PUBLIC"},
+ {category="item",objectID=12640,fileDataID=133473,source="ConfigCatalog",quality="PUBLIC"},
+ {category="spell",objectID=1130,source="ConfigCatalog",quality="UNKNOWN"}
+ }}}''',encoding="utf-8")
+    result=read_manifest(path)
+    assert [(row["source"],row["category"],row["objectID"]) for row in result["entries"]]==[
+        ("ConfigCatalog","spell",75),("ConfigCatalog","item",12640),("ConfigCatalog","spell",1130)]
+
+
+@pytest.mark.parametrize("entry",[
+    '{category="cdm",objectID=55,cdmCategory=0,spellID=75,fileDataID=135735,source="ConfigCatalog",quality="PUBLIC"}',
+    '{category="aura",objectID=75,fileDataID=135735,source="ConfigCatalog",quality="PUBLIC"}',
+    '{category="spell",objectID=75,fileDataID=135735,source="UnknownCatalog",quality="PUBLIC"}',
+])
+def test_rejects_config_catalog_entries_with_borrowed_or_unknown_identity(tmp_path,entry):
+    path=tmp_path/"TEF10.lua"
+    path.write_text('TEF10DB={assetManifest={schemaVersion=3,partial=false,client={product="wowf",build=71309},entries={'
+                    +entry+'}}}',encoding="utf-8")
+    with pytest.raises(ValueError):
+        read_manifest(path)
