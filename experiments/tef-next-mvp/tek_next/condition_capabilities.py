@@ -35,10 +35,10 @@ def _cap(name, group, parameters, source, *, status='PUBLIC', classes=None,
 
 
 CONDITION_CAPABILITIES = {
-    'usable': _cap('技能可用性', '技能状态', ('value',), 'Format 10 公开动作目录：usable + power_ok'),
-    'range': _cap('技能范围', '技能状态', ('value',), 'Format 10 公开动作目录：in_range'),
-    'cooldown': _cap('技能冷却', '技能状态', ('value',), 'Format 10 公开动作目录：cooldown_ready'),
-    'learned': _cap('已学技能', '技能状态', ('value', 'spellID'), 'Format 10 公开动作目录：learned'),
+    'usable': _cap('技能可用性', '技能状态', ('value',), 'Format 10 公开动作目录：usable + power_ok', creatable=False, reason='本技能默认资格自动管理；旧显式条件保留求值。'),
+    'range': _cap('技能范围', '技能状态', ('value',), 'Format 10 公开动作目录：in_range', creatable=False, reason='默认资格按范围适用性处理；旧条件读取原始范围，不能自动清理。'),
+    'cooldown': _cap('技能冷却', '技能状态', ('value',), 'Format 10 公开动作目录：cooldown_ready', creatable=False, reason='冷却默认资格自动管理；旧显式条件保留求值。'),
+    'learned': _cap('指定技能已学状态', '技能状态', ('value', 'spellID'), 'Format 10 公开动作目录：learned'),
     'succeeded': _cap('成功记录', '技能状态', ('value', 'spellID'), 'Format 10 公开施法事件／TEK CastHistory'),
     'moving': _cap('移动状态', '自身状态', ('value',), 'Format 10 公开环境页'),
     'combat': _cap('战斗状态', '自身状态', ('value',), 'Format 10 公开环境页'),
@@ -50,7 +50,7 @@ CONDITION_CAPABILITIES = {
     'nearbyEnemies': _cap('范围内敌人数', '目标与环境', ('min', 'max', 'radius'), 'Format 10 公开半径计数页',
                           status='LIMITED', reason='当前公开半径仅有 5、10、20、25、30、35 码；40 码旧值仅保留，不会伪造观察。',
                           limits=40, radius_options=(5, 10, 20, 25, 30, 35)),
-    'cdmCooldown': _cap('CDM 冷却', 'CDM 状态', ('value', 'cdmSpellID', 'cooldownID', 'cdmCategory'),
+    'cdmCooldown': _cap('指定CDM冷却状态', 'CDM 状态', ('value', 'cdmSpellID', 'cooldownID', 'cdmCategory'),
                         'TEFN 配置观察分页；PUBLIC，或 APL／列表可用的 NATIVE_VISUAL', status='LIMITED',
                         source_modes={'PUBLIC':PUBLIC_OBSERVATION_MODES,
                                       'NATIVE_VISUAL':NATIVE_VISUAL_STRATEGY_MODES},
@@ -143,3 +143,38 @@ def is_mode_value_supported(field, value, mode):
         'after': {'priority': ('resume',), 'list': ('resume',), 'maintenance': ('resume',)},
     }
     return value in supported.get(field, {}).get(mode, ())
+
+
+# 新增菜单只消费此统一分类；旧条件使用独立兼容入口。
+EDITOR_GROUPS = {
+    '自身状态': ('moving','combat','lossOfControl'),
+    '目标与环境': ('targetType','distance','nearbyEnemies','enemies'),
+    '增益与光环': ('cdmBuff','auraPresence'),
+    '技能联动': ('cdmCooldown','succeeded'),
+    '高级条件': ('learned',),
+}
+
+def validate_editor_identity(condition, parent_spell_id=None, original=None):
+    if condition.get('kind')!='learned': return
+    if isinstance(original,dict) and original.get('kind')=='learned' and original.get('spellID')==condition.get('spellID'): return
+    sid=condition.get('spellID')
+    if type(sid) is not int or sid<=0 or sid==parent_spell_id:
+        raise ValueError('指定技能已学状态必须填写其他技能的精确 ID；本技能已学由默认资格管理。')
+
+def legacy_qualification_notes(row):
+    notes=[]
+    strategies=row.get('strategies',{}) if isinstance(row,dict) else {}
+    for group in strategies.values() if isinstance(strategies,dict) else ():
+        if not isinstance(group,dict): continue
+        conditions=group.get('conditions',{})
+        for condition in conditions.values() if isinstance(conditions,dict) else ():
+            if not isinstance(condition,dict): continue
+            kind=condition.get('kind'); mode=group.get('mode'); value=condition.get('value')
+            if kind=='cooldown' and type(value) is bool and mode in ('use','skip'):
+                compatible=(mode=='use' and value is False) or (mode=='skip' and value is True)
+                notes.append('旧冷却条件：'+('与默认冷却门禁重复，可检查后手动清理。' if compatible else '可能与默认冷却门禁冲突；需结合整个条件组手动检查。'))
+            elif kind=='range': notes.append('旧范围条件读取原始 in_range，与默认范围适用性不等价；保持原逻辑。')
+            elif kind=='usable': notes.append('旧可用性条件仍参与原有组逻辑；与默认资格可能重复或相互限制，不自动清理。')
+            elif kind=='learned' and condition.get('spellID',row.get('spellID'))==row.get('spellID'):
+                notes.append('旧本技能已学条件保留；本技能已学也由默认资格检查。')
+    return list(dict.fromkeys(notes))

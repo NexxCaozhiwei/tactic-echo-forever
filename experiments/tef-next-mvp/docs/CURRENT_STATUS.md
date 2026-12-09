@@ -1,5 +1,11 @@
 # TEF Next／TEK Next 当前状态
 
+## 2026-12-09 策略新增入口精简
+
+候选：[策略精简 Qt 工作台](../../../dist/tef-next-strategy-slim-20261209/qt-candidate/TEK-Next-Qt-Workbench/TEK-Next-Qt-Workbench.exe)；SHA-256 `ECE2C5E7FFB9845E7C586056F508FA2CE695A6DB0908137304856A1BFDF7DBAC`。PyInstaller 和启动冒烟检查通过，尚未替换活动程序；界面实测待验收。
+
+新增菜单统一为五类12种战术条件；本技能可用、范围和冷却停止新建，旧条件不删除且保持求值。新增指定技能已学状态要求其他精确ID，增加只读默认资格和旧条件诊断，普通APL隐藏固定列表次数与跳过控件。完整实验回归 `1916 passed, 1 skipped`，末次构建回归 `103 passed`；基线契约与 Lua 5.1 语法检查通过。设计、原版依据和兼容边界见[条件能力注册表](CONDITION_CAPABILITY_REGISTRY.md)。
+
 ## 2026-12-09 晚到回执监听修复
 
 未决请求暂停后继续只读监听，不重复超时或重发；空轮询保留最近事件证据。精确晚到终态可按原流程结清，已暂停运行仍需用户继续。完整回归 `1913 passed, 1 skipped`，构建回归 `100 passed`；细节及实机边界见[回执整改记录](RECEIPT_INTERLEAVE_LOCK_REVIEW_2026-12-09.md)。

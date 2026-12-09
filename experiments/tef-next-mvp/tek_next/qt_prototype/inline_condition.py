@@ -3,16 +3,16 @@ import copy
 from PySide6.QtWidgets import QComboBox, QFormLayout, QLabel, QLineEdit, QWidget
 from PySide6.QtCore import Qt
 from strategy_validation import clean_condition
-from condition_capabilities import CONDITION_CAPABILITIES, kind_status
+from condition_capabilities import CONDITION_CAPABILITIES, kind_status, validate_editor_identity
 from .condition_dialog import (KINDS, NUMERIC, GROUPS, CDM_CATEGORIES, CDM_CATEGORY_NAMES,
     normalize_cdm_entries, cdm_identity_candidates)
 
 EDITABLE={'kind','value','min','max','spellID','cdmSpellID','cooldownID','cdmCategory','target','radius','control'}
 
 class InlineCondition(QWidget):
-    def __init__(self,condition,commit,parent=None,cdm_entries=None,mode='priority',class_token=None):
+    def __init__(self,condition,commit,parent=None,cdm_entries=None,mode='priority',class_token=None,parent_spell_id=None):
         super().__init__(parent); self.condition=copy.deepcopy(condition); self.commit=commit; self.controls={}
-        self.mode=mode; self.class_token=class_token
+        self.mode=mode; self.class_token=class_token; self.parent_spell_id=parent_spell_id
         self.cdm_entries=normalize_cdm_entries(cdm_entries); self.selected_cdm_entry=None; self.cdm_identity_edited=False
         form=QFormLayout(self); form.setContentsMargins(0,0,0,0)
         kind=condition.get('kind') if isinstance(condition,dict) else None
@@ -20,7 +20,9 @@ class InlineCondition(QWidget):
             form.addRow(QLabel('旧版或未知条件只读保留，可在原工作台查看。')); return
         self.form=form; self.current_kind=kind; self._loading=True
         self.kind=QComboBox()
-        for category,kinds in GROUPS.items():
+        groups=dict(GROUPS)
+        if not CONDITION_CAPABILITIES[kind]['creatable']: groups['旧配置兼容']=(kind,)
+        for category,kinds in groups.items():
             for item in kinds:
                 self.kind.addItem(category+' · '+KINDS[item],item)
                 index=self.kind.count()-1; capability=CONDITION_CAPABILITIES[item]
@@ -186,6 +188,7 @@ class InlineCondition(QWidget):
             if candidate.get('kind') in ('cdmBuff','cdmCooldown') and not any(
                     candidate.get(key) is not None for key in ('cooldownID','cdmSpellID','spellID')):
                 raise ValueError('CDM 条件需要明确的观察身份；不会按当前派发技能推断。')
+            validate_editor_identity(candidate,self.parent_spell_id,self.condition)
             clean_condition(candidate)
             if candidate!=self.condition:
                 self.condition=copy.deepcopy(candidate)

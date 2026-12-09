@@ -747,14 +747,16 @@ def test_qt_maintenance_diagnostic_explains_format10_blockers(app,tmp_path):
 
 def test_condition_picker_search_groups_cover_every_supported_condition():
     from qt_prototype.condition_dialog import KINDS, GROUPS
-    assert set(KINDS)-{'internalCooldown'}=={kind for kinds in GROUPS.values() for kind in kinds}
+    from condition_capabilities import creatable_kinds
+    assert set(creatable_kinds('priority','MAGE'))=={kind for kinds in GROUPS.values() for kind in kinds}
+    assert len({kind for kinds in GROUPS.values() for kind in kinds})==12
     assert 'internalCooldown' in KINDS  # 由技能属性设置，不作为普通条件新建
     dialog=ConditionDialog(None)
     assert dialog.kind.isEditable()
-    assert all(dialog.kind.findData(kind)>=0 for kind in KINDS if kind not in ('internalCooldown','rangedEnemies'))
+    assert all(dialog.kind.findData(kind)>=0 for kinds in GROUPS.values() for kind in kinds)
     assert dialog.kind.findData('internalCooldown')<0
     assert dialog.kind.findData('auraPresence')>=0
-    dialog.kind.setCurrentIndex(dialog.kind.findData('usable'))
+    dialog.kind.setCurrentIndex(dialog.kind.findData('combat'))
     assert '公开' in dialog.description.text()
 
 
@@ -1305,7 +1307,7 @@ def test_condition_editor_disables_unmapped_numeric_conditions_and_40_yard_optio
     dialog=ConditionDialog(None,mode='priority',class_token='MAGE')
     for kind in ('arcaneBlastStacks','comboPoints','cdmStacks'):
         index=dialog.kind.findData(kind)
-        assert index>=0 and not dialog.kind.model().item(index).isEnabled()
+        assert index<0
     assert 40 not in [dialog.radius.itemData(i) for i in range(dialog.radius.count())]
     maintenance=ConditionDialog(None,mode='maintenance',class_token='MAGE')
     assert not maintenance.kind.model().item(maintenance.kind.findData('auraPresence')).isEnabled()
@@ -1945,3 +1947,54 @@ def test_review_keeps_pending_listener_without_repeating_timeout(app,tmp_path):
     w.wait_or_retry_unconfirmed_dispatch(2021,{})
     assert len(w.priority_audit.events)==count
     w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
+
+
+def test_legacy_base_conditions_editable_but_not_creatable_in_both_editors(app):
+    from qt_prototype.inline_condition import InlineCondition
+    for kind in ('usable','range','cooldown'):
+        dialog=ConditionDialog(None)
+        assert dialog.kind.findData(kind)<0
+        old={'kind':kind,'value':False}
+        dialog=ConditionDialog(None,old)
+        assert dialog.kind.currentData()==kind
+        dialog.accept_checked()
+        assert dialog.result_condition==old
+        editor=InlineCondition(old,lambda value:None)
+        assert editor.kind.currentData()==kind
+        assert editor.condition==old
+        assert editor.kind.findData('comboPoints')<0
+
+
+def test_new_learned_requires_other_id_but_legacy_self_condition_survives():
+    from condition_capabilities import validate_editor_identity,legacy_qualification_notes
+    for condition in ({'kind':'learned','value':True},{'kind':'learned','value':True,'spellID':10157}):
+        with pytest.raises(ValueError): validate_editor_identity(condition,10157)
+        validate_editor_identity(condition,10157,condition)
+    validate_editor_identity({'kind':'learned','value':False,'spellID':10220},10157)
+    row={'spellID':10157,'strategies':{1:{'mode':'use','conditions':{
+        1:{'kind':'cooldown','value':True},2:{'kind':'range','value':True}}}}}
+    before=__import__('copy').deepcopy(row)
+    notes=legacy_qualification_notes(row)
+    assert any('冲突' in note for note in notes)
+    assert any('不等价' in note for note in notes)
+    assert row==before
+
+
+def test_both_editors_enforce_other_learned_spell(app,monkeypatch):
+    from qt_prototype.inline_condition import InlineCondition
+    from PySide6.QtWidgets import QMessageBox
+    warnings=[]
+    monkeypatch.setattr(QMessageBox,'warning',lambda *args:warnings.append(args[-1]))
+    dialog=ConditionDialog(None,parent_spell_id=10157)
+    dialog.kind.setCurrentIndex(dialog.kind.findData('learned'))
+    dialog.identity.setText('10157'); dialog.accept_checked()
+    assert dialog.result_condition is None and warnings
+    dialog.identity.setText('10220'); dialog.accept_checked()
+    assert dialog.result_condition['spellID']==10220
+    changed=[]
+    editor=InlineCondition({'kind':'moving','value':True},changed.append,parent_spell_id=10157)
+    editor.kind.setCurrentIndex(editor.kind.findData('learned'))
+    editor.value.setCurrentIndex(0); editor.identity.setText('10157'); editor.apply()
+    assert not changed and '其他技能' in editor.message.text()
+    editor.identity.setText('10220'); editor.apply()
+    assert changed[-1]['kind']=='learned' and changed[-1]['spellID']==10220

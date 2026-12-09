@@ -2,16 +2,11 @@
 from PySide6.QtWidgets import QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLineEdit, QMessageBox, QLabel, QCompleter
 from PySide6.QtCore import Qt
 from strategy_validation import clean_condition
-from condition_capabilities import CONDITION_CAPABILITIES, kind_status
+from condition_capabilities import CONDITION_CAPABILITIES, kind_status, EDITOR_GROUPS, validate_editor_identity
 
 KINDS={kind:item['name'] for kind,item in CONDITION_CAPABILITIES.items() if kind!='rangedEnemies'}
 NUMERIC={kind for kind,item in CONDITION_CAPABILITIES.items() if 'min' in item['parameters'] or 'max' in item['parameters']}
-GROUPS={}
-for _kind,_item in CONDITION_CAPABILITIES.items():
-    if _kind in ('rangedEnemies','internalCooldown'): continue
-    _group=_item['group'] if _item['creatable'] else '能力未接入或仅兼容旧配置'
-    GROUPS.setdefault(_group,[]).append(_kind)
-GROUPS={group:tuple(kinds) for group,kinds in GROUPS.items()}
+GROUPS=EDITOR_GROUPS
 CDM_CATEGORIES=(('核心冷却',0),('功能冷却',1),('增益图标',2),('增益条',3))
 CDM_CATEGORY_NAMES=dict((value,text) for text,value in CDM_CATEGORIES)
 
@@ -47,12 +42,15 @@ DESCRIPTIONS={kind:'数据来源：%s。状态：%s。适用模式：%s。%s' % 
     for kind,item in CONDITION_CAPABILITIES.items() if kind!='rangedEnemies'}
 
 class ConditionDialog(QDialog):
-    def __init__(self,parent,condition=None,cdm_entries=None,mode='priority',class_token=None):
+    def __init__(self,parent,condition=None,cdm_entries=None,mode='priority',class_token=None,parent_spell_id=None):
         super().__init__(parent); self.setWindowTitle('策略条件'); self.original=condition; self.result_condition=None
-        self.mode=mode; self.class_token=class_token
+        self.mode=mode; self.class_token=class_token; self.parent_spell_id=parent_spell_id
         self.cdm_entries=normalize_cdm_entries(cdm_entries); self.selected_cdm_entry=None; self.identity_edited=False
         form=QFormLayout(self); self.kind=QComboBox(); self.kind.addItem('搜索或选择条件…',None); self.kind.setEditable(True); self.kind.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        for category,kinds in GROUPS.items():
+        groups=dict(GROUPS)
+        if isinstance(condition,dict) and condition.get('kind') in KINDS and not CONDITION_CAPABILITIES[condition['kind']]['creatable']:
+            groups['旧配置兼容']=(condition['kind'],)
+        for category,kinds in groups.items():
             for key in kinds:
                 self.kind.addItem(category+' · '+KINDS[key],key)
                 index=self.kind.count()-1
@@ -225,6 +223,7 @@ class ConditionDialog(QDialog):
             if kind in ('cdmCooldown','cdmBuff'):
                 if not any(key in result for key in ('cdmSpellID','spellID','cooldownID')):
                     raise ValueError('请选择 CDM 观察项；CDM 身份与派发技能身份相互独立。')
+            validate_editor_identity(result,self.parent_spell_id,self.original)
             clean_condition(result)
             if self.original:
                 extra=set(self.original)-set(result)-{'value','min','max','spellID','cdmSpellID','cooldownID','cdmCategory','target','radius','control'}

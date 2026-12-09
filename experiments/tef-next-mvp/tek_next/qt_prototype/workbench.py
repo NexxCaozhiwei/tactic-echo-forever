@@ -784,6 +784,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.group_maintain=QCheckBox('条件变化后继续维护技能组'); self.group_maintain.toggled.connect(lambda v:self.update_group('maintain',v))
         self.adopt_cast=QCheckBox('当前施法计作技能组首步'); self.adopt_cast.toggled.connect(lambda v:self.update_group('adoptCurrentCast',v))
         form.addRow('启用',self.enabled); form.addRow(self.repeat_label,self.repeat); form.addRow('固定序列不可用跳过',self.skip); form.addRow('目标方式',self.target); form.addRow('触发方式',self.trigger); form.addRow('人工内置 CD',self.cd)
+        self.skill_form=form
         form.addRow('技能组名称',self.group_name); form.addRow('技能组循环次数',self.group_rounds); rv.addLayout(form)
         advanced_toggle=QToolButton(); advanced_toggle.setText('高级触发与技能组设置'); advanced_toggle.setCheckable(True); advanced_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon); advanced_toggle.setArrowType(Qt.ArrowType.RightArrow); advanced_toggle.toggled.connect(lambda checked:(advanced_toggle.setArrowType(Qt.ArrowType.DownArrow if checked else Qt.ArrowType.RightArrow),self.advanced_area.setVisible(checked))); rv.addWidget(advanced_toggle)
         self.advanced_area=QWidget(); advanced_layout=QFormLayout(self.advanced_area); advanced_layout.setContentsMargins(8,2,8,2)
@@ -792,6 +793,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.advanced_notice=QLabel('能力提示：APL／列表已接入持续、条件重触发和每战斗触发；目标触发、抢占及紧急规则尚未接入。可用性、资源、范围和目标关系未知时按约束放行但保留未知诊断；技能冷却中或冷却未知默认阻止派发。目标方式只透传动作栏按键，不自动选目标或点地。')
         self.advanced_notice.setWordWrap(True); self.advanced_notice.setObjectName('muted'); rv.addWidget(self.advanced_notice)
         self.strategy=QLabel('所有“使用”策略组都必须满足；任一“跳过”策略组满足时就跳过该技能。组内条件全部满足才算该组满足。'); self.strategy.setWordWrap(True); rv.addWidget(self.strategy)
+        self.qualification_diagnostic=QLabel('默认技能资格：请选择技能'); self.qualification_diagnostic.setWordWrap(True); rv.addWidget(self.qualification_diagnostic)
         self.strategy_preview=QLabel('策略条件预览：等待公开观察'); self.strategy_preview.setWordWrap(True); rv.addWidget(self.strategy_preview)
         self.strategy_model=QStandardItemModel(self); self.strategy_tree=QTreeView(); self.strategy_tree.setModel(self.strategy_model); self.strategy_tree.setHeaderHidden(True); self.strategy_tree.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers); self.strategy_tree.setMinimumHeight(150); rv.addWidget(self.strategy_tree)
         self.inline_area=QScrollArea(); self.inline_area.setWidgetResizable(True); self.inline_area.setMaximumHeight(220); rv.addWidget(self.inline_area)
@@ -1110,8 +1112,11 @@ class Workbench(ProjectTransferActions,QMainWindow):
         is_priority_parent=self.selected and self.selected[0]=='优先级推荐' and len(path)==1
         self.skip.setEnabled(not is_priority_parent)
         repeat_is_sequence_step=(self.selected and self.selected[0]=='列表循环') or (self.selected and self.selected[0]=='优先级推荐' and len(path)==2)
+        self.skip.setEnabled(bool(repeat_is_sequence_step))
+        self.skill_form.setRowVisible(self.skip,bool(repeat_is_sequence_step))
         self.repeat.setEnabled(bool(repeat_is_sequence_step))
         self.repeat_label.setEnabled(bool(repeat_is_sequence_step))
+        self.skill_form.setRowVisible(self.repeat,bool(repeat_is_sequence_step))
         self.group_name.setEnabled(group is not None); self.group_rounds.setEnabled(group is not None)
         self.group_name.setText(str(group.get('name','')) if group else ''); self.group_rounds.setValue(group.get('rounds',1) if group and type(group.get('rounds',1)) is int else 1)
         self.group_exit.setCurrentIndex(self.group_exit.findData(group.get('exit','next') if group else 'next'))
@@ -1220,8 +1225,40 @@ class Workbench(ProjectTransferActions,QMainWindow):
                     elif c.get('spellID') is not None: details.append('ID '+str(c['spellID']))
                 child=QStandardItem(title+(' · '+' · '.join(details) if details else '')); child.setData((si,ci),Qt.ItemDataRole.UserRole); parent.appendRow(child)
         self.strategy_tree.expandAll()
+    def update_qualification_diagnostic(self,row):
+        from strategy_preview import action_public_state, public_state
+        from condition_capabilities import legacy_qualification_notes
+        from skill_eligibility import unit_range_eligibility
+        if not isinstance(row,dict):
+            self.qualification_diagnostic.setText('默认技能资格：请选择技能'); return
+        fields=self.latest_fields
+        if not isinstance(fields,dict) or public_state(fields,time.monotonic(),mode='priority') is None:
+            text='默认技能资格：观察未知或过期，不能作为有效资格。'
+        else:
+            sid=row.get('spellID'); metadata=fields.get('技能属性目录',{})
+            values=action_public_state(fields.get('动作目录'),metadata)
+            def status(key,yes,no):
+                value=values.get(key,{}).get(sid)
+                return yes if value is True else no if value is False else 'UNKNOWN'
+            raw=values.get('in_range',{}).get(sid)
+            state=public_state(fields,time.monotonic(),mode='priority')
+            range_state=unit_range_eligibility(raw,metadata.get(sid) if isinstance(metadata,dict) else None,sid,
+                target_mode=row.get('targetMode','auto'),target_relation=(state or {}).get('target_type'))
+            text='默认技能资格（只读；不代表已经允许输入）\n'+'；'.join([
+                '已学：'+status('learned','已学习','未学习'),
+                '被动属性：'+status('passive','被动','主动'),
+                '冷却：'+status('cooldown_active','冷却中','就绪'),
+                '可用性：'+status('usable','可用','不可用'),
+                '资源：'+status('power_ok','足够','不足'),
+                '单位范围适用性：'+str(range_state)+'（原始 '+str(raw)+'）',
+                '逐技能失控资格：'+status('loss_control_clear','无限制','受限')])
+            text+='\n可用／资源／范围／逐技能失控 UNKNOWN 按现有约束不否决；冷却、已学及被动属性未知不能确认为合格。'
+        notes=legacy_qualification_notes(row)
+        self.qualification_diagnostic.setText(text+('\n旧策略检查：'+'；'.join(notes) if notes else ''))
+
     def update_strategy_preview(self,row=None):
         if row is None: _,row=self.selected_row()
+        self.update_qualification_diagnostic(row)
         if self.selected and self.selected[0]=='优先级推荐':
             class_token=self.selected[1].split(':')[0] if isinstance(self.selected[1],str) else None
             scene=self.selected[2] if isinstance(self.selected[2],str) else None
@@ -1286,7 +1323,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             strategies[identity[0]]['conditions'][identity[1]]=value; self.save_strategies(strategies,selected,identity)
         mode,class_token=self._condition_context()
         self.inline_area.setWidget(InlineCondition(condition,commit,self.inline_area,
-            cdm_entries=self.cdm_condition_entries(),mode=mode,class_token=class_token))
+            cdm_entries=self.cdm_condition_entries(),mode=mode,class_token=class_token,parent_spell_id=row.get('spellID')))
     def clear_inline(self):
         old=self.inline_area.takeWidget()
         if old: old.deleteLater()
@@ -1339,7 +1376,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 if len(conditions)>=8: raise ValueError('条件组最多 8 条')
             elif len(strategies)>=8: raise ValueError('最多 8 组策略')
             mode_name,class_token=self._condition_context()
-            dialog=ConditionDialog(self,cdm_entries=self.cdm_condition_entries(),mode=mode_name,class_token=class_token)
+            dialog=ConditionDialog(self,cdm_entries=self.cdm_condition_entries(),mode=mode_name,class_token=class_token,parent_spell_id=row.get('spellID'))
             if dialog.exec()!=dialog.DialogCode.Accepted: return
             if mode is None:
                 condition_index=len(conditions)+1; conditions[condition_index]=dialog.result_condition; condition_path=(si,condition_index)
@@ -1354,7 +1391,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             strategies=copy.deepcopy(row.get('strategies') or {}); condition=strategies[chosen[0]]['conditions'][chosen[1]]
             if not isinstance(condition,dict) or condition.get('kind') not in KINDS: raise ValueError('未知或旧版条件仅保留，不能在此编辑。')
             mode_name,class_token=self._condition_context()
-            dialog=ConditionDialog(self,condition,cdm_entries=self.cdm_condition_entries(),mode=mode_name,class_token=class_token)
+            dialog=ConditionDialog(self,condition,cdm_entries=self.cdm_condition_entries(),mode=mode_name,class_token=class_token,parent_spell_id=row.get('spellID'))
             if dialog.exec()!=dialog.DialogCode.Accepted: return
             strategies[chosen[0]]['conditions'][chosen[1]]=dialog.result_condition; self.save_strategies(strategies,tuple(path),tuple(chosen))
         except (ValueError,TypeError,KeyError) as exc: QMessageBox.warning(self,'无法编辑条件',str(exc))
