@@ -61,7 +61,10 @@ def _receipt_basis_text(receipt):
 
 class Workbench(ProjectTransferActions,QMainWindow):
     def __init__(self,root,observe=True):
-        super().__init__(); self.root=Path(root); self.workspace=Workspace(self.root/'workspace.json')
+        super().__init__(); self._exit_requested=False;self.tray_controller=None
+        from .application_icon import application_icon
+        self.setWindowIcon(application_icon())
+        self.root=Path(root); self.workspace=Workspace(self.root/'workspace.json')
         self.issue_collector=IssueCollector(self.root/'issues'/'issues-v1.json')
         self.app_settings_store=AppSettingsStore(self.root/'app-settings.json'); self.app_settings=self.app_settings_store.load()
         self.current_class=None; self.historical_class=None; self.browse='自动'; self.plans=[]; self.selected=None; self.actions=[]; self.action_signature=None; self.history=[]; self.future=[]; self.latest_fields=None
@@ -140,12 +143,15 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.statusBar().showMessage('软件设置文件读取异常；本次使用安全默认值，保存设置后会重建',10000)
         app=QApplication.instance()
         if app: app.focusChanged.connect(self._focus_disarms)
+        if observe:self.collect_legacy_unknown()
         self.sync_dispatch_toggle()
         self.issue_timer=QTimer(self);self.issue_timer.timeout.connect(self.update_issue_count);self.issue_timer.start(1000)
         self.update_issue_count()
         if observe:
             import threading
             threading.Thread(target=self.issue_collector.import_logs,args=(self.root,),daemon=True).start()
+            from .tray import WorkbenchTray
+            self.tray_controller=WorkbenchTray(self)
 
     def _constrain_to_screen(self):
         app=QApplication.instance()
@@ -521,6 +527,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if token!=self.current_class:
             return {'status':'UNKNOWN','candidate':None,'rows':[],'reason':'运行职业与实时职业不一致'}
         runtime=copy.deepcopy(self.cast_history).state_for_rows(rows,now,token)
+        runtime['unconfirmed_spell_ids']=self.maintenance_journal.unconfirmed_spell_ids()
         runtime['priority_usage_counts']=dict(self.priority_usage_counts) if config else {}
         if config and self.dispatch_kind=='priority':
             runtime['group_consumed']=self.priority_group_consumed
@@ -613,7 +620,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
 
     def show_issues(self):
         from .issue_window import IssueWindow
-        IssueWindow(self.issue_collector,self.export_diagnostics,self).exec()
+        IssueWindow(self.issue_collector,self.export_diagnostics,self,review=self.review_unconfirmed_inputs).exec()
 
     def settle_rejected_interface(self,run,log,request_id,source):
         if (run.input_outcome!='INTERFACE_REJECTED_BEFORE_NATIVE_CALL'
@@ -626,6 +633,50 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.issue_collector.mark_resolved(request_id)
         run.attempted=False;run.phase='ARMED';run.reason='原生发送前拒绝；按配置问题处理，不计系统失败'
         return True
+
+    def defer_accepted_attempt(self,run,log,request_id,source,reason):
+        if (run.input_outcome!='INTERFACE_ACCEPTED_GAME_PENDING' or run.input_outcome_persisted is not True
+                or run.persistence_failure or not log):return False
+        receipt=self.maintenance_receipt if source=='maintenance' else self.priority_receipt
+        evidence=receipt.diagnostic_fields()
+        if not log.write(source+'_attempt_unconfirmed',request_id=request_id,spellID=run.attempted_spell_id,
+                reason=str(reason),input_outcome=run.input_outcome,input_call_started=True,
+                **evidence,note='回执未知独立保留，不计成功、不推进；其他APL条目继续，同技能等待核查'):return False
+        try:return self.maintenance_journal.defer_unconfirmed(request_id,reason,evidence)
+        except Exception:return False
+
+    def collect_legacy_unknown(self):
+        snapshot=self.maintenance_journal.snapshot()
+        if snapshot.get('state')!='INPUT_UNKNOWN' or snapshot.get('input_outcome')!='INTERFACE_ACCEPTED_GAME_PENDING':return
+        lease=MaintenanceLease()
+        if not lease.acquire():return
+        try:
+            request=snapshot.get('request_id');log=self._session_log(self.root/'priority-audit')
+            reason='升级后保留旧未确认尝试；不占用全局运行槽，不认定成功'
+            if log.write('priority_attempt_unconfirmed',request_id=request,spellID=snapshot.get('spellID'),reason=reason):
+                self.maintenance_journal.defer_unconfirmed(request,reason,{'basis':'PERSISTED_ACCEPTED_INPUT_FROM_PREVIOUS_RUN'})
+        except (OSError,ValueError,TypeError):
+            self.issue_collector.ingest({'event':'review_persistence_error','reason':'旧未知记录转存失败；原保护保留'})
+        finally:lease.close()
+
+    def review_unconfirmed_inputs(self):
+        try:records=self.maintenance_journal.unconfirmed()
+        except ValueError:
+            QMessageBox.warning(self,'记录不可读取','未确认输入记录损坏，保留系统保护');return
+        if not records:
+            QMessageBox.information(self,'未确认输入','没有独立待核查记录');return
+        choices=[str(r['spellID'])+' · '+r['request_id'] for r in records]
+        choice,ok=QInputDialog.getItem(self,'核查未确认输入','选择已人工核查、允许重新参与的技能；不记作成功',choices,0,False)
+        if not ok:return
+        record=records[choices.index(choice)]
+        if QMessageBox.question(self,'确认核查','确认已检查游戏状态及按键释放，允许该技能重新参与？旧结果仍记录为未知。')!=QMessageBox.StandardButton.Yes:return
+        log=self._session_log(self.root/'priority-audit')
+        if not log.write('unconfirmed_input_reviewed',request_id=record['request_id'],spellID=record['spellID']):return
+        try:acknowledged=self.maintenance_journal.acknowledge_unconfirmed(record['request_id'])
+        except (OSError,ValueError):acknowledged=False
+        if not acknowledged:
+            QMessageBox.warning(self,'核查保存失败','未解除该技能限制，原记录保留')
+        self.update_issue_count()
 
     def open_log_directory(self):
         directory=self.root/'logs'; directory.mkdir(parents=True,exist_ok=True)
@@ -715,6 +766,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
     def _build(self):
         file=self.menuBar().addMenu('文件'); self._action(file,'导入 Tk 工作区',self.import_workspace); self._action(file,'从游戏目录发现并导入 TEF_DB',self.import_original); self._action(file,'导入原版 TEF 配置…',self.import_tef); self._action(file,'设置游戏目录',self.choose_game_root)
         file.addSeparator(); self._action(file,'软件设置…',self.show_software_settings)
+        self._action(file,'退出TEK Next Qt',self.request_exit)
         self._action(file,'打开日志目录',self.open_log_directory); self._action(file,'导出诊断包…',self.export_diagnostics); self._action(file,'清理过期日志…',self.clear_expired_logs)
         self._action(file,'核查并解除旧锁定…',self.clear_maintenance_lock)
         self._action(file,'导入方案包',self.import_pack); self._action(file,'导出全部方案',self.export_pack); self._action(file,'导出当前方案',self.export_one)
@@ -1312,6 +1364,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             class_token=self.selected[1].split(':')[0] if isinstance(self.selected[1],str) else None
             scene=self.selected[2] if isinstance(self.selected[2],str) else None
             now=time.monotonic(); runtime=self.cast_history.state_for_rows(self.selected[3],now,class_token)
+            runtime['unconfirmed_spell_ids']=self.maintenance_journal.unconfirmed_spell_ids()
             runtime['priority_usage_counts']=self.selected_priority_usage()
             active_apl=(self.dispatch_kind=='priority'
                 and isinstance(self.priority_config,tuple) and len(self.priority_config)>=3
@@ -1342,6 +1395,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.strategy_preview.setText('策略条件预览：请选择条目'); return
         mode,class_token=self._condition_context()
         now=time.monotonic(); runtime=self.cast_history.state_for_rows({1:row},now,class_token)
+        runtime['unconfirmed_spell_ids']=self.maintenance_journal.unconfirmed_spell_ids()
         result,reason=preview_row(row,self.latest_fields,now,mode=mode,
             runtime_state=runtime)
         if mode=='maintenance' and class_token not in MAINTENANCE_SUPPORTED_CLASSES:
@@ -2086,13 +2140,27 @@ class Workbench(ProjectTransferActions,QMainWindow):
                  if isinstance(key,str) and key.split(':',1)[0]==class_token and isinstance(profile,dict)
                  and profile.get(scene)==rows]
         return len(matches)==1
-    def retry_unconfirmed_dispatch(self,reason,event_sequence=None):
+    def retry_unconfirmed_dispatch(self,reason,event_sequence=None,*,allow_review=False):
         kind='list' if self.dispatch_kind=='sequence' else 'priority'
         if self.settle_rejected_interface(self.priority_run,self.priority_audit,self.priority_request_id,kind):
             self.priority_input_sent=False;self.priority_receipt=ReceiptMatcher()
             self.priority_request_id=uuid.uuid4().hex;self.priority_retry_at=time.monotonic()+DISPATCH_FAILURE_RETRY_SECONDS
             label=self.sequence_status if kind=='list' else self.priority_status
             label.setText('配置阻断：接口明确未调用原生发送；问题已收集，不推进步骤，不消耗系统失败预算')
+            self.sync_dispatch_toggle();return True
+        if allow_review and self.defer_accepted_attempt(self.priority_run,self.priority_audit,self.priority_request_id,kind,reason):
+            self.priority_input_sent=False;self.priority_receipt=ReceiptMatcher()
+            if self.priority_group_run is not None:
+                self.priority_group_run.pause('本步结果未知；组未完成，未结算父额度')
+                self.review_group_runs=getattr(self,'review_group_runs',{})
+                self.review_group_runs[self.priority_request_id]=self.priority_group_run
+                self.priority_group_run=None;self.priority_group_index=None;self.priority_group_step_index=None
+            self.priority_run=SingleAttempt();self.priority_pending_trigger=None
+            self.priority_request_id=uuid.uuid4().hex;self.priority_retry_at=time.monotonic()+DISPATCH_FAILURE_RETRY_SECONDS
+            self.priority_receipt_epoch=None;self.priority_receipt_state=None
+            if kind=='priority' and self.priority_config:self.priority_run.arm_priority(self.priority_config[2],self.priority_config[0])
+            label=self.sequence_status if kind=='list' else self.priority_status
+            label.setText('回执未知已独立收集；运行意图保持，其他APL条目继续；相同技能待核查，不计成功')
             self.sync_dispatch_toggle();return True
         if not self.priority_run.external_call_started and self.maintenance_journal.exists():
             if self.priority_audit:
@@ -2258,7 +2326,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         now=time.monotonic(); attempt=self.priority_receipt.pending
         if fields is None: fields=self.latest_fields
         if self.priority_receipt.state=='AMBIGUOUS':
-            self.retry_unconfirmed_dispatch('施法回执无法关联：'+str(self.priority_receipt.failure_code)+'；'+self.priority_receipt.reason+'；保留待核查记录',event_sequence)
+            self.retry_unconfirmed_dispatch('施法回执无法关联：'+str(self.priority_receipt.failure_code)+'；'+self.priority_receipt.reason+'；保留待核查记录',event_sequence,allow_review=True)
             return
         if isinstance(fields,dict) and fields.get('施法')!=0:
             status='游戏仍报告施法中或施法状态未知；等待当前施法结束'
@@ -2277,7 +2345,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 else: self.priority_status.setText('优先级派发：'+status)
                 return
             reason='750 毫秒未观察到起手，但不能安全确认无起手：'+(block or '重试准备失败')
-            self.retry_unconfirmed_dispatch(reason,event_sequence)
+            self.retry_unconfirmed_dispatch(reason,event_sequence,allow_review=True)
         else:
             status='已发送；等待公开施法起手或成功／失败回执'
             if self.dispatch_kind=='sequence': self.sequence_status.setText('列表循环：'+status)
@@ -2416,6 +2484,11 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 if self.maintenance_receipt.state=='PENDING':
                     self.maintenance_status.setText('增益维护：已发送；等待匹配的施法回执或唯一同技能公开失败终态')
                     self.sync_dispatch_toggle(); return
+                if self.defer_accepted_attempt(self.maintenance_run,self.maintenance_audit,self.maintenance_request_id,'maintenance',self.maintenance_receipt.reason):
+                    self.maintenance_input_sent=False;self.maintenance_receipt=ReceiptMatcher();self.maintenance_run=SingleAttempt()
+                    self.maintenance_run.arm(configured_maintenance(self.maintenance_config),'MAGE')
+                    self.maintenance_request_id=uuid.uuid4().hex;self.maintenance_retry_at=time.monotonic()+DISPATCH_FAILURE_RETRY_SECONDS
+                    self.maintenance_status.setText('回执未知已收集；继续评估其他增益，相同技能待核查');return
                 self.maintenance_active=False; self.maintenance_input_sent=False
                 self.maintenance_status.setText('增益维护已锁定：回执无法安全关联：'+self.maintenance_receipt.reason+'；持久锁保留')
                 self.sync_dispatch_toggle(); return
@@ -2460,6 +2533,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 spellID=self.maintenance_run.attempted_spell_id)
         try:
             runtime=self.cast_history.state_for_rows(self.maintenance_run.rows,time.monotonic(),'MAGE')
+            runtime['unconfirmed_spell_ids']=self.maintenance_journal.unconfirmed_spell_ids()
             result,reason=attempt_once(self.maintenance_run,fields,actions,time.monotonic(),self.protection,self._latest_observation,time.monotonic,audit,runtime_state=runtime,before_send=before_send,after_input_call=after_input_call)
         except Exception as exc:
             if self.maintenance_run.attempted and not self.maintenance_run.external_call_started:
@@ -2668,11 +2742,13 @@ class Workbench(ProjectTransferActions,QMainWindow):
             class_token=self.priority_config[0] if self.priority_config else None
             namespace=(class_token,self.priority_config[1],'apl') if self.priority_config else None
             runtime=self.cast_history.state_for_rows(self.priority_config[2],observed_at,class_token) if self.priority_config else {}
+            runtime['unconfirmed_spell_ids']=self.maintenance_journal.unconfirmed_spell_ids()
             runtime['group_consumed']=self.priority_group_consumed
             observe_priority_edges(self.priority_config[2] if self.priority_config else {},fields,
                                    observed_at,self.priority_trigger_policy,runtime,namespace)
             if self.priority_group_run is not None:
                 group_runtime=self.cast_history.state_for_rows(self.priority_group_run.rows,observed_at,class_token)
+                group_runtime['unconfirmed_spell_ids']=self.maintenance_journal.unconfirmed_spell_ids()
                 self.priority_group_run.observe_edges(fields,observed_at,group_runtime)
         if self.priority_run.phase=='LOCKED' and self.priority_input_sent:
             event_state=fields.get('施法事件观察') if isinstance(fields,dict) else None
@@ -2800,7 +2876,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                         event_state.get('序号') if isinstance(event_state,dict) else None,fields)
                 else:
                     self.retry_unconfirmed_dispatch(self.priority_receipt.reason,
-                        event_state.get('序号') if isinstance(event_state,dict) else None)
+                        event_state.get('序号') if isinstance(event_state,dict) else None,allow_review=True)
             else:
                 self.wait_or_retry_unconfirmed_dispatch(fields=fields)
             return
@@ -2856,6 +2932,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             class_token=self.priority_config[0]
             namespace=(class_token,self.priority_config[1],'apl')
             runtime=self.cast_history.state_for_rows(priority_rows,now,class_token)
+            runtime['unconfirmed_spell_ids']=self.maintenance_journal.unconfirmed_spell_ids()
             runtime['priority_usage_counts']=dict(self.priority_usage_counts)
             runtime['group_consumed']=self.priority_group_consumed
             if self.priority_group_run is None:
@@ -2883,6 +2960,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if self.priority_group_run is not None:
                 group_rows=self.priority_group_run.rows
                 group_runtime=self.cast_history.state_for_rows(group_rows,now,class_token)
+                group_runtime['unconfirmed_spell_ids']=self.maintenance_journal.unconfirmed_spell_ids()
                 group_runtime['priority_usage_counts']=self.priority_group_run.usage_counts()
                 adopted_before=self.priority_group_run.adopted_success_count
                 failed_before=self.priority_group_run.adopted_failure_count
@@ -2900,6 +2978,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                         self.stop_priority(self.priority_run.reason)
                         self.priority_status.setText('优先级技能组已停止：'+self.priority_run.reason); return
                     runtime=self.cast_history.state_for_rows(candidate['dispatch_rows'],now,class_token)
+                    runtime['unconfirmed_spell_ids']=self.maintenance_journal.unconfirmed_spell_ids()
                     runtime['priority_usage_counts']=self.priority_group_run.usage_counts()
                 elif group_status in ('COMPLETED','NO_CANDIDATE'):
                     terminal=self.priority_group_run.last_group_terminal
@@ -2935,6 +3014,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                     if not self.priority_run.arm_priority(priority_rows,self.priority_config[0]):
                         self.stop_priority(self.priority_run.reason); return
                     runtime=self.cast_history.state_for_rows(priority_rows,now,class_token)
+                    runtime['unconfirmed_spell_ids']=self.maintenance_journal.unconfirmed_spell_ids()
                     runtime['priority_usage_counts']=dict(self.priority_usage_counts)
                     runtime['group_consumed']=self.priority_group_consumed
                 elif group_status=='STOPPED':
@@ -3025,6 +3105,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             observed_at=time.monotonic()
             class_token=self.priority_config[0] if self.priority_config else None
             runtime=self.cast_history.state_for_rows(self.sequence_run.rows or {},observed_at,class_token)
+            runtime['unconfirmed_spell_ids']=self.maintenance_journal.unconfirmed_spell_ids()
             self.sequence_run.observe_edges(fields,observed_at,runtime)
         if self.priority_run.phase=='LOCKED' and self.priority_input_sent:
             event_state=fields.get('施法事件观察') if isinstance(fields,dict) else None
@@ -3089,7 +3170,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                         event_state.get('序号') if isinstance(event_state,dict) else None,fields)
                 else:
                     self.retry_unconfirmed_dispatch(self.priority_receipt.reason,
-                        event_state.get('序号') if isinstance(event_state,dict) else None)
+                        event_state.get('序号') if isinstance(event_state,dict) else None,allow_review=True)
             else:
                 self.wait_or_retry_unconfirmed_dispatch(fields=fields)
             return
@@ -3113,6 +3194,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.stop_priority('审计日志不可用'); self.sequence_status.setText('列表循环已停止：审计日志不可用'); return
         class_token=self.priority_config[0] if self.priority_config else None
         now=time.monotonic(); runtime=self.cast_history.state_for_rows(self.sequence_run.rows,now,class_token)
+        runtime['unconfirmed_spell_ids']=self.maintenance_journal.unconfirmed_spell_ids()
         runtime['priority_usage_counts']=self.sequence_run.usage_counts()
         if self.priority_run.phase!='ARMED':
             adopted_success_before=self.sequence_run.adopted_success_count
@@ -3228,6 +3310,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         now=time.monotonic()
         rows=config.get('rows') if isinstance(config,dict) else None
         runtime=self.cast_history.state_for_rows(rows,now,class_token) if isinstance(rows,dict) else {}
+        runtime['unconfirmed_spell_ids']=self.maintenance_journal.unconfirmed_spell_ids()
         report=trace_maintenance(config,class_token,fields,now,runtime_state=runtime)
         lines=['增益维护逐项只读诊断：'+report['reason']]
         control=fields.get('游戏派发控制') if isinstance(fields,dict) else None
@@ -3374,7 +3457,16 @@ class Workbench(ProjectTransferActions,QMainWindow):
         _,row=self.selected_row()
         if row: self.update_strategy_preview(row)
         self.sync_dispatch_toggle()
+    def request_exit(self):
+        self._exit_requested=True
+        accepted=self.close()
+        if not accepted:self._exit_requested=False;return False
+        app=QApplication.instance()
+        if self.tray_controller and app:app.quit()
+        return True
     def closeEvent(self,event):
+        if self.tray_controller is not None and not self._exit_requested:
+            self.tray_controller.hide_window();event.ignore();return
         if not self.guard(): event.ignore(); return
         if self.maintenance_active: self.stop_maintenance('工作台关闭')
         if self.priority_active or self.priority_run.phase=='ARMED': self.stop_priority('工作台关闭')
@@ -3395,4 +3487,5 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.hud_controller.save()
         self.settings.setValue('hud/mode',self.hud.display_mode); self.settings.setValue('hud/position',self.hud.pos()); self.settings.setValue('hud/mini',self.hud.mini); self.settings.setValue('hud/locked',self.hud.locked); self.settings.setValue('hud/scale',self.hud.scale); self.hud.close()
         self.settings.setValue('window/geometry',self.saveGeometry()); self.settings.setValue('window/splitter',self.split.saveState()); self.settings.sync()
+        if self.tray_controller:self.tray_controller.close()
         super().closeEvent(event)

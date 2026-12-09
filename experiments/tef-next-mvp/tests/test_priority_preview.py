@@ -612,3 +612,26 @@ def test_legacy_activity_condition_uses_public_cooldown_state():
     assert inactive_result['rows'][0]['result'] is True
     assert preview_priority(cooling,fields([spell(101,1,cooldown_ready=True)]),5.1)['status']=='NO_CANDIDATE'
     assert preview_priority(ready,fields([spell(101,1,cooldown_ready=False)]),5.1)['status']=='NO_CANDIDATE'
+
+
+def test_unconfirmed_exact_spell_does_not_stop_lower_apl_candidates():
+    rows={1:{'spellID':101},2:{'spellID':102}}
+    observed=fields([spell(101,1),spell(102,2)])
+    result=preview_priority(rows,observed,5.1,runtime_state={'unconfirmed_spell_ids':{101}})
+    assert result['candidate']['spellID']==102
+    assert result['rows'][0]['result'] is None and '未确认' in result['rows'][0]['reason']
+    assert rows[1]['spellID']==101 and 'enabled' not in rows[1]
+
+def test_group_containing_unconfirmed_step_does_not_consume_parent_or_block_lower_row():
+    rows={1:{'spellID':101,'group':{'name':'组','steps':{1:{'spellID':101},2:{'spellID':102}},'rounds':1}},2:{'spellID':103}}
+    observed=fields([spell(101,1),spell(102,2),spell(103,3)])
+    result=preview_priority(rows,observed,5.1,runtime_state={'unconfirmed_spell_ids':{102}})
+    assert result['candidate']['spellID']==103
+    assert not result['rows'][0].get('group_terminal')
+
+
+def test_list_unknown_input_does_not_skip_or_advance_step():
+    run=ListLoopRun();assert run.arm({1:{'spellID':101,'skipUnavailable':True},2:{'spellID':102}})
+    observed=fields([spell(101,1),spell(102,2)])
+    report=run.prepare(observed,observed['动作目录'],5.1,{'unconfirmed_spell_ids':{101}})
+    assert report['status']=='UNKNOWN' and run.index==1

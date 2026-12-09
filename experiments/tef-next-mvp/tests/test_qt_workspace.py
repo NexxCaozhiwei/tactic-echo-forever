@@ -158,6 +158,7 @@ def test_priority_success_receipt_reassesses_on_formal_sample_interval(app,tmp_p
         error=None; stopped=False
         def write(self,name,**data): return True
     class Journal:
+        def unconfirmed_spell_ids(self):return set()
         def resolve(self,*args): return True
         def exists(self): return False
     w=Workbench(tmp_path,observe=False)
@@ -194,6 +195,7 @@ def test_priority_ambiguous_receipt_logs_public_event_identity_without_resending
         def __init__(self): self.events=[]
         def write(self,name,**data): self.events.append((name,data)); return True
     class Journal:
+        def unconfirmed_spell_ids(self):return set()
         def exists(self): return True
     w=Workbench(tmp_path,observe=False)
     w.dispatch_kind='priority'; w.priority_active=True; w.priority_input_sent=True
@@ -229,6 +231,7 @@ def test_priority_ambiguous_result_never_retries_even_when_ap_is_idle(app,tmp_pa
         def __init__(self): self.events=[]
         def write(self,name,**data): self.events.append((name,data)); return True
     class Journal:
+        def unconfirmed_spell_ids(self):return set()
         def exists(self): return True
         def state(self): return 'INPUT_CALLING'
     rows={1:{'spellID':10157,'enabled':True}}
@@ -272,6 +275,7 @@ def test_priority_and_group_receipt_journal_failure_both_stop_before_progress(ap
         def write(self,name,**data): self.events.append((name,data)); return True
 
     class Journal:
+        def unconfirmed_spell_ids(self):return set()
         def __init__(self): self.resolve_calls=0
         def exists(self): return True
         def state(self): return 'INPUT_UNKNOWN'
@@ -327,6 +331,7 @@ def test_receipt_state_log_failure_keeps_apl_and_group_locked(app,tmp_path):
             return name!='priority_receipt_state'
 
     class Journal:
+        def unconfirmed_spell_ids(self):return set()
         def __init__(self): self.resolve_calls=0
         def exists(self): return True
         def state(self): return 'INPUT_UNKNOWN'
@@ -369,6 +374,7 @@ def test_priority_no_start_retry_requires_all_public_identity_checks(app,tmp_pat
         def __init__(self): self.events=[]
         def write(self,name,**data): self.events.append((name,data)); return True
     class Journal:
+        def unconfirmed_spell_ids(self):return set()
         def __init__(self): self.resolutions=[]
         def exists(self): return True
         def state(self): return 'INPUT_CALLING'
@@ -452,6 +458,7 @@ def test_priority_failed_terminal_without_start_retries_same_top_candidate(app,t
         def __init__(self): self.events=[]
         def write(self,name,**data): self.events.append((name,data)); return True
     class Journal:
+        def unconfirmed_spell_ids(self):return set()
         def __init__(self): self.resolutions=[]
         def resolve(self,request_id,status,receipt):
             self.resolutions.append((request_id,status,receipt)); return True
@@ -868,6 +875,7 @@ def test_list_loop_exact_success_receipt_advances_once_and_keeps_run_armed(app,t
         def __init__(self): self.events=[]
         def write(self,name,**data): self.events.append((name,data)); return True
     class Journal:
+        def unconfirmed_spell_ids(self):return set()
         def resolve(self,*args): return True
         def exists(self): return False
     w=Workbench(tmp_path,observe=False)
@@ -1397,6 +1405,7 @@ def test_qt_maintenance_remains_armed_until_exact_cast_receipt(app,tmp_path,monk
         def acquire(self): return True
         def close(self): pass
     class Journal:
+        def unconfirmed_spell_ids(self):return set()
         def __init__(self): self.active=None
         def exists(self): return self.active is not None
         def seal(self,decision,request_id=None): self.active=request_id or 'maintenance'; return True
@@ -1491,6 +1500,7 @@ def test_qt_priority_continues_only_after_exact_cast_terminal(app,tmp_path,monke
         def acquire(self): return True
         def close(self): pass
     class Journal:
+        def unconfirmed_spell_ids(self):return set()
         def __init__(self): self.active=None; self.resolved=[]
         def exists(self): return self.active is not None
         def seal(self,decision,request_id=None): self.active=request_id or 'maintenance'; return True
@@ -1551,6 +1561,7 @@ def test_qt_priority_unknown_input_result_stops_without_resend(app,tmp_path):
     from types import SimpleNamespace
     from maintenance_dispatch import SingleAttempt
     class Journal:
+        def unconfirmed_spell_ids(self):return set()
         def exists(self): return True
     class Audit:
         def __init__(self): self.events=[]
@@ -1595,6 +1606,7 @@ def test_qt_priority_executes_skill_group_steps_under_exact_receipts(app,tmp_pat
         def acquire(self): return True
         def close(self): pass
     class Journal:
+        def unconfirmed_spell_ids(self):return set()
         def __init__(self): self.active=None
         def exists(self): return self.active is not None
         def seal(self,decision,request_id=None): self.active=request_id or 'maintenance'; return True
@@ -1684,6 +1696,7 @@ def test_qt_priority_group_adopts_matching_cast_and_consumes_parent_trigger(app,
         def acquire(self): return True
         def close(self): pass
     class Journal:
+        def unconfirmed_spell_ids(self):return set()
         def __init__(self): self.active=None
         def exists(self): return self.active is not None
         def seal(self,decision,request_id=None): self.active=request_id or 'maintenance'; return True
@@ -1932,6 +1945,7 @@ def test_review_keeps_pending_listener_without_repeating_timeout(app,tmp_path):
     from receipt_matcher import Attempt
     w=Workbench(tmp_path,observe=False)
     class Journal:
+        def unconfirmed_spell_ids(self):return set()
         def exists(self): return True
     class Audit:
         def __init__(self): self.events=[]
@@ -2096,4 +2110,66 @@ def test_failed_native_rejection_settlement_preserves_pending_and_issue(app,tmp_
     assert not w.settle_rejected_interface(w.priority_run,log,'r','priority')
     assert w.maintenance_journal.exists()
     assert all(not i['resolved'] for i in w.issue_collector.snapshot()['issues'])
+    w.close()
+
+
+def test_unknown_receipt_keeps_apl_active_without_progress_or_repeating_spell(app,tmp_path):
+    from maintenance_journal import PendingJournal
+    from types import SimpleNamespace
+    from receipt_matcher import Attempt
+    import copy,time
+    w=Workbench(tmp_path,observe=False)
+    w.maintenance_journal=PendingJournal(tmp_path/'pending.json')
+    rows={1:{'spellID':2495},2:{'spellID':20925}}
+    w.priority_config=('PALADIN','single',rows);w.dispatch_kind='priority';w.priority_active=True
+    w.priority_request_id='r';w.priority_input_sent=True
+    w.priority_run.input_outcome='INTERFACE_ACCEPTED_GAME_PENDING';w.priority_run.input_outcome_persisted=True
+    w.priority_run.external_call_started=True;w.priority_run.attempted=True;w.priority_run.attempted_spell_id=2495
+    w.priority_audit=w._session_log(tmp_path/'priority-audit')
+    decision=SimpleNamespace(spell_id=2495,token=1,session=7,tick=10,observed_at=time.monotonic(),control_revision=1,row_index=1,source='priority',event_baseline=974)
+    assert w.maintenance_journal.seal(decision,'r') and w.maintenance_journal.mark_input_calling('r')
+    assert w.maintenance_journal.mark_input_outcome('r','INTERFACE_ACCEPTED_GAME_PENDING','input_sent')
+    assert w.priority_receipt.begin(Attempt('r',7,974,2495,time.monotonic()))
+    w.priority_receipt.observe(7,[{'sequence':975,'kind':9,'spellID':2495,'castToken':678}],True,True,2,975,
+        unstarted_terminal_allowed=False,observed_at=w.priority_receipt.pending.issued_at+.183)
+    assert w.priority_receipt.failure_code=='UNSTARTED_TERMINAL_UNATTRIBUTABLE'
+    before=copy.deepcopy(w.cast_history.__dict__)
+    assert w.retry_unconfirmed_dispatch('人工变化，失败没有起手身份',975,allow_review=True)
+    assert w.priority_active and not w.priority_input_sent and w.priority_run.phase=='ARMED'
+    assert not w.maintenance_journal.exists() and w.maintenance_journal.unconfirmed_spell_ids()=={2495}
+    assert before==w.cast_history.__dict__
+    assert not w.issue_collector.snapshot()['issues'][0]['resolved']
+    w.priority_active=False;w.close()
+
+
+@pytest.mark.parametrize('owner_available',[True,False])
+def test_legacy_unknown_migration_needs_exclusive_owner_and_preserves_unknown(app,tmp_path,monkeypatch,owner_available):
+    from maintenance_journal import PendingJournal
+    from types import SimpleNamespace
+    import qt_prototype.workbench as module
+    w=Workbench(tmp_path,observe=False);w.maintenance_journal=PendingJournal(tmp_path/'old.json')
+    decision=SimpleNamespace(spell_id=2495,token=1,session=7,tick=10,observed_at=1.,control_revision=1,row_index=1,source='priority',event_baseline=974)
+    assert w.maintenance_journal.seal(decision,'old') and w.maintenance_journal.mark_input_calling('old')
+    assert w.maintenance_journal.mark_input_outcome('old','INTERFACE_ACCEPTED_GAME_PENDING','input_sent')
+    monkeypatch.setattr(module,'MaintenanceLease',lambda:SimpleNamespace(acquire=lambda:owner_available,close=lambda:None))
+    w.collect_legacy_unknown()
+    assert w.maintenance_journal.exists() is (not owner_available)
+    assert bool(w.maintenance_journal.unconfirmed()) is owner_available
+    assert not w.priority_active and not w.maintenance_active
+    w.close()
+
+
+def test_legacy_review_write_exception_preserves_lock_and_does_not_crash(app,tmp_path,monkeypatch):
+    from maintenance_journal import PendingJournal
+    from types import SimpleNamespace
+    import qt_prototype.workbench as module
+    w=Workbench(tmp_path,observe=False);w.maintenance_journal=PendingJournal(tmp_path/'old.json')
+    d=SimpleNamespace(spell_id=2495,token=1,session=7,tick=10,observed_at=1.,control_revision=1,row_index=1,source='priority',event_baseline=974)
+    assert w.maintenance_journal.seal(d,'old') and w.maintenance_journal.mark_input_calling('old')
+    assert w.maintenance_journal.mark_input_outcome('old','INTERFACE_ACCEPTED_GAME_PENDING','input_sent')
+    monkeypatch.setattr(module,'MaintenanceLease',lambda:SimpleNamespace(acquire=lambda:True,close=lambda:None))
+    def fail(*args):raise OSError('模拟转存失败')
+    monkeypatch.setattr(w.maintenance_journal,'defer_unconfirmed',fail)
+    w.collect_legacy_unknown()
+    assert w.maintenance_journal.exists() and not w.maintenance_journal.unconfirmed()
     w.close()

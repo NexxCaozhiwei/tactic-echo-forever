@@ -5,13 +5,15 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog,QVBoxLayout,QHBoxLayout,QPushButton,QTableWidget,QTableWidgetItem,QPlainTextEdit,QLabel,QCheckBox,QMessageBox
 
 class IssueWindow(QDialog):
-    def __init__(self,collector,export,parent=None):
+    def __init__(self,collector,export,parent=None,review=None):
         super().__init__(parent);self.collector=collector;self.setWindowTitle('集中问题与Codex诊断');self.resize(1000,650)
         layout=QVBoxLayout(self)
         self.summary=QLabel();self.summary.setWordWrap(True);layout.addWidget(self.summary)
         bar=QHBoxLayout();self.show_archived=QCheckBox('显示已归档');self.show_archived.toggled.connect(self.refresh);bar.addWidget(self.show_archived)
         for title,callback in [('刷新',self.refresh),('归档选中诊断',self.archive),('导出Codex诊断包',export)]:
             b=QPushButton(title);b.clicked.connect(callback);bar.addWidget(b)
+        if review:
+            button=QPushButton("核查未确认输入");button.clicked.connect(review);bar.addWidget(button)
         layout.addLayout(bar)
         self.table=QTableWidget(0,7);self.table.setHorizontalHeaderLabels(['分类','等级','技能ID','次数','最近出现','状态','原因'])
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers);self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)

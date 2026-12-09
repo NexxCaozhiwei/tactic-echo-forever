@@ -105,6 +105,7 @@ class IssueCollector:
                 'AP_tick':event.get('ap_tick',event.get('tick')),'receipt_state':event.get('state',event.get('receipt')),
                 'first_seen':stamp,'last_seen':stamp,'occurrence_count':0,'log_record_count':0,'resolved':False,'archived':False,
                 'request_ids':[],'log_refs':[],'evidence':{}})
+            if request and request not in item['request_ids']:item['archived']=False
             item['first_seen']=min(item['first_seen'],stamp);item['last_seen']=max(item['last_seen'],stamp);item['occurrence_count']+=int(not request or request not in item['request_ids']);item['log_record_count']+=1
             item['request_id']=request or item.get('request_id')
             item['class']=context.get('class') or item.get('class');item['plan']=context.get('plan') or item.get('plan')

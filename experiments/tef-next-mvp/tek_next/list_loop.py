@@ -1,3 +1,4 @@
+from qualification_policy import row_has_unconfirmed_input
 """新版 TEK 固定列表循环执行状态机。
 
 使用能力表允许且经验证的 Format 10 状态来源和精确施法回执。技能组复用同一输入保护链；
@@ -582,6 +583,8 @@ class ListLoopRun:
         if sid in (5019, 6603, 75):
             return "UNKNOWN", "魔杖／自动攻击等持续动作的专用交接状态机尚未迁移", None
         state = self._state(fields, now, runtime_state)
+        if isinstance(state,dict) and row_has_unconfirmed_input(row,state.get('unconfirmed_spell_ids',())):
+            return 'UNKNOWN', '当前步骤有独立未确认输入；保留进度，其他模式不受全局暂停', None
         if state is None:
             return "UNKNOWN", "等待有效且新鲜的公开状态", None
         strategy, strategy_reason = evaluate_row(row, state)

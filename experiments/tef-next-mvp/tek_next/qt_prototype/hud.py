@@ -107,8 +107,8 @@ class ObservationHud(QWidget):
         short=format_hud_binding(self.binding)
         if not self.show_binding or not short:return None
         r=self.primary_rect();font=QFont('Microsoft YaHei UI',8);font.setBold(True);p.setFont(font)
-        width=min(r.width()-4,max(18,p.fontMetrics().horizontalAdvance(short)+8))
-        return short,QRectF(r.right()-width-2,r.y()+(12 if self.display_mode=='minimal' else 2),width,16)
+        width=min(r.width()-(14 if self.display_mode=='minimal' else 4),max(18,p.fontMetrics().horizontalAdvance(short)+8))
+        return short,QRectF(r.left()+2,r.y()+2,width,16)
     def paintEvent(self,event):
         started=time.perf_counter();p=QPainter(self);p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.scale(self.scale,self.scale);p.translate(self.MARGIN,self.MARGIN)

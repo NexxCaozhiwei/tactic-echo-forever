@@ -103,3 +103,56 @@ def test_only_proven_native_rejection_can_be_settled_without_game_receipt(tmp_pa
         assert j.mark_input_outcome('request',outcome,'unsupported_key:TEST')
         assert j.resolve_rejected_before_native('request','unsupported_key:TEST') is (outcome=='INTERFACE_REJECTED_BEFORE_NATIVE_CALL')
         assert j.exists() is (outcome!='INTERFACE_REJECTED_BEFORE_NATIVE_CALL')
+
+
+def test_unknown_receipt_is_retained_without_global_lock_or_success(tmp_path):
+    j=PendingJournal(tmp_path/'pending.json')
+    assert j.seal(decision(),'old') and j.mark_input_calling('old')
+    assert j.mark_input_outcome('old','INTERFACE_ACCEPTED_GAME_PENDING','input_sent')
+    sid=j.snapshot()['spellID']
+    assert j.defer_unconfirmed('old','人工变化，没有匹配起手',{'receipt_failure_code':'UNSTARTED_TERMINAL_UNATTRIBUTABLE'})
+    assert not j.exists() and j.unconfirmed_spell_ids()=={sid}
+    assert j.unconfirmed()[0]['status']=='UNCONFIRMED'
+    assert not j.seal(decision(),'same-skill')
+    other=decision();other.spell_id=10220
+    assert j.seal(other,'next')
+    restored=PendingJournal(j.path)
+    assert restored.unconfirmed_spell_ids()=={sid}
+    assert restored.acknowledge_unconfirmed('old')
+    assert not restored.unconfirmed()
+    data=json.loads(j.path.read_text(encoding='utf8'))
+    assert data['history'][0]['status']=='REVIEWED_UNKNOWN'
+    assert data['active']['request_id']=='next'
+
+def test_review_storage_failure_and_interface_errors_keep_global_protection(tmp_path,monkeypatch):
+    for outcome in ('INTERFACE_PARTIAL_RESULT_UNKNOWN','INTERFACE_EXCEPTION_RESULT_UNKNOWN','INTERFACE_ACCEPTED_GAME_PENDING'):
+        j=PendingJournal(tmp_path/outcome)
+        assert j.seal(decision(),'r') and j.mark_input_calling('r')
+        assert j.mark_input_outcome('r',outcome,'test')
+        original=j.path.read_bytes()
+        monkeypatch.setattr(j,'_replace',lambda data:False)
+        assert not j.defer_unconfirmed('r','未知',{})
+        assert j.exists() and j.path.read_bytes()==original
+
+def test_unconfirmed_records_survive_normal_history_rotation(tmp_path):
+    import maintenance_journal as module
+    j=PendingJournal(tmp_path/'pending.json')
+    assert j.seal(decision(),'old') and j.mark_input_calling('old')
+    assert j.mark_input_outcome('old','INTERFACE_ACCEPTED_GAME_PENDING','input_sent')
+    assert j.defer_unconfirmed('old','未知',{})
+    data=j._read()
+    history=[data['active']]+[{'status':'SUCCEEDED','request_id':str(i)} for i in range(module.MAX_HISTORY+2)]
+    kept=j._bounded_history(history)
+    assert kept[0]['request_id']=='old' and len(kept)==module.MAX_HISTORY+1
+
+
+def test_clearing_another_lock_does_not_erase_independent_unknown_records(tmp_path):
+    j=PendingJournal(tmp_path/'pending.json')
+    assert j.seal(decision(),'old') and j.mark_input_calling('old')
+    assert j.mark_input_outcome('old','INTERFACE_ACCEPTED_GAME_PENDING','sent')
+    assert j.defer_unconfirmed('old','未知',{})
+    other=decision();other.spell_id=10220
+    assert j.seal(other,'new') and j.mark_input_calling('new')
+    assert j.clear()
+    assert j.path.exists() and j.unconfirmed()[0]['request_id']=='old'
+    assert j.snapshot()['state']=='CLEAR'

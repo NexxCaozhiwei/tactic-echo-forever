@@ -16,7 +16,7 @@ try {
     $env:PYTHONPATH=$previousPythonPath
 }
 if ($LASTEXITCODE -ne 0) { throw 'Qt 回归失败。' }
-& $python -m PyInstaller --noconfirm --clean --onedir --windowed --name TEK-Next-Qt-Workbench --hidden-import windows_capture --hidden-import windows_capture.windows_capture --distpath $output --workpath (Join-Path $build 'work') --specpath $build --paths $repo --paths (Join-Path $lab 'tek_next') --paths (Join-Path $lab 'tek_lab') (Join-Path $lab 'tek_next/qt_workbench.py')
+& $python -m PyInstaller --noconfirm --clean --onedir --windowed --icon (Join-Path $repo 'tek/assets/tray-frieren.ico') --add-data "$(Join-Path $repo 'tek/assets/tray-frieren.ico');tek/assets" --add-data "$(Join-Path $repo 'tek/assets/tray-frieren.png');tek/assets" --name TEK-Next-Qt-Workbench --hidden-import windows_capture --hidden-import windows_capture.windows_capture --distpath $output --workpath (Join-Path $build 'work') --specpath $build --paths $repo --paths (Join-Path $lab 'tek_next') --paths (Join-Path $lab 'tek_lab') (Join-Path $lab 'tek_next/qt_workbench.py')
 if ($LASTEXITCODE -ne 0) { throw 'Qt 工作台构建失败。' }
 $exe=Join-Path $output 'TEK-Next-Qt-Workbench/TEK-Next-Qt-Workbench.exe'
 $cascSource=Join-Path $repo 'build/casc-console-v1.0.240'

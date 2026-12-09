@@ -1,5 +1,7 @@
 # 单槽持久尝试生命周期分析
 
+> 本文记录上一轮停止点。用户随后明确取消未知回执的全局暂停；最新独立未知记录实现及边界见[未确认回执继续说明](UNCONFIRMED_REVIEW_CONTINUATION_2026-12-09.md)。本文“未实施”指当时基线，不代表最新源码。
+
 ## 当前事实
 
 `maintenance_journal.PendingJournal` 是实验桌面的单个权威在途记录，不是原版 `Runtime` 的完整替代。`dispatch_records.py` 负责先审计后持久提交，`receipt_matcher.py` 关联公开事件，Qt协调入口负责进度和历史。原版通过游戏内请求、施法起手和事件身份维护因果；桌面AP没有回传桌面 `request_id`，不可假定相同技能就属于同一次尝试。

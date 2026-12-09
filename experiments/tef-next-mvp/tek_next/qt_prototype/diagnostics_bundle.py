@@ -72,6 +72,7 @@ def runtime_diagnostic_snapshot(workbench):
                            if isinstance(fields, dict) and isinstance(fields.get("采集帧身份"), dict) else None),
                  "帧序号": (fields.get("采集帧身份", {}).get("tick")
                            if isinstance(fields, dict) and isinstance(fields.get("采集帧身份"), dict) else None)},
+        "未确认输入记录": unconfirmed_input_snapshot(workbench),
         "问题收集": workbench.issue_collector.snapshot() if hasattr(workbench,"issue_collector") else {},
         "输入保护": protection_state,
         "待处理尝试阶段": getattr(getattr(workbench, "maintenance_journal", None), "state", lambda: "未知")(),
@@ -178,3 +179,10 @@ def cleanup_old_logs(root, retention_days, now=None):
         except OSError:
             errors.append(path)
     return removed, errors
+
+
+def unconfirmed_input_snapshot(workbench):
+    try:
+        reader=getattr(getattr(workbench,'maintenance_journal',None),'unconfirmed',None)
+        return reader() if callable(reader) else []
+    except (ValueError,OSError):return {'state':'UNREADABLE'}

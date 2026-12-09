@@ -73,3 +73,16 @@ def target_mode_decision(raw_mode, fields):
 def passive_qualification_passes(value):
     """仅公开明确被动才否决；未知不等于主动。"""
     return value is not True
+
+
+def row_has_unconfirmed_input(row, blocked):
+    """未知输入只限制相同精确技能及包含它的组，不改变策略真假。"""
+    if blocked is None:return True
+    if not isinstance(row,dict):return False
+    if row.get('spellID') in blocked:return True
+    group=row.get('group')
+    if isinstance(group,dict):
+        steps=group.get('steps',{})
+        values=steps.values() if isinstance(steps,dict) else steps if isinstance(steps,list) else ()
+        return any(isinstance(step,dict) and step.get('spellID') in blocked for step in values)
+    return False
