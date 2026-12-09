@@ -27,24 +27,35 @@ def cache_png_path(cache: Path, file_data_id: int, file_hashes: dict[int, str] |
 
 
 def read_resource_index(cache: Path, identity: tuple[str, str] | None) -> dict[int, str]:
+    return read_resource_index_report(cache, identity)[0]
+
+
+def read_resource_index_report(cache: Path, identity: tuple[str, str] | None) -> tuple[dict[int, str], str]:
+    """返回(索引, 状态)。状态区分“本来就没有缓存”和“有映射但索引坏了”，后者是图标永久未知的根因。"""
     path = cache / "resource-index.json"
-    if not identity or not path.is_file() or path.stat().st_size > 5_000_000:
-        return {}
+    if not identity:
+        return {}, "missing"
+    if not path.is_file():
+        return {}, "missing"
+    if path.stat().st_size > 5_000_000:
+        return {}, "corrupt"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        if (not isinstance(data, dict) or data.get("schemaVersion") != 1
-                or data.get("product") != identity[0] or data.get("build") != identity[1]
-                or not isinstance(data.get("fileHashes"), dict) or len(data["fileHashes"]) > 100_000):
-            return {}
+        if not isinstance(data, dict) or data.get("schemaVersion") != 1:
+            return {}, "corrupt"
+        if data.get("product") != identity[0] or data.get("build") != identity[1]:
+            return {}, "mismatch"
+        if not isinstance(data.get("fileHashes"), dict) or len(data["fileHashes"]) > 100_000:
+            return {}, "corrupt"
         result = {}
         for key, digest in data["fileHashes"].items():
             if (isinstance(key, str) and key.isdecimal() and _positive_id(int(key))
                     and isinstance(digest, str) and len(digest) == 64
                     and all(char in "0123456789abcdef" for char in digest)):
                 result[int(key)] = digest
-        return result
+        return result, "ok"
     except (OSError, ValueError, TypeError, RecursionError):
-        return {}
+        return {}, "corrupt"
 
 
 def _write_resource_index(cache: Path, identity: tuple[str, str], file_hashes: dict[int, str]) -> None:
@@ -265,7 +276,12 @@ class CascResourceService(QObject):
         if self.job is not None:
             raise RuntimeError("已有资源同步任务正在运行")
         self.job = _CascSyncJob(Path(tool), Path(storage), identity, Path(cache), entries, file_hashes, self.signals)
-        self.pool.start(self.job)
+        try:
+            self.pool.start(self.job)
+        except (RuntimeError, TypeError, ValueError) as exc:
+            # 线程池拒绝启动时必须释放占位，否则后续同步永久被“已有任务”阻断。
+            self.job = None
+            raise RuntimeError(f"无法启动资源同步任务：{exc}") from exc
 
     def cancel(self) -> None:
         if self.job:

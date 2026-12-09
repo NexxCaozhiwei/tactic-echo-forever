@@ -536,8 +536,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 runtime['priority_group_index']=self.priority_group_index
         if runner is not None: runtime['priority_usage_counts']=runner.usage_counts()
         identity=(token,scene,kind,fields.get('目标代次'),fields.get('采集帧身份'))
+        # 末位 True 表示 runtime 由本帧单独构造，HUD 直接读取，不再复制一份。
         return self.hud_recommendation.refresh(fields,now,identity,rows,runtime,
-            self.priority_trigger_policy,(token,scene,'apl'),runner)
+            self.priority_trigger_policy,(token,scene,'apl'),runner,True)
 
     def save_hud_mode(self,mode):
         self.settings.setValue('hud/mode',mode); self.settings.sync()
@@ -2154,10 +2155,12 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if allow_review and self.defer_accepted_attempt(self.priority_run,self.priority_audit,self.priority_request_id,kind,reason):
             self.priority_input_sent=False;self.priority_receipt=ReceiptMatcher()
             if self.priority_group_run is not None:
-                self.priority_group_run.pause('本步结果未知；组未完成，未结算父额度')
-                self.review_group_runs=getattr(self,'review_group_runs',{})
-                self.review_group_runs[self.priority_request_id]=self.priority_group_run
-                self.priority_group_run=None;self.priority_group_index=None;self.priority_group_step_index=None
+                # 组从头重来：保留组运行对象，每战斗额度与触发记忆随对象留存；
+                # 只清步骤进度，避免新建对象把额度清零后超发。
+                if self.priority_group_run.restart_group('本步结果未知；组从头重来，不结算父额度'):
+                    self.priority_group_step_index=None
+                else:
+                    self.priority_group_run=None;self.priority_group_index=None;self.priority_group_step_index=None
             self.priority_run=SingleAttempt();self.priority_pending_trigger=None
             self.priority_request_id=uuid.uuid4().hex;self.priority_retry_at=time.monotonic()+DISPATCH_FAILURE_RETRY_SECONDS
             self.priority_receipt_epoch=None;self.priority_receipt_state=None
@@ -3467,7 +3470,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
             ok,reason=self.protection.stop()
             if not ok: QMessageBox.warning(self,'输入保护尚未停止',reason); event.ignore(); return
         if self.maintenance_lease: self.maintenance_lease.close()
-        if not self.assets.close(): self.statusBar().showMessage('资源任务仍在运行，请稍后关闭。',5000); event.ignore(); return
+        if not self.assets.close():
+            if self.resource_progress:
+                self.resource_progress.hide(); self.resource_progress.deleteLater(); self.resource_progress=None
+            self.statusBar().showMessage('资源任务仍在运行，请稍后关闭。',5000); event.ignore(); return
         self.timer.stop()
         self.hud_visibility_timer.stop()
         self.performance_timer.stop(); self.performance.sample_process()

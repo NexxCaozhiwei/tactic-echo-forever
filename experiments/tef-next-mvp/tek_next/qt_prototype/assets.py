@@ -11,7 +11,7 @@ from PySide6.QtGui import QColor, QIcon, QImage, QImageReader, QPainter, QPixmap
 from asset_manifest import discover_probe_data, discover_probe_manifests, discover_spellbook_snapshots, read_manifest
 from blp_poc import convert_blp
 from diagnostics import SessionLog
-from .casc_resources import CascResourceService, cache_png_path, read_resource_index
+from .casc_resources import CascResourceService, cache_png_path, read_resource_index_report
 
 # wowdev 公共名称表：interface/glues/charactercreate/ui-charactercreate-classes.blp。
 CLASS_ATLAS_ID=131146
@@ -41,7 +41,7 @@ class AssetService(QObject):
     def __init__(self,root,parent=None):
         super().__init__(parent)
         self.resource_audit=SessionLog(Path(root)/'resource-audit',max_bytes=2*1024*1024)
-        self._manifest_loads=0;self._queued_sync_tool=None
+        self._manifest_loads=0;self._queued_sync_tool=None;self._sync_active=False
         self.base_cache=Path(root)/'resource-cache'
         if Path(root).name=='TEKNextQtWorkspace':
             repository=next((p.parent for p in Path(sys.executable).parents if p.name=='dist'),None) if getattr(sys,'frozen',False) else Path(__file__).resolve().parents[4]
@@ -50,13 +50,19 @@ class AssetService(QObject):
                 if not shared.exists() and self.base_cache.exists(): shutil.copytree(self.base_cache,shared)
                 self.base_cache=shared
         self.cache=self.base_cache/'unverified'; self.mapping={}; self.generation=0; self.pending=set(); self.missing=set()
+        self.resource_index_status='missing'; self._index_warned=False
         self.game_root=None; self.local_identity=None; self.manifest_identity=None; self.manifest=None; self.manifest_entries=[]; self.file_hashes={}; self.spellbook_catalogs=[]; self.performance_snapshots=[]
         self.pool=QThreadPool(self); self.pool.setMaxThreadCount(1); self.signals=_Signals(self)
         self.signals.finished.connect(self._finished); self.signals.failed.connect(self._job_failed)
         self.casc=CascResourceService(self.pool,self); self.casc.progress.connect(self.sync_progress); self.casc.finished.connect(self._sync_finished); self.casc.failed.connect(self._sync_failed)
+    def _start_job(self,kind,fn,args):
+        """线程池启动失败也必须走统一失败路径，否则加载计数会永久粘住。"""
+        try:self.pool.start(_Job(kind,fn,args,self.signals));return True
+        except (RuntimeError,TypeError,ValueError,OSError) as exc:
+            self._job_failed(kind,str(exc));return False
     def load_manifest(self,path):
-        self._manifest_loads+=1;self.pool.start(_Job('manifest',_load_manifest,(path,),self.signals))
-    def convert(self,path,file_id): self.pool.start(_Job('convert',convert_blp,(path,self.cache,file_id),self.signals))
+        self._manifest_loads+=1;self._start_job('manifest',_load_manifest,(path,))
+    def convert(self,path,file_id): self._start_job('convert',convert_blp,(path,self.cache,file_id))
     @staticmethod
     def _read_client_identity(root):
         root=Path(root) if root else None
@@ -148,7 +154,11 @@ class AssetService(QObject):
     def _apply_identity(self,identity):
         self.cache=self.base_cache/(identity[0]+'/'+identity[1] if identity and identity[1] else identity[0]+'/unverified' if identity else 'unverified')
         self.cache.mkdir(parents=True,exist_ok=True)
-        self.file_hashes=read_resource_index(self.cache,identity)
+        self.file_hashes,self.resource_index_status=read_resource_index_report(self.cache,identity)
+        if self.resource_index_status=='ok': self._index_warned=False
+        elif self.resource_index_status!='missing':
+            # 索引存在但读不出（版本不符或内容损坏）时不静默：这是整批图标变成 ? 的根因。
+            self.resource_audit.write('resource_index_unusable',status=self.resource_index_status,cache=str(self.cache))
         self.generation+=1; self.pending.clear(); self.missing.clear()
         self.changed.emit()
     def set_game_root(self,root):
@@ -163,14 +173,14 @@ class AssetService(QObject):
     def load_probe_data(self):
         if not self.game_root: return False
         self._manifest_loads+=1
-        self.pool.start(_Job('probe_data',discover_probe_data,(self.game_root,),self.signals)); return True
+        self._start_job('probe_data',discover_probe_data,(self.game_root,)); return True
     def load_spellbook_snapshots(self):
         if not self.game_root: self.spellbooks_ready.emit([]); return False
-        self.pool.start(_Job('spellbooks',discover_spellbook_snapshots,(self.game_root,),self.signals)); return True
+        self._start_job('spellbooks',discover_spellbook_snapshots,(self.game_root,)); return True
     def load_probe_manifest_from_game(self):
         if not self.game_root: return False
         self._manifest_loads+=1
-        self.pool.start(_Job('probe_manifests',discover_probe_manifests,(self.game_root,),self.signals)); return True
+        self._start_job('probe_manifests',discover_probe_manifests,(self.game_root,)); return True
     def _manifest_load_finished(self,success):
         self._manifest_loads=max(0,self._manifest_loads-1)
         if not success and self._queued_sync_tool:
@@ -184,13 +194,14 @@ class AssetService(QObject):
         if kind in ('manifest','probe_manifests','probe_data'):self._manifest_load_finished(False)
         self.failed.emit(reason)
     def _sync_failed(self,reason):
+        self._sync_active=False
         self.resource_audit.write('resource_sync_error',reason=reason)
         self.failed.emit(reason);self.sync_failed.emit(reason)
     def sync_resources(self,tool):
         if not self.game_root or not self.local_identity or self.local_identity[0]!='wowf' or not self.local_identity[1]:
             raise ValueError('请先设置并验证 Forever 游戏目录及 Build。')
         if self.casc.job is not None:raise RuntimeError('已有资源同步任务正在运行')
-        self._queued_sync_tool=str(tool)
+        self._queued_sync_tool=str(tool);self._sync_active=True
         if not self._manifest_loads:self.load_probe_data()
         self.resource_audit.write('resource_sync_waiting_manifest',pending_loads=self._manifest_loads)
         self.sync_progress.emit('等待目录',0,0,'刷新本插件资源目录后自动同步缺失图标')
@@ -204,29 +215,30 @@ class AssetService(QObject):
         self.casc.start(tool,storage,self.local_identity,self.cache,entries,self.file_hashes)
     def cancel_sync(self):
         queued=self._queued_sync_tool is not None
+        active=self._sync_active
         self._queued_sync_tool=None;self.casc.cancel()
-        if queued and self.casc.job is None:
+        # 排队阶段或任务占位已释放但未给出终结结果时，这里补一个终止结果，
+        # 否则进度窗口会一直停在“正在同步”且无法再次发起同步。
+        if (queued or active) and self.casc.job is None:
             self._sync_finished({'identity':list(self.local_identity or ()),'cache':str(self.cache.resolve()),'cancelled':True,'requested':0,'converted':0,'failed':{},'fileHashes':dict(self.file_hashes)})
-        return queued
+        return queued or active
     def _finished(self,kind,result):
         try:self._apply_finished(kind,result)
-        except (OSError,ValueError,TypeError,RuntimeError) as exc:self._job_failed(kind,str(exc))
+        except Exception as exc:self._job_failed(kind,str(exc) or type(exc).__name__)
     def _apply_finished(self,kind,result):
         if kind=='probe_data':
             candidates=result if isinstance(result,list) else []
             self.spellbook_catalogs=[{"snapshot":item["snapshot"],"modified":item.get("modified",0)}
                 for item in candidates if isinstance(item,dict) and isinstance(item.get("snapshot"),dict)]
             self.spellbooks_ready.emit(self.spellbook_catalogs)
-            self._apply_probe_candidates(candidates)
-            self._manifest_load_finished(self.manifest is not None)
+            self._manifest_load_finished(self._apply_probe_candidates(candidates))
             return
         if kind=='spellbooks':
             self.spellbook_catalogs=result if isinstance(result,list) else []
             self.spellbooks_ready.emit(self.spellbook_catalogs); return
         if kind=='probe_manifests':
             candidates=result if isinstance(result,list) else []
-            self._apply_probe_candidates(candidates)
-            self._manifest_load_finished(self.manifest is not None)
+            self._manifest_load_finished(self._apply_probe_candidates(candidates))
             return
         if kind=='icon':
             key,image=result; self.pending.discard(key)
@@ -236,34 +248,51 @@ class AssetService(QObject):
         if kind=='manifest':
             path=None
             if isinstance(result,tuple): path,result=result
-            self._apply_manifest_result(path,result)
-            self._manifest_load_finished(self.manifest is not None); return
+            self._manifest_load_finished(self._apply_manifest_result(path,result)); return
+        if kind=='convert':
+            # 本地单张 BLP 转换只写入缓存，成功后必须刷新一次世代，否则界面不会重新取图。
+            self.resource_audit.write('resource_convert_finished',result=str(result)[:200])
+            self.generation+=1; self.changed.emit(); return
     def _apply_probe_candidates(self,candidates):
+        """返回是否真的应用了与当前客户端一致的清单，空结果不算成功。"""
         self.performance_snapshots=[{"modified":entry.get("modified",0),"path":entry.get("path"),"snapshot":entry.get("performance")}
             for entry in candidates if isinstance(entry,dict) and isinstance(entry.get("performance"),dict)]
         self.performance_ready.emit(self.performance_snapshots)
         compatible=[]
         for candidate in candidates:
             manifest=candidate.get('manifest') if isinstance(candidate,dict) else None
-            client=manifest.get('client') if isinstance(manifest,dict) else None
-            identity=(str(client['product']).lower(),str(client['build'])) if isinstance(client,dict) else None
+            identity=self._client_identity_of(manifest)
             if identity and self.local_identity and identity==self.local_identity: compatible.append(candidate)
         if compatible:
-            compatible.sort(key=lambda item:item.get('modified',0),reverse=True)
-            chosen=compatible[0]; self._apply_manifest_result(chosen['path'],chosen['manifest'])
-        elif candidates and self.local_identity and any(item.get('manifest') for item in candidates):
+            compatible.sort(key=lambda item:item.get('modified',0) if isinstance(item.get('modified'),(int,float)) else 0,reverse=True)
+            chosen=compatible[0]
+            return bool(self._apply_manifest_result(chosen.get('path'),chosen.get('manifest')))
+        elif candidates and self.local_identity and any(isinstance(item,dict) and item.get('manifest') for item in candidates):
             self.failed.emit('已找到本插件资源清单，但产品或 Build 与当前 Forever 客户端不一致。')
+        return False
+    @staticmethod
+    def _client_identity_of(manifest):
+        """清单 client 字段缺 build/product 时按无身份处理，不让 KeyError 打断加载计数。"""
+        client=manifest.get('client') if isinstance(manifest,dict) else None
+        if not isinstance(client,dict): return None
+        product,build=client.get('product'),client.get('build')
+        if product is None or build is None: return None
+        return str(product).lower(),str(build)
     def _apply_manifest_result(self,path,result):
-        identity=result.get('client') if isinstance(result,dict) else None
-        manifest_identity=(str(identity['product']).lower(),str(identity['build'])) if isinstance(identity,dict) else None
+        """返回是否应用了清单；身份不符或结果为空都返回 False。"""
+        if not isinstance(result,dict):
+            self.failed.emit('资源清单内容无效，已停止使用该清单。');return False
+        identity=self._client_identity_of(result)
+        manifest_identity=identity
         if manifest_identity and self.local_identity and manifest_identity!=self.local_identity:
             self.mapping={}; self.manifest=None; self.manifest_entries=[]; self.manifest_identity=manifest_identity
             self._apply_identity(self.local_identity)
             self.failed.emit('资源清单版本与所选游戏目录不一致，已停止使用该清单。')
-            return
+            return False
+        entries=[entry for entry in result.get('entries') or [] if isinstance(entry,dict)]
         self.manifest_identity=manifest_identity
         self._apply_identity(self.manifest_identity or self.local_identity)
-        mapping={}; self.manifest=result; self.manifest_entries=list(result.get('entries',[])) if isinstance(result,dict) else []
+        mapping={}; self.manifest=result; self.manifest_entries=entries
         # 图标身份随职业累积，与PNG内容缓存一起持久保存，当前公开清单更新同一身份。
         catalog_path=self.cache/'icon-mappings.json'
         previous=[]
@@ -280,16 +309,22 @@ class AssetService(QObject):
         temporary.write_text(json.dumps({'client':list(manifest_identity or self.local_identity or ()), 'entries':self.manifest_entries},ensure_ascii=False),encoding='utf8')
         os.replace(temporary,catalog_path)
         for entry in self.manifest_entries:
-            if entry.get('quality')=='PUBLIC' and entry.get('fileDataID'):
-                if entry.get('category')=='cdm':
-                    key=('cdm',entry.get('cdmCategory'),entry['objectID'],entry.get('spellID'))
-                else: key=(entry['category'],entry['objectID'])
-                if key in mapping and mapping[key]!=entry['fileDataID']: mapping[key]=None
-                else: mapping[key]=entry['fileDataID']
+            data_id=entry.get('fileDataID');category=entry.get('category');object_id=entry.get('objectID')
+            if entry.get('quality')!='PUBLIC' or not data_id or not category or object_id is None: continue
+            key=('cdm',entry.get('cdmCategory'),object_id,entry.get('spellID')) if category=='cdm' else (category,object_id)
+            if key in mapping and mapping[key]!=data_id: mapping[key]=None
+            else: mapping[key]=data_id
         self.mapping=mapping
+        # 有映射却读不出哈希索引（版本不符或内容损坏）时图标文件名无法定位，
+        # 界面只会长期显示 ?；这里给一次审计诊断，但不弹错误——全新缓存本来就没有索引。
+        if mapping and not self.file_hashes and self.resource_index_status in ('corrupt','mismatch') and not self._index_warned:
+            self._index_warned=True
+            self.resource_audit.write('resource_index_missing_for_mapping',status=self.resource_index_status,entries=len(mapping))
         if path: self.manifest_loaded.emit(path)
         self.generation+=1; self.missing.clear(); self.changed.emit()
+        return True
     def _sync_finished(self,result):
+        self._sync_active=False
         if (not isinstance(result,dict) or result.get('identity')!=list(self.local_identity or ())
                 or result.get('cache')!=str(self.cache.resolve())):
             self.resource_audit.write('resource_sync_stale',reason='同步完成时产品、Build或缓存已变化，不应用旧任务结果')
@@ -307,7 +342,8 @@ class AssetService(QObject):
         pix=QPixmapCache.find(key)
         if pix is None:
             if file_id and key not in self.pending and key not in self.missing:
-                self.pending.add(key); self.pool.start(_Job('icon',_read_icon,(image_path,key),self.signals))
+                self.pending.add(key)
+                if not self._start_job('icon',_read_icon,(image_path,key)): self.pending.discard(key)
             placeholder=f'tefqt:placeholder:{self.cache}'; pix=QPixmapCache.find(placeholder)
             if pix is None:
                 pix=QPixmap(32,32); pix.fill(QColor('#e5ebf2'))
@@ -329,7 +365,13 @@ class AssetService(QObject):
                                 round(atlas.width()/4),round(atlas.height()/4)))
 
     def close(self):
+        queued=self._queued_sync_tool is not None
+        active=self._sync_active
         self._queued_sync_tool=None
+        # 关闭时取消同步也必须留下审计：否则用户只看到窗口关不掉，原因无从追溯。
+        if queued or active:
+            self._sync_active=False
+            self.resource_audit.write('resource_sync_cancel_on_close',queued=queued,active=active)
         if self.casc.job: self.casc.cancel()
         return self.pool.waitForDone(3000)
 

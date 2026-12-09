@@ -83,3 +83,73 @@ def test_invalid_dedupe_schema_is_a_diagnostic_error_not_a_startup_crash(tmp_pat
     c=IssueCollector(path)
     assert c.error and c.ingest(failure())
     assert path.read_text(encoding='utf8')==original
+
+def test_collector_faults_never_escape_to_runtime_chain(tmp_path):
+    c=IssueCollector(tmp_path/'issues.json')
+    # 事件含不可序列化结构：内部 TypeError 被拦下，运行链路不受影响。
+    assert c.ingest({**failure(),'spellID':{1,2}}) is False
+    assert c.faults==1
+    # 结清与归档入口的异常同样不外逸。
+    def boom(*args,**kwargs):raise TypeError('坏记录')
+    c._mark_resolved=boom; c.mark_resolved('r'); assert c.faults==2
+    c._archive=boom; assert c.archive('x') is False and c.faults==3
+    # 写盘序列化失败只降级为内存诊断，不抛异常。
+    broken=IssueCollector(tmp_path/'broken.json')
+    broken.data['issues']['坏记录']={'bad':{1,2}}
+    assert broken._flush() is False and broken.error
+    assert broken.ingest(failure()) is True
+    assert broken.snapshot()['storage_error']
+    # 正常库继续可用：坏数据只影响它自己的库。
+    assert c.ingest(failure()) is True
+    assert c.counts()==(1,1)
+
+
+def test_capacity_rolls_oldest_issue_into_archive_instead_of_refusing(tmp_path,monkeypatch):
+    """到达上限后继续记录新问题：最旧的一条转存独立归档，而不是拒绝新记录。"""
+    import issue_collector as module
+    monkeypatch.setattr(module,'MAX_ISSUES',3)
+    c=IssueCollector(tmp_path/'issues.json')
+    for i in range(5):
+        assert c.ingest({**failure(f'r{i}'),'reason':f'第{i}种未知回执'}),i
+    assert len(c.data['issues'])==3
+    archived=[json.loads(line) for line in c.archive_path.read_text(encoding='utf8').splitlines() if line.strip()]
+    assert len(archived)==2 and c.capacity()['rolled_out']==2
+    assert c.capacity()['issues_limit']==3 and c.capacity()['archive_error'] is None
+    assert all(item['issue_id'] for item in archived)
+    assert c.snapshot()['capacity']['rolled_out']==2
+
+def test_user_archived_items_are_rolled_out_before_unarchived(tmp_path,monkeypatch):
+    """用户已归档的条目优先滚出归档文件，把在线名额让给仍未处理的问题。"""
+    import issue_collector as module
+    monkeypatch.setattr(module,'MAX_ISSUES',2)
+    c=IssueCollector(tmp_path/'issues.json')
+    assert c.ingest({**failure('a'),'reason':'原因甲','time_utc':'2026-12-09T01:00:00Z'})
+    assert c.ingest({**failure('b'),'reason':'原因乙','time_utc':'2026-12-09T02:00:00Z'})
+    first=min(c.data['issues'].values(),key=lambda i:i['last_seen'])
+    assert c.archive(first['issue_id'])
+    assert c.ingest({**failure('c'),'reason':'原因丙','time_utc':'2026-12-09T03:00:00Z'})
+    rolled=[json.loads(line) for line in c.archive_path.read_text(encoding='utf8').splitlines() if line.strip()]
+    assert [item['issue_id'] for item in rolled]==[first['issue_id']]
+    assert first['issue_id'] not in c.data['issues']
+
+def test_event_identities_roll_when_seen_capacity_is_reached(tmp_path,monkeypatch):
+    """事件身份到达上限后按加入顺序滚动，同一问题仍能累计新事件。"""
+    import issue_collector as module
+    monkeypatch.setattr(module,'MAX_SEEN',2)
+    c=IssueCollector(tmp_path/'issues.json')
+    for i in range(4):
+        assert c.ingest({**failure(f'r{i}'),'time_utc':f'2026-12-09T01:0{i}:00Z'})
+    assert len(c.seen)==2 and len(c.data['seen'])==2
+    assert c.capacity()['trimmed_events']==2
+    assert c.counts()==(1,4)
+
+def test_archive_write_failure_refuses_the_new_record_instead_of_dropping_old(tmp_path,monkeypatch):
+    """归档写失败时不静默丢弃旧诊断，退回拒绝新记录的保守行为。"""
+    import issue_collector as module
+    monkeypatch.setattr(module,'MAX_ISSUES',1)
+    c=IssueCollector(tmp_path/'issues.json')
+    assert c.ingest({**failure('a'),'reason':'原因甲'})
+    monkeypatch.setattr(c,'_append_archive',lambda item:False)
+    assert c.ingest({**failure('b'),'reason':'原因乙'}) is False
+    assert len(c.data['issues'])==1 and c.snapshot()['truncated'] is True
+    assert not c.archive_path.exists()

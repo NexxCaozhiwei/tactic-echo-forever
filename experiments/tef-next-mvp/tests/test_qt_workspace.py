@@ -2142,6 +2142,38 @@ def test_unknown_receipt_keeps_apl_active_without_progress_or_repeating_spell(ap
     w.priority_active=False;w.close()
 
 
+def test_unknown_group_step_restarts_group_and_keeps_combat_quota(app,tmp_path):
+    from maintenance_journal import PendingJournal
+    from list_loop import ListLoopRun
+    from types import SimpleNamespace
+    import time
+    w=Workbench(tmp_path,observe=False)
+    w.maintenance_journal=PendingJournal(tmp_path/'pending.json')
+    group={'name':'G','rounds':1,'steps':{1:{'spellID':101,'usagePolicy':'combat'},
+        2:{'spellID':202,'usagePolicy':'combat'}},'maintain':False,'adoptCurrentCast':False,'exit':'next'}
+    rows={1:{'spellID':101,'group':group,'repeatCount':1,'usagePolicy':'always'}}
+    runner=ListLoopRun();assert runner.arm(rows,'none')
+    runner.group_run={**group,'parent_index':1,'round':1,'step_index':2,'step_successes':0,
+        'successful_steps':1,'target_generation':7,'event_sequence':974,'adopted_cast':None}
+    runner.combat_used.add(('group',1,1))
+    w.priority_active=True;w.dispatch_kind='priority';w.priority_request_id='r'
+    w.priority_config=('MAGE','single',rows)
+    w.priority_group_run=runner;w.priority_group_index=1;w.priority_group_step_index=2
+    w.priority_run.input_outcome='INTERFACE_ACCEPTED_GAME_PENDING';w.priority_run.input_outcome_persisted=True
+    w.priority_run.external_call_started=True;w.priority_run.attempted=True;w.priority_run.attempted_spell_id=202
+    w.priority_audit=w._session_log(tmp_path/'priority-audit')
+    decision=SimpleNamespace(spell_id=202,token=1,session=7,tick=10,observed_at=time.monotonic(),control_revision=1,row_index=1,source='priority',event_baseline=974)
+    assert w.maintenance_journal.seal(decision,'r') and w.maintenance_journal.mark_input_calling('r')
+    assert w.maintenance_journal.mark_input_outcome('r','INTERFACE_ACCEPTED_GAME_PENDING','input_sent')
+    assert w.retry_unconfirmed_dispatch('回执未知',975,allow_review=True)
+    assert w.priority_group_run is runner and runner.group_run['step_index']==1
+    assert runner.group_run['round']==1 and runner.group_run['successful_steps']==0
+    assert ('group',1,1) in runner.combat_used and runner.phase=='ARMED'
+    assert w.priority_group_index==1 and w.priority_group_step_index is None
+    assert w.priority_active and runner.last_group_terminal is None
+    w.priority_active=False;w.close()
+
+
 @pytest.mark.parametrize('owner_available',[True,False])
 def test_legacy_unknown_migration_needs_exclusive_owner_and_preserves_unknown(app,tmp_path,monkeypatch,owner_available):
     from maintenance_journal import PendingJournal

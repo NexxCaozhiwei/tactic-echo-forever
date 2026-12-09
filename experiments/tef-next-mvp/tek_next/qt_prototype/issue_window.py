@@ -22,7 +22,12 @@ class IssueWindow(QDialog):
     def refresh(self,*args):
         snapshot=self.collector.snapshot();self.rows=[i for i in snapshot['issues'] if self.show_archived.isChecked() or not i['archived']]
         count,total=self.collector.counts()
-        self.summary.setText(f'未归档警告／错误 {count} 类，累计 {total} 次；普通游戏失败及确认未发送为信息记录。归档不解除未确认输入。'+str(snapshot.get('storage_error') or '')+('已达收集容量上限，列表不是全部事件。' if snapshot.get('truncated') else ''))
+        capacity=snapshot.get('capacity') or {}
+        notice=''
+        if capacity.get('rolled_out'):notice+=f"已达收集容量上限，{capacity['rolled_out']} 类最旧问题已滚动归档，列表只显示在线条目。"
+        if capacity.get('trimmed_events'):notice+=f"已按最旧顺序裁剪 {capacity['trimmed_events']} 条事件身份用于去重。"
+        if capacity.get('archive_error'):notice+=str(capacity['archive_error'])
+        self.summary.setText(f'未归档警告／错误 {count} 类，累计 {total} 次；普通游戏失败及确认未发送为信息记录。归档不解除未确认输入。'+str(snapshot.get('storage_error') or '')+notice)
         self.table.setRowCount(len(self.rows))
         for index,item in enumerate(self.rows):
             values=[CATEGORY_NAMES.get(item['category'],item['category']),SEVERITY_NAMES.get(item['severity'],item['severity']),item.get('spellID'),item['occurrence_count'],item['last_seen'],

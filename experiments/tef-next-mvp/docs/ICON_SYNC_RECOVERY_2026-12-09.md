@@ -29,4 +29,17 @@
 
 已打开的旧程序需要再加载一次本插件快照或重启，才能重读外部更新的缓存索引。修复版同步入口会先刷新目录并记录完整任务结果；失败可重试，不使用其他职业、旧Build或猜测图标填充未知身份。
 
+## 2026-12-09 复核补修（P2）
+
+首轮修复只覆盖了主路径，复核后追加以下四处，仍是源码改动，未构建、未实机验收：
+
+| 文件／入口 | 实际问题 | 修复 |
+|---|---|---|
+| `project_transfer.py: sync_missing_resources` | 先调 `sync_resources` 再建进度窗口，首个“等待目录”进度到达时窗口还不存在，进度条停在 0% | 先建窗口并接管进度，再发起同步；失败则关闭窗口 |
+| `assets.py: close` | 关闭时取消同步却不写审计，用户只看到窗口关不掉 | 取消前记录 `resource_sync_cancel_on_close`（含排队/运行状态）；`workbench.closeEvent` 被拒时同时清理进度窗口 |
+| `casc_resources.py: read_resource_index` | 索引缺失、版本不符、内容损坏三种情况都静默返回空表，映射存在时整批图标永久显示 `?` | 新增 `read_resource_index_report` 返回 `ok/missing/mismatch/corrupt`；损坏或版本不符写入 `resource_index_unusable`，并在有映射无哈希时记录一次 `resource_index_missing_for_mapping` |
+| `assets.py: _apply_finished`／`icon` | 本地单张 BLP 转换结果没有分支，转换成功后界面不刷新；图标读取任务未走统一启动，线程池拒绝时缓存槽位永久占位 | 新增 `convert` 分支（记录审计并刷新世代）；图标任务改走 `_start_job`，启动失败即释放占位 |
+
+全新缓存本来就没有索引文件，属正常状态，此路径不报错也不弹窗，只留审计；只有索引损坏或版本不符才记录诊断。
+
 完整回归、构建及最新候选见[当前状态](CURRENT_STATUS.md)。

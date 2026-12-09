@@ -9,6 +9,9 @@ import threading
 import uuid
 
 AUDIT_DIRS=('priority-audit','list-audit','maintenance-audit')
+# 在线问题库有界滚动；超出上限的条目转存独立归档，不因容量上限停止记录新问题。
+MAX_ISSUES=1000
+MAX_SEEN=50000
 
 def utc():return datetime.now(timezone.utc).isoformat(timespec='milliseconds')
 
@@ -37,8 +40,13 @@ def classify_event(event):
     return None
 
 class IssueCollector:
+    """只做诊断副本：任何内部异常都在本层拦下，不外逸到运行链路。"""
     def __init__(self,path):
         self.path=Path(path);self.lock=threading.RLock();self.error=None
+        self.faults=0
+        # 滚动出在线库的问题完整追加到这个独立归档，权威运行记录不受影响。
+        self.archive_path=self.path.with_name(self.path.name+'.archive.jsonl')
+        self.archive_error=None
         self.data={'version':1,'resolution_basis_version':1,'issues':{},'seen':[],'resolved_requests':[],'truncated':False}
         if self.path.exists():
             try:
@@ -72,13 +80,58 @@ class IssueCollector:
             with temporary.open('x',encoding='utf-8') as stream:
                 json.dump(self.data,stream,ensure_ascii=False,separators=(',',':'));stream.flush();os.fsync(stream.fileno())
             os.replace(temporary,self.path);return True
-        except OSError:
+        except (OSError,TypeError,ValueError,UnicodeError):
             self.error='问题库写入失败；真实输入记录未修改'
             try:temporary.unlink(missing_ok=True)
             except OSError:pass
             return False
 
+    def _append_archive(self,item):
+        try:
+            self.archive_path.parent.mkdir(parents=True,exist_ok=True)
+            with self.archive_path.open('a',encoding='utf-8') as stream:
+                stream.write(json.dumps(item,ensure_ascii=False,separators=(',',':')))
+                stream.write('\n')
+                stream.flush();os.fsync(stream.fileno())
+        except (OSError,TypeError,ValueError,UnicodeError):
+            self.archive_error='问题归档写入失败；未丢弃任何诊断记录'
+            return False
+        self.archive_error=None
+        return True
+
+    def _roll_out_one(self):
+        """容量满时把最旧的问题转存归档让位；优先滚出用户已归档的条目。
+
+        归档写失败则不腾位，退回"拒绝新记录"的保守行为，绝不静默丢数据。
+        """
+        items=self.data['issues']
+        if not items:return False
+        victim=min(items.values(),key=lambda i:(not i['archived'],i['last_seen'],i['issue_id']))
+        if not self._append_archive(victim):return False
+        items.pop(victim['issue_id'],None)
+        self.data['rolled_out']=self.data.get('rolled_out',0)+1
+        self.data['truncated']=True
+        return True
+
+    def capacity(self):
+        """展示有界滚动状态，便于用户判断是否仍有新问题被记录。"""
+        try:
+            with self.lock:
+                return {'issues':len(self.data['issues']),'issues_limit':MAX_ISSUES,
+                        'event_identities':len(self.seen),'event_identities_limit':MAX_SEEN,
+                        'rolled_out':self.data.get('rolled_out',0),
+                        'trimmed_events':self.data.get('trimmed_events',0),
+                        'archived_file':str(self.archive_path),'archive_error':self.archive_error,
+                        'rolled':self.data.get('truncated',False)}
+        except Exception:
+            self.faults+=1;return {}
+
     def ingest(self,event,context=None,log_ref=None,persist=True):
+        try:return self._ingest(event,context,log_ref,persist)
+        except Exception:
+            self.faults+=1;return False
+
+    def _ingest(self,event,context=None,log_ref=None,persist=True):
         if not isinstance(event,dict):return False
         context=context or event.get('issue_context') or {}
         with self.lock:
@@ -95,9 +148,18 @@ class IssueCollector:
             event_key=event.get('issue_event_id') or hashlib.sha256(json.dumps(
                 [event.get('session_id'),event.get('time_utc'),event.get('event'),request,reason],ensure_ascii=False).encode()).hexdigest()
             if event_key in self.seen:return False
-            if len(self.seen)>=50000:self.data['truncated']=True;return False
+            if len(self.seen)>=MAX_SEEN:
+                # 事件身份按加入顺序滚动：最旧的身份让位给新事件，避免长期运行后停止收数。
+                drop=len(self.seen)-MAX_SEEN+1
+                stale=self.data['seen'][:drop]
+                if stale:
+                    self.data['seen']=self.data['seen'][drop:]
+                    for value in stale:self.seen.discard(value)
+                    self.data['trimmed_events']=self.data.get('trimmed_events',0)+len(stale)
             key=hashlib.sha256(json.dumps([category,event.get('spellID'),reason],ensure_ascii=False).encode()).hexdigest()[:24]
-            if key not in self.data['issues'] and len(self.data['issues'])>=1000:self.data['truncated']=True;return False
+            if key not in self.data['issues'] and len(self.data['issues'])>=MAX_ISSUES:
+                # 问题分类同样滚动：最旧（优先用户已归档）的一条转存独立归档，为新问题让位。
+                if not self._roll_out_one():self.data['truncated']=True;return False
             stamp=event.get('time_utc') or utc()
             item=self.data['issues'].setdefault(key,{'issue_id':key,'category':category,'severity':severity,
                 'reason':reason,'spellID':event.get('spellID'),'class':context.get('class'),'plan':context.get('plan'),
@@ -125,6 +187,10 @@ class IssueCollector:
 
     def mark_resolved(self,request_id):
         """由实际日志及输入记录结清成功后的协调层通知；日志本身不证明提交成功。"""
+        try:self._mark_resolved(request_id)
+        except Exception:self.faults+=1
+
+    def _mark_resolved(self,request_id):
         with self.lock:
             linked=[i for i in self.data['issues'].values() if request_id in i['request_ids']]
             if not linked:return
@@ -136,19 +202,34 @@ class IssueCollector:
             self._flush()
 
     def snapshot(self):
-        with self.lock:
-            issues=copy.deepcopy(list(self.data['issues'].values()))
-            return {'version':1,'issues':sorted(issues,key=lambda i:i['last_seen'],reverse=True),
-                    'storage_error':self.error,'truncated':self.data.get('truncated',False),
-                    'history_import':copy.deepcopy(self.data.get('history_import',{})),
+        try:
+            with self.lock:
+                issues=copy.deepcopy(list(self.data['issues'].values()))
+                return {'version':1,'issues':sorted(issues,key=lambda i:i['last_seen'],reverse=True),
+                        'storage_error':self.error,'truncated':self.data.get('truncated',False),
+                        'capacity':self.capacity(),
+                        'history_import':copy.deepcopy(self.data.get('history_import',{})),
+                        'scope':'仅诊断归档，不修改或结清待处理输入记录'}
+        except Exception:
+            self.faults+=1
+            return {'version':1,'issues':[],'storage_error':'问题库快照失败；本次仅作内存诊断',
+                    'truncated':False,'history_import':{},
                     'scope':'仅诊断归档，不修改或结清待处理输入记录'}
 
     def counts(self):
-        with self.lock:
-            items=[i for i in self.data['issues'].values() if not i['archived'] and i['severity']!='INFO']
-            return len(items),sum(i['occurrence_count'] for i in items)
+        try:
+            with self.lock:
+                items=[i for i in self.data['issues'].values() if not i['archived'] and i['severity']!='INFO']
+                return len(items),sum(i['occurrence_count'] for i in items)
+        except Exception:
+            self.faults+=1;return 0,0
 
     def archive(self,issue_id):
+        try:return self._archive(issue_id)
+        except Exception:
+            self.faults+=1;return False
+
+    def _archive(self,issue_id):
         with self.lock:
             item=self.data['issues'].get(issue_id)
             if not item:return False

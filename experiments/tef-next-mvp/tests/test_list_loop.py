@@ -539,6 +539,28 @@ def test_group_rebinds_each_step_to_the_current_cast_event_sequence():
     assert second["event_sequence"]==12
 
 
+def test_restart_group_keeps_every_combat_quota_and_only_resets_step_progress():
+    now=time.monotonic()
+    rows={1:{"spellID":101,"group":{"name":"G","rounds":2,"steps":{
+        1:{"spellID":101,"usagePolicy":"combat"},
+        2:{"spellID":202,"usagePolicy":"combat"}},
+        "maintain":False,"adoptCurrentCast":False,"exit":"next"}}}
+    run=ListLoopRun(); assert run.arm(rows,"none")
+    fields=frame(now,[action(101,1),action(202,2)],combat=1)
+    assert candidate(run,fields,now)["candidate"]["spellID"]==101
+    assert run.succeeded(1) and run.group_run["step_index"]==2
+    assert ("group",1,1) in run.combat_used
+    assert run.restart_group("本步结果未知") is True
+    assert run.group_run is not None and run.group_run["step_index"]==1
+    assert run.group_run["round"]==1 and run.group_run["step_successes"]==0
+    assert run.group_run["successful_steps"]==0
+    assert run.phase=="ARMED" and run.last_group_terminal is None
+    # 每战斗额度随组对象保留：已用完额度的首步被跳过，不重复派发。
+    assert ("group",1,1) in run.combat_used
+    assert run.usage_counts()=={1:1}
+    assert candidate(run,fields,now)["candidate"]["spellID"]==202
+
+
 def test_completed_group_count_requires_at_least_one_successful_cast():
     now=time.monotonic()
     rows={1:{"spellID":101,"group":{"name":"G","rounds":1,"steps":{

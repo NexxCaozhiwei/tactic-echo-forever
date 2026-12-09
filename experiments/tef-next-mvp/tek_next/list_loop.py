@@ -144,6 +144,36 @@ class ListLoopRun:
         self.reason = "方案已保存；运行意图暂停，等待继续"
         return True
 
+    def restart_group(self, reason="组从头重来"):
+        """组内步骤从头重来，但保留每战斗额度、触发额度与精确成功历史。
+
+        与 stop() 不同：不丢弃组运行对象，避免新建对象把 combat_used 等
+        额度状态与 trigger_policy 记忆一起清零后超发；只清掉步骤游标、
+        本次步骤计数与沿用施法绑定。父策略额度仍不结算。
+        """
+        group = self.group_run
+        steps = group.get("steps") if isinstance(group, dict) else None
+        if not isinstance(steps, dict) or not steps:
+            return False
+        first = next((index for index in sorted(steps)
+                      if isinstance(steps[index], dict)
+                      and steps[index].get("enabled", True) is not False), None)
+        if first is None:
+            return False
+        group["round"] = 1
+        group["step_index"] = first
+        group["step_successes"] = 0
+        group["successful_steps"] = 0
+        group["adopted_cast"] = None
+        group["target_generation"] = self.target_generation
+        group["event_sequence"] = self.event_sequence
+        self.step_successes = 0
+        self.candidate_trigger = None
+        self.phase = "ARMED"
+        self.session_review_required = False
+        self.reason = str(reason)
+        return True
+
     def reset(self, reason="用户重置运行进度"):
         rows = copy.deepcopy(self.rows)
         mode = self.loop_mode

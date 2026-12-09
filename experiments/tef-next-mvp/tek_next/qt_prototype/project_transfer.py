@@ -81,15 +81,20 @@ class ProjectTransferActions:
             QMessageBox.information(self,'需要 CASCConsole','请选择已验证的 CASCConsole 1.0.240。'); self.choose_casc_tool()
             tool=self.settings.value('assets/cascTool','')
         if not tool or not Path(tool).is_file(): return
+        from PySide6.QtCore import Qt
+        # 进度窗口必须先于 sync_resources 建立：sync_resources 会同步发出
+        # “等待目录”进度，窗口晚建会让首个进度被丢弃、进度条停在 0%。
+        progress=QProgressDialog('正在准备资源清单…','取消',0,100,self)
+        progress.setWindowTitle('本地资源同步')
+        progress.setWindowModality(Qt.WindowModality.NonModal)
+        progress.setAutoClose(False); progress.setAutoReset(False)
+        progress.canceled.connect(self.cancel_resource_sync)
+        self.resource_progress=progress
         try:
             self.assets.sync_resources(tool)
-            from PySide6.QtCore import Qt
-            self.resource_progress=QProgressDialog('正在准备资源清单…','取消',0,100,self)
-            self.resource_progress.setWindowTitle('本地资源同步')
-            self.resource_progress.setWindowModality(Qt.WindowModality.NonModal)
-            self.resource_progress.setAutoClose(False); self.resource_progress.setAutoReset(False)
-            self.resource_progress.canceled.connect(self.cancel_resource_sync); self.resource_progress.show()
+            progress.show()
         except (ValueError,OSError,RuntimeError) as exc:
+            self.resource_progress=None; progress.deleteLater()
             QMessageBox.warning(self,'无法同步资源',str(exc))
     def cancel_resource_sync(self):
         queued=self.assets.cancel_sync(); self.statusBar().showMessage('排队的资源同步已取消。' if queued else '正在取消资源同步…',5000)

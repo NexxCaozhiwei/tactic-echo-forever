@@ -157,3 +157,95 @@ def test_clearing_another_lock_does_not_erase_independent_unknown_records(tmp_pa
     assert j.clear()
     assert j.path.exists() and j.unconfirmed()[0]['request_id']=='old'
     assert j.snapshot()['state']=='CLEAR'
+
+
+def test_polling_does_not_reread_unchanged_journal_but_notices_external_change(tmp_path,monkeypatch):
+    """高频轮询只在文件变化时读盘；外部写入必须立即被看到，不能被缓存掩盖。"""
+    path=tmp_path/'pending.json'; j=PendingJournal(path)
+    assert j.seal(decision(),'poll-1') and j.mark_input_calling('poll-1')
+    reads=[]
+    original=Path.read_text
+    def counting(self,*args,**kwargs):
+        reads.append(str(self)); return original(self,*args,**kwargs)
+    monkeypatch.setattr(Path,'read_text',counting)
+    for _ in range(50):
+        assert j.exists() is True
+        assert j.state()=='INPUT_CALLING'
+        assert j.snapshot()['request_id']=='poll-1'
+    assert reads==[],'文件未变化时不应再次读盘解析'
+    # 外部进程改写记录：必须被下一次轮询发现
+    path.write_text(json.dumps({'version':2,'history':[],'active':None}),encoding='utf-8')
+    assert j.exists() is False and j.state()=='CLEAR' and len(reads)==1
+    # 本进程写入后同样立即生效，且不需要回读
+    assert j.seal(decision(),'poll-2') and j.mark_input_calling('poll-2')
+    sent=len(reads)
+    assert j.exists() is True and j.state()=='INPUT_CALLING'
+    assert len(reads)==sent,'本进程写入后不应回读自身写入'
+    assert j.clear() and j.exists() is False and not path.exists()
+
+
+def test_cache_age_is_bounded_even_when_metadata_is_unchanged(tmp_path,monkeypatch):
+    """元数据未变也有兜底复核，避免外部写入被长期漏看。"""
+    import maintenance_journal as module
+    j=PendingJournal(tmp_path/'pending.json')
+    assert j.seal(decision(),'age-1') and j.exists() is False
+    monkeypatch.setattr(module,'CACHE_MAX_AGE',0.0)
+    reads=[]
+    original=Path.read_text
+    def counting(self,*args,**kwargs):
+        reads.append(str(self)); return original(self,*args,**kwargs)
+    monkeypatch.setattr(Path,'read_text',counting)
+    assert j.state()=='PREPARED'
+    assert len(reads)==1,'超过兜底间隔必须重新解析'
+
+
+def _defer_unknowns(journal,count):
+    """连续制造 count 条未确认记录，全部走真实写入路径。"""
+    for index in range(count):
+        identifier=f'u{index}'
+        assert journal.seal(decision(),identifier)
+        assert journal.mark_input_calling(identifier)
+        assert journal.mark_input_outcome(identifier,'INTERFACE_ACCEPTED_GAME_PENDING','input_sent')
+        assert journal.defer_unconfirmed(identifier,'回执未知',{'basis':'test'})
+    return count
+
+
+def test_review_records_roll_to_separate_archive_and_stay_complete(tmp_path,monkeypatch):
+    """未确认记录超出在线上限后转存独立归档，在线账本保持有界且历史不丢失。"""
+    import maintenance_journal as module
+    monkeypatch.setattr(module,'MAX_LIVE_REVIEWS',2)
+    j=PendingJournal(tmp_path/'pending.json')
+    _defer_unknowns(j,5)
+    live=[r for r in j._read()['history'] if r['status']=='UNCONFIRMED']
+    assert len(live)==2
+    rolled=[json.loads(line) for line in j.archive_path.read_text(encoding='utf8').splitlines() if line.strip()]
+    assert [r['request_id'] for r in rolled]==['u0','u1']
+    assert len(j.unconfirmed())==5
+    assert set(j.unconfirmed_spell_ids())=={j.snapshot().get('spellID') or live[0]['spellID']}
+    capacity=j.capacity()
+    assert capacity['live_reviews_limit']==2 and capacity['archived_reviews']==2
+    assert capacity['archive_error'] is None and capacity['archive_path'].endswith('.reviews.jsonl')
+
+def test_archived_review_can_still_be_acknowledged(tmp_path,monkeypatch):
+    """已轮转到归档的未知记录仍可被人工标注已核查。"""
+    import maintenance_journal as module
+    monkeypatch.setattr(module,'MAX_LIVE_REVIEWS',1)
+    j=PendingJournal(tmp_path/'pending.json')
+    _defer_unknowns(j,3)
+    assert j.acknowledge_unconfirmed('u0')
+    rolled=[json.loads(line) for line in j.archive_path.read_text(encoding='utf8').splitlines() if line.strip()]
+    assert rolled[0]['status']=='REVIEWED_UNKNOWN'
+    assert [r['request_id'] for r in j.unconfirmed()]==['u1','u2']
+    assert j.capacity()['archived_reviews']==1
+
+def test_ledger_stays_bounded_while_review_archive_grows(tmp_path,monkeypatch):
+    """大量未确认记录只让归档变大，在线账本大小不随之增长。"""
+    import maintenance_journal as module
+    monkeypatch.setattr(module,'MAX_LIVE_REVIEWS',2)
+    j=PendingJournal(tmp_path/'pending.json')
+    _defer_unknowns(j,4)
+    small=j.path.stat().st_size
+    _defer_unknowns(j,40)
+    large=j.path.stat().st_size
+    assert large<small*3,'在线账本不应随未确认记录数量持续变大'
+    assert j.archive_path.stat().st_size>20*small/2

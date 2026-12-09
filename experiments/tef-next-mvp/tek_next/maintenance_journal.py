@@ -1,7 +1,9 @@
 """跨进程尝试记录；输入调用结果未知时要求人工核查后才能解除。"""
+import copy
 import json
 import os
 import tempfile
+import time
 import uuid
 from pathlib import Path
 
@@ -10,6 +12,12 @@ REVIEW_STAGES={'INPUT_CALLING','INPUT_UNKNOWN'}
 ACTIVE_STAGES={'PREPARED',*REVIEW_STAGES}
 KNOWN_STAGES={*ACTIVE_STAGES,'RESOLVED'}
 MAX_HISTORY=512
+# 未确认记录不受普通终态轮转影响，但全部留在在线账本里会让每次写入序列化整份历史。
+# 在线只保留最近这么多条，更早的完整追加到独立归档文件，绝不删除。
+MAX_LIVE_REVIEWS=64
+# 缓存只用于省掉重复读盘；即使文件元数据未变，也按此间隔重新解析一次，
+# 避免外部写入恰好落在同一时间戳刻度、相同大小且文件索引被复用时被长期漏看。
+CACHE_MAX_AGE=1.0
 INPUT_OUTCOMES={
     'INTERFACE_ACCEPTED_GAME_PENDING',
     'INTERFACE_PARTIAL_RESULT_UNKNOWN',
@@ -23,10 +31,37 @@ class PendingJournal:
         root=Path(os.environ.get('LOCALAPPDATA',str(Path.home()))) / 'TEKNextLab'
         self.path=Path(path) if path is not None else root/'maintenance-pending-v1.json'
         self.last_request_id=None
+        # 未确认记录独立归档：在线账本只保留最近若干条，其余完整追加到这里。
+        self.archive_path=self.path.with_name(self.path.name+'.reviews.jsonl')
+        self.archive_error=None
+        self._archive_key=None
+        self._archive_count=0
+        # 高频轮询只允许一次读盘：按 (mtime, 大小, 文件索引) 复用上次解析结果。
+        self._cache_key=None
+        self._cache_data=None
+        self._cache_unreadable=False
+        self._cache_at=0.0
 
-    def _read(self):
-        if not self.path.exists(): return {'version':2,'history':[],'active':None}
-        try: data=json.loads(self.path.read_text(encoding='utf-8'))
+    def _forget(self):
+        self._cache_key=None
+        self._cache_data=None
+        self._cache_unreadable=False
+        self._cache_at=0.0
+
+    def _remember(self,data):
+        """本进程写入后直接记住新内容，避免下一轮轮询重新解析。"""
+        try: stat=self.path.stat()
+        except OSError: self._forget(); return
+        self._cache_key=(stat.st_mtime_ns,stat.st_size,stat.st_ino)
+        self._cache_data=copy.deepcopy(data)
+        self._cache_unreadable=False
+        self._cache_at=time.monotonic()
+
+    def _parse(self):
+        try: text=self.path.read_text(encoding='utf-8')
+        except FileNotFoundError: return {'version':2,'history':[],'active':None}
+        except OSError: return None
+        try: data=json.loads(text)
         except Exception: return None
         if not isinstance(data,dict): return None
         # 旧版单记录无法说明输入函数是否调用，继续视为待核查。
@@ -49,10 +84,30 @@ class PendingJournal:
                     or record.get('input_outcome')!='INTERFACE_ACCEPTED_GAME_PENDING'):return None
         return data
 
+    def _data(self):
+        """只读视图：文件未变时复用缓存，调用方不得修改返回值。"""
+        try: stat=self.path.stat()
+        except OSError:
+            self._forget()
+            return {'version':2,'history':[],'active':None}
+        key=(stat.st_mtime_ns,stat.st_size,stat.st_ino)
+        if key==self._cache_key and time.monotonic()-self._cache_at<CACHE_MAX_AGE:
+            return None if self._cache_unreadable else self._cache_data
+        data=self._parse()
+        self._cache_key=key
+        self._cache_unreadable=data is None
+        self._cache_data=data
+        self._cache_at=time.monotonic()
+        return data
+
+    def _read(self):
+        """需要修改或据此写盘的调用方使用：返回可安全修改的副本。"""
+        data=self._data()
+        return None if data is None else copy.deepcopy(data)
+
     def state(self):
         """返回 CLEAR、PREPARED、INPUT_CALLING 或 UNREADABLE。"""
-        if not self.path.exists(): return 'CLEAR'
-        data=self._read()
+        data=self._data()
         if data is None: return 'UNREADABLE'
         active=data.get('active')
         if not isinstance(active,dict) or active.get('status')!='PENDING': return 'CLEAR'
@@ -61,8 +116,7 @@ class PendingJournal:
 
     def snapshot(self):
         """读取有限的待核查身份及接口结果，不返回按键或原始输入数据。"""
-        if not self.path.exists(): return {'state':'CLEAR'}
-        data=self._read()
+        data=self._data()
         if data is None: return {'state':'UNREADABLE'}
         active=data.get('active')
         if not isinstance(active,dict) or active.get('status')!='PENDING':
@@ -93,6 +147,7 @@ class PendingJournal:
                 json.dump(data,stream,ensure_ascii=False,allow_nan=False,separators=(',',':'))
                 stream.flush(); os.fsync(stream.fileno())
             os.replace(name,self.path)
+            self._remember(data)
             return True
         except Exception:
             try: os.unlink(name)
@@ -107,11 +162,13 @@ class PendingJournal:
             self.path.parent.mkdir(parents=True,exist_ok=True)
             try: fd=os.open(str(self.path),os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
             except FileExistsError: return False
+            fresh={'version':2,'history':[],'active':record}
             try:
                 with os.fdopen(fd,'w',encoding='utf-8') as stream:
-                    json.dump({'version':2,'history':[],'active':record},stream,ensure_ascii=False,allow_nan=False,separators=(',',':'))
+                    json.dump(fresh,stream,ensure_ascii=False,allow_nan=False,separators=(',',':'))
                     stream.flush(); os.fsync(stream.fileno())
             except Exception: return False
+            self._remember(fresh)
             self.last_request_id=identifier; return True
         data=self._read()
         if data is None: return False
@@ -220,22 +277,98 @@ class PendingJournal:
                     history.append(active)
                 return self._replace({'version':2,'history':self._bounded_history(history),'active':None})
         try: self.path.unlink()
-        except FileNotFoundError: return True
+        except FileNotFoundError: self._forget(); return True
         except OSError: return False
+        self._forget()
         return True
 
     @staticmethod
-    def _bounded_history(history):
-        # 未确认记录不受普通终态历史轮转影响，不能丢失其身份。
-        pending=[r for r in history if r.get('status')=='UNCONFIRMED']
-        settled=[r for r in history if r.get('status')!='UNCONFIRMED']
-        return pending+settled[-MAX_HISTORY:]
+    def _is_review(record):
+        return isinstance(record,dict) and record.get('status')=='UNCONFIRMED'
+
+    def _bounded_history(self,history):
+        """普通终态按 MAX_HISTORY 轮转；未确认记录在线只留最近 MAX_LIVE_REVIEWS 条。
+
+        更早的未确认记录不删除，而是完整追加到独立归档文件；归档写失败时把记录
+        留在在线账本内，宁可多写磁盘也不丢未确认事实。
+        """
+        history=[r for r in history if isinstance(r,dict)]
+        reviews=[r for r in history if self._is_review(r)]
+        settled=[r for r in history if not self._is_review(r)]
+        if len(reviews)>MAX_LIVE_REVIEWS:
+            overflow=reviews[:-MAX_LIVE_REVIEWS]
+            if self._spill_reviews(overflow):
+                reviews=reviews[-MAX_LIVE_REVIEWS:]
+        return reviews+settled[-MAX_HISTORY:]
+
+    def _spill_reviews(self,records):
+        if not records:return True
+        try:
+            self.archive_path.parent.mkdir(parents=True,exist_ok=True)
+            with self.archive_path.open('a',encoding='utf-8') as stream:
+                for record in records:
+                    stream.write(json.dumps(record,ensure_ascii=False,allow_nan=False,separators=(',',':')))
+                    stream.write('\n')
+                stream.flush();os.fsync(stream.fileno())
+        except (OSError,TypeError,ValueError) as exc:
+            self.archive_error=f'未确认记录归档写入失败：{type(exc).__name__}'
+            return False
+        self.archive_error=None
+        self._archive_key=None
+        return True
+
+    def archived_reviews(self):
+        """完整读回独立归档的未确认记录；仅供诊断展示，不参与任何资格。"""
+        records=[]
+        try:
+            if self.archive_path.exists():
+                for line in self.archive_path.read_text(encoding='utf-8').splitlines():
+                    if not line.strip():continue
+                    record=json.loads(line)
+                    if (not self._is_review(record) or type(record.get('spellID')) is not int
+                            or record['spellID']<=0 or not isinstance(record.get('request_id'),str)
+                            or not record['request_id']):
+                        continue
+                    records.append(record)
+        except (OSError,ValueError,TypeError):
+            self.archive_error='未确认记录归档不可读取'
+        return records
+
+    def _archived_count(self):
+        try:
+            stat=self.archive_path.stat()
+        except FileNotFoundError:
+            self._archive_key=None;self._archive_count=0;return 0
+        except OSError:
+            return self._archive_count
+        key=(stat.st_mtime_ns,stat.st_size)
+        if key!=self._archive_key:
+            try:self._archive_count=sum(1 for line in self.archive_path.read_text(encoding='utf-8').splitlines() if line.strip())
+            except OSError:self.archive_error='未确认记录归档不可读取'
+            self._archive_key=key
+        return self._archive_count
+
+    def capacity(self):
+        """展示记录容量状态；调用方据此说明在线轮转与归档情况。"""
+        data=self._data()
+        live=settled=0
+        if isinstance(data,dict):
+            records=list(data.get('history',[]))+([data['active']] if isinstance(data.get('active'),dict) else [])
+            live=sum(1 for r in records if self._is_review(r))
+            settled=sum(1 for r in data.get('history',[]) if isinstance(r,dict) and not self._is_review(r))
+        return {'state':self.state(),'live_reviews':live,'live_reviews_limit':MAX_LIVE_REVIEWS,
+                'settled_history':settled,'settled_history_limit':MAX_HISTORY,
+                'archived_reviews':self._archived_count(),'archive_path':str(self.archive_path),
+                'archive_error':self.archive_error}
 
     def unconfirmed(self):
-        data=self._read()
+        data=self._data()
         if data is None:raise ValueError('尝试记录不可读取')
         records=list(data.get('history',[]))+([data['active']] if isinstance(data.get('active'),dict) else [])
-        return [dict(r) for r in records if r.get('status')=='UNCONFIRMED']
+        live=[dict(r) for r in records if self._is_review(r)]
+        seen={r.get('request_id') for r in live}
+        archived=[r for r in self.archived_reviews() if r.get('request_id') not in seen]
+        return live+archived
 
     def unconfirmed_spell_ids(self):
         try:return {r['spellID'] for r in self.unconfirmed()}
@@ -261,4 +394,32 @@ class PendingJournal:
             if record.get('request_id')==request_id and record.get('status')=='UNCONFIRMED':
                 record.update(status='REVIEWED_UNKNOWN',stage='RESOLVED',resolution='用户核查后允许重新评估；结果仍未知')
                 changed=True
-        return changed and self._replace(data)
+        if changed:return self._replace(data)
+        return self._acknowledge_archived(request_id)
+
+    def _acknowledge_archived(self,request_id):
+        """已轮转到归档的未确认记录同样可以标注已核查。"""
+        records=self.archived_reviews()
+        changed=False
+        for record in records:
+            if record.get('request_id')==request_id and record.get('status')=='UNCONFIRMED':
+                record.update(status='REVIEWED_UNKNOWN',stage='RESOLVED',resolution='用户核查后允许重新评估；结果仍未知')
+                changed=True
+        if not changed:return False
+        temporary=None
+        try:
+            temporary=self.archive_path.with_name(self.archive_path.name+'.'+uuid.uuid4().hex+'.tmp')
+            with temporary.open('x',encoding='utf-8') as stream:
+                for record in records:
+                    stream.write(json.dumps(record,ensure_ascii=False,allow_nan=False,separators=(',',':')))
+                    stream.write('\n')
+                stream.flush();os.fsync(stream.fileno())
+            os.replace(temporary,self.archive_path)
+        except (OSError,TypeError,ValueError):
+            self.archive_error='未确认记录归档写入失败'
+            if temporary is not None:
+                try:temporary.unlink(missing_ok=True)
+                except OSError:pass
+            return False
+        self._archive_key=None
+        return True
