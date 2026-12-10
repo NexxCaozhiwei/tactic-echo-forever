@@ -111,7 +111,8 @@ local function build()
  local point,relative,x,y=savedPosition(TEF_StateLabDB)
  if point then f:ClearAllPoints(); f:SetPoint(point,UIParent,relative,x,y) end
  lab.UITheme.panel(f)
- label(f,"TEF NEXT  ·  游戏端状态与观察管理",24,-20,450,"GameFontNormalLarge")
+ -- 标题用途标识（呈现层）：本窗为只读诊断，配置请到 Format10 唯一入口；不改任何编辑或保存逻辑。
+ label(f,"TEF NEXT  ·  只读诊断观察窗",24,-20,450,"GameFontNormalLarge")
  f.classLabel=label(f,"",490,-24,260)
  button(f,"关闭",784,-15,72,function() f:Hide() end)
  button(f,"上个职业",174,-54,96,function() changeClass(-1) end)

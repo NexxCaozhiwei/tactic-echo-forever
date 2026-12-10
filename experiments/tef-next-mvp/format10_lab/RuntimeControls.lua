@@ -369,7 +369,8 @@ function M.ensureHUD()
  if M.hud or type(CreateFrame)~="function" or not UIParent then return M.hud end
  if not M.hudPrefs then M.hudPrefs=M.cleanHUDPrefs(nil) end
  local hud=CreateFrame("Frame","TEF10DispatchHUD",UIParent)
- M.hud=hud; hud:SetSize(360,152); hud:SetFrameStrata("HIGH"); hud:SetMovable(true); hud:EnableMouse(true); hud:SetClampedToScreen(true)
+ -- HUD 尺寸 360×152 → 300×150 → 240×104（呈现层精简；位置、门禁、派发路径不变）。
+ M.hud=hud; hud:SetSize(240,104); hud:SetFrameStrata("HIGH"); hud:SetMovable(true); hud:EnableMouse(true); hud:SetClampedToScreen(true)
  hud:SetPoint(M.hudPrefs.point or "BOTTOMRIGHT",UIParent,M.hudPrefs.relativePoint or "BOTTOMRIGHT",M.hudPrefs.x or -24,M.hudPrefs.y or 24)
  local background=hud:CreateTexture(nil,"BACKGROUND")
  if background and type(background.SetAllPoints)=="function" and type(background.SetColorTexture)=="function" then
@@ -377,8 +378,8 @@ function M.ensureHUD()
  end
  if type(hud.CreateTexture)=="function" then
   for _,edge in ipairs({
-   {"TOPLEFT","TOPLEFT",0,0,360,2},{"BOTTOMLEFT","BOTTOMLEFT",0,0,360,2},
-   {"TOPLEFT","TOPLEFT",0,0,2,152},{"TOPRIGHT","TOPRIGHT",0,0,2,152},
+   {"TOPLEFT","TOPLEFT",0,0,240,2},{"BOTTOMLEFT","BOTTOMLEFT",0,0,240,2},
+   {"TOPLEFT","TOPLEFT",0,0,2,104},{"TOPRIGHT","TOPRIGHT",0,0,2,104},
   }) do
    local texture=hud:CreateTexture(nil,"BORDER")
    if texture and type(texture.SetSize)=="function" and type(texture.SetPoint)=="function" and type(texture.SetColorTexture)=="function" then
@@ -391,21 +392,20 @@ function M.ensureHUD()
   if type(item.SetTextColor)=="function" then item:SetTextColor(0.94,0.96,0.99,1) end
   return item
  end
- M.hudTitle=hudLabel("TEF Next · 派发控制",12,-10,300)
- M.hudState=hudLabel("游戏端状态：未知",12,-34,336); setFontSize(M.hudState,16)
- M.hudDetails=hudLabel("许可未知 · AP信号未知 · 模式未知",12,-54,336); setFontSize(M.hudDetails,12)
+ M.hudTitle=hudLabel("派发控制",8,-6,224); setFontSize(M.hudTitle,12)
+ M.hudState=hudLabel("状态未知",8,-24,224); setFontSize(M.hudState,12)
  local function hudButton(text,x,width,callback)
-  local item=CreateFrame("Button",nil,hud,"UIPanelButtonTemplate"); item:SetSize(width,28); item:SetPoint("TOPLEFT",hud,"TOPLEFT",x,-76); item:SetText(text)
-  if type(item.GetFontString)=="function" then setFontSize(item:GetFontString(),14) end
+  local item=CreateFrame("Button",nil,hud,"UIPanelButtonTemplate"); item:SetSize(width,26); item:SetPoint("TOPLEFT",hud,"TOPLEFT",x,-46); item:SetText(text)
+  if type(item.GetFontString)=="function" then setFontSize(item:GetFontString(),12) end
   item:SetScript("OnClick",callback); return item
  end
- M.hudStart=hudButton("开始派发",12,104,function() M.startFromHUD() end)
- M.hudStop=hudButton("停止派发",128,104,function() M.stopFromHUD() end)
- M.hudSettings=hudButton("打开设置",244,104,function() M.openPanel() end)
- M.hudNotice=hudLabel("门禁放行不等于技能已发送",12,-112,336); setFontSize(M.hudNotice,12)
+ M.hudStart=hudButton("开始派发",8,70,function() M.startFromHUD() end)
+ M.hudStop=hudButton("停止派发",84,70,function() M.stopFromHUD() end)
+ M.hudSettings=hudButton("打开设置",160,70,function() M.openPanel() end)
+ M.hudNotice=hudLabel("状态不代表已派发",8,-80,224); setFontSize(M.hudNotice,11)
  local dragHandle=CreateFrame("Frame",nil,hud)
  M.hudDragHandle=dragHandle
- dragHandle:SetSize(360,24); dragHandle:SetPoint("TOPLEFT",hud,"TOPLEFT",0,0); dragHandle:EnableMouse(true); dragHandle:RegisterForDrag("LeftButton")
+ dragHandle:SetSize(240,18); dragHandle:SetPoint("TOPLEFT",hud,"TOPLEFT",0,0); dragHandle:EnableMouse(true); dragHandle:RegisterForDrag("LeftButton")
  dragHandle:SetScript("OnDragStart",function()
   if M.hudPrefs and not M.hudPrefs.locked then hud:StartMoving() end
  end)
@@ -425,8 +425,6 @@ end
 function M.refreshHUD(message)
  if not M.state or not M.hud then return end
  local s=M.state
- local modeName=({auto="自动",manual="手动",stop="停止",semi="半自动"})[s.mode] or "未知"
- local gateName=({[0]="关闭",[1]="放行",[2]="等待战斗"})[s.gate] or "未知"
  local stateText
  if not s.permission then stateText="阻断：游戏端派发许可关闭"
  elseif not s.signal then stateText="阻断：AP信号关闭"
@@ -435,12 +433,11 @@ function M.refreshHUD(message)
  elseif s.gate==1 then stateText="运行意图开启 · 门禁放行"
  elseif s.gate==2 then stateText="运行意图开启 · 等待战斗"
  else stateText="运行意图开启 · 门禁关闭" end
- M.hudState:SetText("游戏端状态："..stateText)
- M.hudDetails:SetText("许可 "..(s.permission and "开" or "关").." · AP信号 "..(s.signal and "开" or "关").." · "..modeName.."模式 · 门禁 "..gateName)
+ M.hudState:SetText(stateText)
  if message and M.hudNotice then M.hudNotice:SetText(message)
- elseif M.hudNotice then M.hudNotice:SetText("门禁放行不等于技能已发送") end
- local lockText=M.hudPrefs and M.hudPrefs.locked and "位置已锁" or "按住标题栏拖动"
- if M.hudTitle then M.hudTitle:SetText("TEF Next · 派发控制（"..lockText.."）") end
+ elseif M.hudNotice then M.hudNotice:SetText("状态不代表已派发") end
+ local lockText=M.hudPrefs and M.hudPrefs.locked and " · 已锁" or " · 可拖动"
+ if M.hudTitle then M.hudTitle:SetText("派发控制"..lockText) end
 end
 function M.buildInline(parent)
  if not parent or not M.state then return nil end

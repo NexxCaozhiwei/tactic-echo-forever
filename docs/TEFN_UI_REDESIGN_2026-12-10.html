@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TEFN 实验插件 UI 改版设计稿</title>
+<style>
+  :root{
+    /* 真实主题 token，取自 TEF_State_Lab/UI/Theme.lua */
+    --panel:#120F0C; --border:#7A6B5E; --button:#1F1B17; --hover:#332B24;
+    --selected:#4D3B2B; --accent:#DBA680; --input:#0E0C0B; --text:#EDE8E0;
+    /* 提议的语义 token */
+    --text-secondary:#A99C8C; --status-public:#7FB69B; --status-visual:#DBA680;
+    --status-unknown:#9A9186; --status-stale:#C4786A; --status-simulated:#A794C4;
+    --status-unconfigured:#8AA0B4; --row-h:24px; --grid:8px;
+    /* 文档框架（浅色，便于阅读；mockup 区单独用游戏深色主题） */
+    --doc-bg:#F4F1EC; --doc-card:#FFFFFF; --doc-ink:#2B2621; --doc-sub:#6B6156;
+    --doc-line:#E2DCD2; --doc-accent:#8A5A34;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--doc-bg);color:var(--doc-ink);
+    font-family:"Microsoft YaHei","PingFang SC","Segoe UI",sans-serif;line-height:1.65;font-size:14px}
+  .wrap{max-width:1180px;margin:0 auto;padding:32px 28px 80px}
+  header.doc-head{background:linear-gradient(135deg,#2A211A,#120F0C);color:var(--text);
+    border-radius:14px;padding:30px 34px;position:relative;overflow:hidden}
+  header.doc-head:after{content:"";position:absolute;right:-40px;top:-60px;width:220px;height:220px;
+    border-radius:50%;background:radial-gradient(circle,rgba(219,166,128,.25),transparent 70%)}
+  header.doc-head h1{margin:0 0 6px;font-size:26px;letter-spacing:.5px}
+  header.doc-head .sub{color:var(--accent);font-size:14px;margin-bottom:18px}
+  .meta{display:flex;flex-wrap:wrap;gap:10px}
+  .meta span{background:rgba(255,255,255,.07);border:1px solid rgba(219,166,128,.3);
+    border-radius:20px;padding:5px 14px;font-size:12.5px;color:#E7DCCC}
+  .redline{margin-top:18px;background:rgba(196,120,106,.14);border-left:3px solid var(--status-stale);
+    padding:10px 14px;border-radius:6px;font-size:13px;color:#F0D9D3}
+  section{background:var(--doc-card);border:1px solid var(--doc-line);border-radius:12px;
+    padding:26px 28px;margin-top:22px;box-shadow:0 2px 10px rgba(60,45,30,.04)}
+  h2.sec{font-size:19px;margin:0 0 4px;padding-left:12px;border-left:4px solid var(--doc-accent)}
+  .sec-note{color:var(--doc-sub);font-size:13px;margin:0 0 20px;padding-left:16px}
+  .badge-num{display:inline-block;background:var(--doc-accent);color:#fff;font-size:12px;
+    border-radius:6px;padding:1px 8px;margin-right:8px;vertical-align:2px}
+  /* 概览批次卡 */
+  .waves{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+  .wave{border:1px solid var(--doc-line);border-radius:10px;padding:16px 18px;background:#FCFAF7}
+  .wave h3{margin:0 0 8px;font-size:15px;color:var(--doc-accent)}
+  .wave p{margin:0;font-size:13px;color:var(--doc-sub)}
+  .decision{margin-top:16px;background:#FBF3EA;border:1px dashed var(--doc-accent);
+    border-radius:8px;padding:12px 16px;font-size:13.5px}
+  .decision b{color:var(--doc-accent)}
+  /* 信息架构收敛 */
+  .ia{display:grid;grid-template-columns:1fr 60px 1fr;gap:12px;align-items:stretch}
+  .ia-col{border:1px solid var(--doc-line);border-radius:10px;padding:16px}
+  .ia-col.target{border-color:var(--doc-accent);background:#FBF7F1}
+  .ia-col h4{margin:0 0 12px;font-size:14px}
+  .win{border:1px solid var(--border);border-radius:8px;overflow:hidden;margin-bottom:12px;background:#fff}
+  .win .bar{background:var(--panel);color:var(--accent);font-size:12px;padding:7px 10px;font-weight:600}
+  .win .bar.gray{background:#4A4A4A;color:#EDEDED}
+  .win .tabs{display:flex;flex-wrap:wrap;gap:4px;padding:8px;background:#F7F4EF}
+  .win .tabs i{font-style:normal;font-size:11px;background:#ECE6DD;border-radius:4px;padding:3px 7px;color:#5B534A}
+  .win .tabs i.conflict{background:#F3D9D2;color:#9A3D2C;text-decoration:line-through}
+  .win .tabs i.kept{background:#DDEAE2;color:#2E6B50}
+  .win .cap{font-size:11px;color:var(--doc-sub);padding:0 8px 8px}
+  .arrow{display:flex;align-items:center;justify-content:center;font-size:30px;color:var(--doc-accent)}
+  .map-table{width:100%;border-collapse:collapse;margin-top:16px;font-size:12.5px}
+  .map-table th,.map-table td{border:1px solid var(--doc-line);padding:8px 10px;text-align:left}
+  .map-table th{background:#F4EFE8;color:var(--doc-sub);font-weight:600}
+  .tag{font-size:11px;border-radius:4px;padding:1px 7px;margin-left:4px}
+  .tag.a{background:#F3D9D2;color:#9A3D2C}.tag.b{background:#DDEAE2;color:#2E6B50}.tag.c{background:#E4DDF0;color:#5B4385}
+  /* token 色板 */
+  .tokens{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+  .tok{border:1px solid var(--doc-line);border-radius:9px;overflow:hidden}
+  .tok .sw{height:52px;display:flex;align-items:flex-end;padding:8px;color:#fff;font-size:11px;text-shadow:0 1px 2px #000}
+  .tok .info{padding:8px 10px;font-size:11.5px}
+  .tok .info b{display:block;font-size:12.5px;margin-bottom:2px}
+  .tok .info code{color:var(--doc-sub);font-size:10.5px}
+  .tok-divider{grid-column:1/-1;font-size:12.5px;color:var(--doc-sub);
+    border-top:1px dashed var(--doc-line);padding-top:12px;margin-top:4px}
+  /* 游戏内 mockup */
+  .mock-frame{max-width:880px;background:var(--panel);border:1px solid var(--border);
+    border-radius:6px;color:var(--text);box-shadow:0 8px 30px rgba(20,15,10,.35);overflow:hidden}
+  .mock-titlebar{background:linear-gradient(90deg,#241C15,#120F0C);border-bottom:1px solid var(--border);
+    padding:8px 12px;font-size:13px;color:var(--accent);display:flex;justify-content:space-between}
+  .mock-titlebar .dot{color:var(--text-secondary);font-size:11px}
+  .mock-nav{display:flex;gap:4px;padding:8px 10px 0}
+  .mock-nav .nv{font-size:12px;padding:6px 11px;border:1px solid var(--border);border-radius:4px 4px 0 0;
+    background:var(--button);color:var(--text-secondary)}
+  .mock-nav .nv.on{background:var(--selected);border-color:var(--accent);color:var(--text)}
+  .mock-nav .nv.dis{opacity:.45}
+  .mock-body{border-top:1px solid var(--border);margin:0 10px;padding:14px 16px}
+  .mock-h{font-size:15px;color:var(--accent);margin:0 0 4px}
+  .mock-desc{font-size:11.5px;color:var(--text-secondary);margin:0 0 12px}
+  .srow{display:grid;grid-template-columns:96px 130px 1fr;gap:10px;align-items:center;
+    min-height:var(--row-h);padding:5px 8px;border-bottom:1px solid rgba(122,107,94,.22);font-size:12.5px}
+  .srow:nth-child(odd){background:rgba(255,255,255,.02)}
+  .srow .val{color:var(--text)}
+  .srow .why{color:var(--text-secondary);font-size:11.5px}
+  .qb{display:inline-flex;align-items:center;gap:5px;font-size:11px;border-radius:3px;padding:1px 8px 1px 6px;white-space:nowrap}
+  .qb:before{content:"";width:9px;height:9px;flex:0 0 9px;display:inline-block}
+  .qb.pub{color:var(--status-public);background:rgba(127,182,155,.12)}
+  .qb.pub:before{border-radius:50%;background:var(--status-public)}
+  .qb.vis{color:var(--status-visual);background:rgba(219,166,128,.12)}
+  .qb.vis:before{border-radius:50%;border:2px solid var(--status-visual);background:transparent}
+  .qb.unk{color:var(--status-unknown);background:rgba(154,145,134,.12)}
+  .qb.unk:before{background:var(--status-unknown);transform:rotate(45deg)}
+  .qb.stale{color:var(--status-stale);background:rgba(196,120,106,.12)}
+  .qb.stale:before{background:linear-gradient(45deg,transparent 44%,var(--status-stale) 44%,var(--status-stale) 56%,transparent 56%),linear-gradient(-45deg,transparent 44%,var(--status-stale) 44%,var(--status-stale) 56%,transparent 56%)}
+  .qb.sim{color:var(--status-simulated);background:rgba(167,148,196,.12)}
+  .qb.sim:before{background:var(--status-simulated);clip-path:polygon(50% 0,100% 100%,0 100%)}
+  .qb.uncfg{color:var(--status-unconfigured);background:rgba(138,160,180,.12)}
+  .qb.uncfg:before{height:3px;margin:3px 0;background:var(--status-unconfigured)}
+  .info-i{display:inline-block;width:14px;height:14px;line-height:14px;text-align:center;font-size:10px;
+    border:1px solid var(--text-secondary);border-radius:50%;color:var(--text-secondary);margin-left:4px}
+  .mock-foot{border-top:1px solid var(--border);padding:10px 16px;display:flex;align-items:center;gap:10px;font-size:11.5px}
+  .mock-foot .status-tip{color:var(--text-secondary);flex:1}
+  .gbtn{font-size:12px;padding:5px 16px;border-radius:4px;border:1px solid var(--border);background:var(--button);color:var(--text)}
+  .gbtn.primary{border-color:var(--accent);background:var(--selected)}
+  .gbtn.disabled{opacity:.4;cursor:not-allowed}
+  /* 组件规格 */
+  .spec{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  .card{border:1px solid var(--doc-line);border-radius:10px;padding:16px 18px}
+  .card h4{margin:0 0 12px;font-size:14px;color:var(--doc-accent)}
+  .legend{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+  .anatomy{border:1px dashed var(--border);border-radius:6px;padding:10px;background:#FCFAF7;font-size:11.5px;color:var(--doc-sub)}
+  .anatomy .line{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0}
+  .anatomy .seg{border:1px solid var(--doc-line);border-radius:4px;padding:3px 8px;background:#fff;color:var(--doc-ink)}
+  .anatomy .seg span{color:var(--doc-accent)}
+  .btn-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .btn-demo{font-size:12px;padding:6px 14px;border-radius:4px;border:1px solid var(--border)}
+  .btn-demo.default{background:#1F1B17;color:#EDE8E0}
+  .btn-demo.hover{background:#332B24;color:#EDE8E0;border-color:#7A6B5E}
+  .btn-demo.focus{background:#1F1B17;color:#EDE8E0;border-color:#DBA680;box-shadow:0 0 0 2px rgba(219,166,128,.3)}
+  .btn-demo.disabled{background:#1F1B17;color:#6B6156;opacity:.55}
+  .btn-demo.readonly{background:#0E0C0B;color:#A99C8C;border-style:dashed}
+  .lbl{font-size:11px;color:var(--doc-sub);display:block;margin-top:4px}
+  /* 前后对照 */
+  .compare{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  .cmp{border:1px solid var(--doc-line);border-radius:10px;overflow:hidden}
+  .cmp .hd{padding:8px 14px;font-size:13px;font-weight:600}
+  .cmp.before .hd{background:#F3D9D2;color:#9A3D2C}
+  .cmp.after .hd{background:#DDEAE2;color:#2E6B50}
+  .cmp .bd{padding:14px;font-size:12.5px}
+  .mono{font-family:Consolas,"Courier New",monospace;background:#F7F4EF;border-radius:6px;
+    padding:10px 12px;font-size:11.5px;color:#4A4038;white-space:pre-wrap;line-height:1.8}
+  /* 验收 */
+  .check{columns:2;font-size:13px}
+  .check label{display:block;padding:3px 0;break-inside:avoid}
+  .contract{margin-top:16px;background:#FBF3EA;border-left:3px solid var(--doc-accent);padding:12px 16px;border-radius:6px;font-size:13px}
+  .foot-doc{text-align:center;color:var(--doc-sub);font-size:12px;margin-top:30px}
+  code.k{background:#F0EBE3;padding:1px 5px;border-radius:3px;font-size:11.5px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="doc-head">
+  <h1>TEFN 实验插件 UI 改版设计稿</h1>
+  <div class="sub">experiments/tef-next-mvp · 游戏内 Lua 界面 · 前端交接稿 v1</div>
+  <div class="meta">
+    <span>日期：2026-12-10</span>
+    <span>对象：TEF_State_Lab + format10_lab</span>
+    <span>形态：单文件高保真预览 + 中文交接文档</span>
+    <span>依据：审查报告 TEFN_UI_UX_REVIEW_2026-12-10.md</span>
+  </div>
+  <div class="redline">红线：本稿只改「呈现、布局、文案、token」。来源质量判定（PUBLIC / NATIVE_VISUAL / OBSERVATION_ONLY / UNKNOWN）、Secret 规范化、观察配置草稿语义、门禁与派发路径一律不动。图中所有“未知／过期／仅原生显示”文案均为如实标注，不代表条件已满足。</div>
+</header>
+
+<!-- 1 概览 -->
+<section>
+  <h2 class="sec"><span class="badge-num">01</span>改版概览</h2>
+  <p class="sec-note">三批推进；每批独立可验收，均不触碰运行契约。</p>
+  <div class="waves">
+    <div class="wave"><h3>批次一 · 消除不可用</h3><p>收敛两套七页工作台为单一入口；统一页面名与顺序；静态文本页改为结构化状态行。</p></div>
+    <div class="wave"><h3>批次二 · 统一视觉</h3><p>以 <code class="k">UITheme</code> 统一两插件主题；补 disabled / focus / readonly 三态；分页容量 4 → 8。</p></div>
+    <div class="wave"><h3>批次三 · 补验证闭环</h3><p>文案分层（徽标 + 短因 + Tooltip）；token 写进文档；实机验收矩阵（分辨率 / UI Scale / 明暗场景）。</p></div>
+  </div>
+  <div class="decision"><b>关键决策（P0 前提）：</b>以 <code class="k">format10_lab.ObservationPanel</code> 为唯一配置入口（命令 <code class="k">/tef10probe settings</code>）；<code class="k">TEF_State_Lab.UI.Workspace</code> 降级为只读诊断窗口，其独有「动作目录」页并入 Format10 的「基础观察」页。两处标题栏写明用途与打开命令。</div>
+</section>
+
+<!-- 2 信息架构 -->
+<section>
+  <h2 class="sec"><span class="badge-num">02</span>信息架构收敛</h2>
+  <p class="sec-note">现状：两套七页工作台并存，页面名重叠却不一致。目标：单一入口 + 只读诊断。</p>
+  <div class="ia">
+    <div class="ia-col">
+      <h4>现状 · 两套并存</h4>
+      <div class="win"><div class="bar">TEF_State_Lab.UI.Workspace　880×560（暖棕 UITheme）</div>
+        <div class="tabs"><i>状态总览</i><i>动作目录</i><i>光环管理</i><i>CDM 管理</i><i class="conflict">AP 设置</i><i>资源索引</i><i>诊断中心</i></div>
+        <div class="cap">与 Format10 重叠 5 页，命名冲突 2 处</div></div>
+      <div class="win"><div class="bar gray">format10_lab.ObservationPanel　七页（原生模板）</div>
+        <div class="tabs"><i>状态总览</i><i>基础观察</i><i>光环管理</i><i>CDM 管理</i><i class="conflict">运行控制</i><i>资源索引</i><i>诊断中心</i></div>
+        <div class="cap">PAGE_SIZE = 4；按钮用 UIPanelButtonTemplate</div></div>
+    </div>
+    <div class="arrow">➜</div>
+    <div class="ia-col target">
+      <h4>目标 · 单一入口</h4>
+      <div class="win"><div class="bar">Format 10 设置工作台　·　唯一配置入口（统一暖棕 UITheme）</div>
+        <div class="tabs"><i class="kept">状态总览</i><i class="kept">基础观察</i><i class="kept">光环管理</i><i class="kept">CDM 管理</i><i class="kept">运行控制</i><i class="kept">资源索引</i><i class="kept">诊断中心</i></div>
+        <div class="cap">七页名称与顺序统一；动作目录并入「基础观察」</div></div>
+      <div class="win"><div class="bar gray">AP 只读观察窗　·　Workspace 降级（暖棕 UITheme）</div>
+        <div class="cap" style="padding-top:10px">保留实时状态观察，配置类控件只读；标题栏标注「只读 · 配置请到 Format10」</div></div>
+    </div>
+  </div>
+  <table class="map-table">
+    <tr><th>Workspace 原页</th><th>Format10 目标页</th><th>处理</th></tr>
+    <tr><td>状态总览</td><td>状态总览</td><td><span class="tag a">合并</span>保留 Format10 版本，结构化状态行</td></tr>
+    <tr><td>动作目录</td><td>基础观察</td><td><span class="tag c">迁入</span>并入基础观察页的目录区</td></tr>
+    <tr><td>AP 设置</td><td>运行控制</td><td><span class="tag a">更名</span>统一为「运行控制」</td></tr>
+    <tr><td>光环管理 / CDM 管理 / 资源索引 / 诊断中心</td><td>同名页</td><td><span class="tag b">对齐</span>名称与顺序对齐 Format10</td></tr>
+  </table>
+</section>
+
+<!-- 3 token -->
+<section>
+  <h2 class="sec"><span class="badge-num">03</span>设计 token</h2>
+  <p class="sec-note">上排为 <code class="k">Theme.lua</code> 真实值（落地以 RGBA 为准）；下排为提议新增的语义 token，需前端确认后写入。</p>
+  <div class="tokens">
+    <div class="tok"><div class="sw" style="background:#120F0C">panel</div><div class="info"><b>panel</b><code>.069,.058,.047,.98 · #120F0C</code><div>面板底（暖棕黑）</div></div></div>
+    <div class="tok"><div class="sw" style="background:#7A6B5E">border</div><div class="info"><b>border</b><code>.48,.42,.37 · #7A6B5E</code><div>面板 / 控件描边</div></div></div>
+    <div class="tok"><div class="sw" style="background:#1F1B17">button</div><div class="info"><b>button</b><code>.12,.105,.09 · #1F1B17</code><div>按钮常态</div></div></div>
+    <div class="tok"><div class="sw" style="background:#332B24">hover</div><div class="info"><b>hover</b><code>.20,.17,.14 · #332B24</code><div>按钮悬停</div></div></div>
+    <div class="tok"><div class="sw" style="background:#4D3B2B">selected</div><div class="info"><b>selected</b><code>.30,.23,.17 · #4D3B2B</code><div>按钮 / 行选中</div></div></div>
+    <div class="tok"><div class="sw" style="background:#DBA680;color:#2B2621;text-shadow:none">accent</div><div class="info"><b>accent</b><code>.86,.65,.50 · #DBA680</code><div>强调 / 焦点 / 选中描边</div></div></div>
+    <div class="tok"><div class="sw" style="background:#0E0C0B">input</div><div class="info"><b>input</b><code>.055,.048,.042 · #0E0C0B</code><div>输入框底</div></div></div>
+    <div class="tok"><div class="sw" style="background:#EDE8E0;color:#2B2621;text-shadow:none">text</div><div class="info"><b>text</b><code>.93,.91,.88 · #EDE8E0</code><div>主文字</div></div></div>
+    <div class="tok-divider">提议新增 · 语义 token（来源质量用「文字 + 形状」区分，颜色仅辅助，UNKNOWN 不伪装为真值）</div>
+    <div class="tok"><div class="sw" style="background:#A99C8C">text-secondary</div><div class="info"><b>text-secondary</b><code>次要说明 / 短原因</code></div></div>
+    <div class="tok"><div class="sw" style="background:#7FB69B">status-public</div><div class="info"><b>status-public</b><code>公开　●实心圆</code></div></div>
+    <div class="tok"><div class="sw" style="background:#DBA680">status-visual</div><div class="info"><b>status-visual</b><code>仅原生显示　○空心圆</code></div></div>
+    <div class="tok"><div class="sw" style="background:#9A9186">status-unknown</div><div class="info"><b>status-unknown</b><code>未知　◆菱形</code></div></div>
+    <div class="tok"><div class="sw" style="background:#C4786A">status-stale</div><div class="info"><b>status-stale</b><code>过期／不可用　✕</code></div></div>
+    <div class="tok"><div class="sw" style="background:#A794C4">status-simulated</div><div class="info"><b>status-simulated</b><code>模拟　▲三角</code></div></div>
+    <div class="tok"><div class="sw" style="background:#8AA0B4">status-unconfigured</div><div class="info"><b>status-unconfigured</b><code>未配置　▬短横</code></div></div>
+    <div class="tok"><div class="sw" style="background:#F4F1EC;color:#2B2621;text-shadow:none">row-h / grid</div><div class="info"><b>row-h / grid</b><code>24px / 8px 倍数</code></div></div>
+  </div>
+</section>
+
+<!-- 4 核心 mockup -->
+<section>
+  <h2 class="sec"><span class="badge-num">04</span>核心界面 · 状态总览页改版</h2>
+  <p class="sec-note">同一「状态总览」页，从静态长文本改为结构化状态行；下列为 880×560 窗口内的真实观感预览。</p>
+  <div class="mock-frame">
+    <div class="mock-titlebar"><span>Format 10 设置工作台 · 公开状态只读实验</span><span class="dot">当前职业：法师 · 配置范围：当前角色　●　拖动标题栏移动</span></div>
+    <div class="mock-nav">
+      <div class="nv on">状态总览</div><div class="nv">基础观察</div><div class="nv">光环管理</div>
+      <div class="nv">CDM 管理</div><div class="nv">运行控制</div><div class="nv">资源索引</div><div class="nv">诊断中心</div>
+    </div>
+    <div class="mock-body">
+      <div class="mock-h">状态总览</div>
+      <p class="mock-desc">数据来自公开快照；纹理颜色区间属于原生视觉观察，不转换为公开精确值。</p>
+      <div class="srow"><span class="qb pub">公开</span><span>职业 / 等级</span><span class="val">法师 · 60<span class="why">　来源 Format10PublicState.collect()</span></span></div>
+      <div class="srow"><span class="qb pub">公开</span><span>战斗 / 移动</span><span class="val">是 / 否<span class="why">　实时公开状态</span></span></div>
+      <div class="srow"><span class="qb vis">仅原生显示</span><span>生命区间</span><span class="val">纹理观测<span class="why">　不转公开值，仅供观察<i class="info-i">i</i></span></span></div>
+      <div class="srow"><span class="qb unk">未知</span><span>目标敌对</span><span class="val">未知<span class="why">　接口受限，保持未知<i class="info-i">i</i></span></span></div>
+      <div class="srow"><span class="qb stale">过期</span><span>上次采样</span><span class="val">过期／不可用<span class="why">　显示过期不沿用旧值</span></span></div>
+      <div class="srow"><span class="qb sim">模拟</span><span>采样模式</span><span class="val">测试图案<span class="why">　模拟模式会明确标记</span></span></div>
+      <div class="srow"><span class="qb uncfg">未配置</span><span>观察配置</span><span class="val">光环 0/16 · CDM 0/16<span class="why">　到「光环管理」配置</span></span></div>
+    </div>
+    <div class="mock-foot">
+      <span class="status-tip">切换页不会自动保存草稿</span>
+      <button class="gbtn disabled" disabled>取消修改</button>
+      <button class="gbtn primary">保存配置</button>
+    </div>
+  </div>
+</section>
+
+<!-- 5 组件规格 -->
+<section>
+  <h2 class="sec"><span class="badge-num">05</span>组件规格</h2>
+  <p class="sec-note">状态行解剖、来源质量徽标族、按钮四态与输入框三态。</p>
+  <div class="spec">
+    <div class="card">
+      <h4>状态行解剖（行高 24px，列宽固定）</h4>
+      <div class="anatomy">
+        <div class="line">
+          <span class="seg"><span>① 质量徽标</span> 96px</span>
+          <span class="seg"><span>② 字段标签</span> 130px</span>
+          <span class="seg"><span>③ 值 + 短原因</span> 弹性 1fr</span>
+        </div>
+        <div class="line">
+          <span class="seg"><span>①</span> 文字 + 形状双编码</span>
+          <span class="seg"><span>②</span> 左对齐、等宽列</span>
+          <span class="seg"><span>③</span> 长原因进 Tooltip ⓘ</span>
+        </div>
+      </div>
+      <p style="font-size:12.5px;color:var(--doc-sub);margin:12px 0 0">静态说明与动态值分离：动态值置顶逐行呈现；页脚仅保留一行状态提示，不再用全角空格排版。</p>
+    </div>
+    <div class="card">
+      <h4>来源质量徽标族（6 类）</h4>
+      <div class="legend">
+        <span class="qb pub">公开</span><span class="qb vis">仅原生显示</span>
+        <span class="qb unk">未知</span><span class="qb stale">过期</span>
+        <span class="qb sim">模拟</span><span class="qb uncfg">未配置</span>
+      </div>
+      <p style="font-size:12.5px;color:var(--doc-sub);margin:14px 0 0">每类同时用文字与独有形状区分，色弱/灰度下仍可辨；UNKNOWN 永不显示为对勾或真值态。</p>
+    </div>
+    <div class="card">
+      <h4>按钮状态（default / hover / focus / disabled）</h4>
+      <div class="btn-row">
+        <div><button class="btn-demo default">暂存</button><span class="lbl">default</span></div>
+        <div><button class="btn-demo hover">暂存</button><span class="lbl">hover</span></div>
+        <div><button class="btn-demo focus">暂存</button><span class="lbl">focus（accent 描边 + 外发光）</span></div>
+        <div><button class="btn-demo disabled">暂存</button><span class="lbl">disabled（附原因）</span></div>
+      </div>
+    </div>
+    <div class="card">
+      <h4>输入框状态（default / focus / readonly）</h4>
+      <div class="btn-row">
+        <div><button class="btn-demo default">法术 ID</button><span class="lbl">default · border</span></div>
+        <div><button class="btn-demo focus">法术 ID</button><span class="lbl">focus · accent</span></div>
+        <div><button class="btn-demo readonly">法术 ID</button><span class="lbl">readonly · 虚线只读</span></div>
+      </div>
+      <p style="font-size:12.5px;color:var(--doc-sub);margin:12px 0 0">草稿未暂存时：切页 / 保存按钮置 disabled，状态栏显示「字段有未暂存修改；请暂存条目后再切换。」</p>
+    </div>
+  </div>
+</section>
+
+<!-- 6 分页 -->
+<section>
+  <h2 class="sec"><span class="badge-num">06</span>分页与列表 · 光环管理页</h2>
+  <p class="sec-note">PAGE_SIZE 由 4 提至 6–8；保留搜索过滤，减少四按钮频繁翻页；草稿提示常驻。</p>
+  <div class="compare">
+    <div class="cmp before"><div class="hd">改前 · 每页 4 行 / 四按钮翻页</div><div class="bd">
+      <div class="mono">可添加目录 24项 1/6 · 当前角色
+[ ] 寒冰屏障 · 法术 ID 45438
+[ ] 奥术强化 · 法术 ID 12042
+[ ] 气定神闲 · 法术 ID 10060
+[ ] 冰冷血脉 · 法术 ID 12472
+◀目录上一页 目录下一页▶  ◀清单一页 清单下一页▶
+已选观察项 3 · 1/1</div>
+      <p style="color:var(--doc-sub);font-size:12px;margin:10px 0 0">配置多条观察需频繁点击四按钮翻页。</p>
+    </div></div>
+    <div class="cmp after"><div class="hd">改后 · 每页 8 行 / 搜索过滤</div><div class="bd">
+      <div class="mono">可添加目录 24项 1/3 · 当前角色
+[搜索名称／ID______________]
+[ ] 寒冰屏障 · 45438     公开
+[ ] 奥术强化 · 12042     未知·层数公开值未验证
+[ ] 气定神闲 · 10060     公开
+[ ] 冰冷血脉 · 12472     公开
+[ ] 奥术冲击 · 5143      公开
+[ ] 火球术   · 133      公开
+[ ] 炎爆术   · 11366     公开
+[ ] 唤醒     · 12051     公开
+◀ 上一页  下一页 ▶　草稿不改变实际信号</div>
+      <p style="color:var(--doc-sub);font-size:12px;margin:10px 0 0">保留目录/已选双列与排序，仅扩容量与搜索；不新增派发路径。</p>
+    </div></div>
+  </div>
+</section>
+
+<!-- 7 文案分层 -->
+<section>
+  <h2 class="sec"><span class="badge-num">07</span>文案分层</h2>
+  <p class="sec-note">长原因文案在 288px 行内偏挤；拆为「徽标 + 字段 + 短原因」，全文进 Tooltip。文案口径来自源码，不改判定。</p>
+  <div class="compare">
+    <div class="cmp before"><div class="hd">改前 · 长原因挤在单行</div><div class="bd">
+      <div class="mono">1. 奥术强化 · 12042 · 未知·层数公开值未验证</div>
+      <p style="color:var(--doc-sub);font-size:12px;margin:10px 0 0">288px 行宽下易截断／挤压；来源质量与原因混排。</p>
+    </div></div>
+    <div class="cmp after"><div class="hd">改后 · 徽标 + 字段 + 短因 + ⓘ</div><div class="bd">
+      <div class="srow" style="background:var(--panel)"><span class="qb unk">未知</span><span>奥术强化 · 12042</span><span class="val">层数未验证<span class="why">　阈值观察需公开值<i class="info-i">i</i></span></span></div>
+      <p style="color:var(--doc-sub);font-size:12px;margin:10px 0 0">Tooltip 全文保留源码原文「未知·层数公开值未验证」，不删减、不伪装。</p>
+    </div></div>
+  </div>
+</section>
+
+<!-- 8 验收 -->
+<section>
+  <h2 class="sec"><span class="badge-num">08</span>验收清单与契约边界</h2>
+  <p class="sec-note">打勾项需实机核验；本稿不涉及实机截屏，视觉结论标「低置信度、未验证」。</p>
+  <div class="check">
+    <label>☐ 单一入口明确，用户可判断当前使用哪个窗口</label>
+    <label>☐ 七页名称与顺序统一，切页不自动保存草稿（未测）</label>
+    <label>☐ 1920×1080 / 1280×720 与低/中/高 UI Scale 无重叠、越界、截断（未测）</label>
+    <label>☐ 来源质量文案逐页准确，UNKNOWN 不伪装真值（红线）</label>
+    <label>☐ 结构化状态行标签-值对齐，长原因进 Tooltip 不挤压</label>
+    <label>☐ 按钮/输入框四态可见，disabled 有原因</label>
+    <label>☐ 分页容量调整后，增删/排序/暂存/保存不回归</label>
+    <label>☐ 暖棕主题在明/暗游戏场景下对比度达标（未测）</label>
+  </div>
+  <div class="contract"><b>契约边界：</b>所有改动仅限呈现层。不得改变来源质量判定、Secret 规范化、观察配置草稿语义、门禁与派发路径；Reserved token 只做语义标注，不推断技能或填充。离线自动化通过不等于实机通过。</div>
+</section>
+
+<div class="foot-doc">TEFN 实验插件 UI 改版设计稿 v1 · 2026-12-10 · 与 TEFN_UI_UX_REVIEW_2026-12-10.md / TEFN_UI_REDESIGN_HANDOFF_2026-12-10.md 配套</div>
+
+</div>
+</body>
+</html>

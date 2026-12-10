@@ -1,6 +1,55 @@
 local _,lab=...
 local P={}; lab.ObservationPanel=P
-local PAGE_SIZE=4
+-- 呈现层语义 token：色值与 TEF_State_Lab/UI/Theme.lua 暖棕主题一致。
+-- 仅供界面绘制；来源质量判定（publicStatus/textQuality）与 Secret 规范化不受影响。
+local UI={
+ accent={0.86,0.65,0.50,1}, text={0.93,0.91,0.88,1},
+ border={0.48,0.42,0.37,1}, input={0.055,0.048,0.042,1},
+ mark={PUBLIC="●", VISUAL="○", UNKNOWN="◆", STALE="✕", SIMULATED="▲", UNCONFIGURED="▬"},
+ -- 语义色 token：仅用于呈现，颜色为辅助通道，形状与文字才是主编码。
+ textSecondary={0.66,0.61,0.55,1},
+ status={public={0.50,0.71,0.61,1}, visual={0.86,0.65,0.50,1},
+   unknown={0.60,0.57,0.52,1}, stale={0.77,0.47,0.42,1},
+   simulated={0.66,0.58,0.77,1}, unconfigured={0.54,0.63,0.71,1}},
+ space={xs=4, sm=8, md=12, lg=16}, rowHeight=24,
+}
+P.UI=UI
+-- 形状 + 文字双编码：形状仅作视觉辅助，原文案一字不改；UNKNOWN 一律菱形，不伪装真值。
+local function qualityMark(text)
+ if type(text)~="string" then return UI.mark.UNKNOWN end
+ if text:find("过期",1,true) then return UI.mark.STALE end
+ if text:find("仅原生",1,true) then return UI.mark.VISUAL end
+ if text:find("模拟",1,true) then return UI.mark.SIMULATED end
+ if text:find("未配置",1,true) then return UI.mark.UNCONFIGURED end
+ if text:find("未知",1,true) then return UI.mark.UNKNOWN end
+ if text:find("公开",1,true) then return UI.mark.PUBLIC end
+ return UI.mark.UNKNOWN
+end
+P.qualityMark=qualityMark
+-- 结构化状态行：徽标(文字+形状) + 字段标签 + 值 + 短因。
+-- 只做呈现：值沿用原有 state* / plain 计算，文案一字不改；长原因另存 Tooltip 数据。
+local function statusRow(quality,label,value,note)
+ local mark=qualityMark(quality)
+ local line=mark.." "..quality.."　"..label.."："..(value==nil and "未知" or tostring(value))
+ if note and note~="" then line=line.."　"..note end
+ return line
+end
+P.statusRow=statusRow
+-- 结构化行 + 提示：tip 为完整原因，供后续 Tooltip 挂载；不改写任何状态判定。
+local function statusRows(list)
+ local out,tips={},{}
+ for _,row in ipairs(list) do
+  out[#out+1]=statusRow(row[1],row[2],row[3],row[4])
+  if row[5] then tips[#tips+1]={text=out[#out],tip=row[5]} end
+ end
+ return out,tips
+end
+P.statusRows=statusRows
+-- 分页容量 4 → 8：只压缩列表行距，翻页/表单/动作区坐标保持原样，降低实机重叠风险。
+-- 行距 23：第八行底边 -371，仍高于翻页按钮 -372，避免重叠。
+local PAGE_SIZE=8
+local ROW_STEP=23
+local ROW_HEIGHT=22
 local window,fields,rows,db=nil,{aura={},cdm={}}, {},nil
 local class,kind,page,selected=nil,"aura",1,nil
 local draftState,pending,setting,deleted,onClose=nil,false,false,nil,nil
@@ -68,15 +117,33 @@ local function makeLabel(parent,text,x,y,width)
  if width then label:SetWidth(width); label:SetJustifyH("LEFT") end
  label:SetText(text); return trackEditor(label)
 end
+local function buttonFont(button)
+ if type(button.GetFontString)=="function" then
+  local ok,fs=pcall(button.GetFontString,button); if ok and fs then return fs end
+ end
+ return button.Text
+end
 local function makeButton(parent,text,x,y,width,height,callback)
  local item=CreateFrame("Button",nil,parent,"UIPanelButtonTemplate")
  item:SetSize(width,height or 28); item:SetPoint("TOPLEFT",parent,"TOPLEFT",x,y)
- item:SetText(text); item:SetScript("OnClick",callback); return trackEditor(item)
+ item:SetText(text); item:SetScript("OnClick",callback)
+ -- 按钮悬停/离开强调态：仅改文字色，不改模板的按下/禁用绘制与点击语义。
+ item:SetScript("OnEnter",function(self)
+  local fs=buttonFont(self); if fs and type(fs.SetTextColor)=="function" then fs:SetTextColor(unpack(UI.accent)) end
+ end)
+ item:SetScript("OnLeave",function(self)
+  local fs=buttonFont(self); if fs and type(fs.SetTextColor)=="function" then fs:SetTextColor(unpack(UI.text)) end
+ end)
+ return trackEditor(item)
 end
 local function makeInput(parent,x,y,width,key,group)
  local edit=CreateFrame("EditBox",nil,parent,"InputBoxTemplate")
  edit:SetSize(width,26); edit:SetPoint("TOPLEFT",parent,"TOPLEFT",x,y)
  edit:SetAutoFocus(false); edit:SetMaxLetters(24)
+ -- 输入焦点语义：accent 文字色标示当前焦点，失焦回主文字色（不改输入与草稿行为）。
+ edit:SetScript("OnEditFocusGained",function(self) self:SetTextColor(unpack(UI.accent)) end)
+ edit:SetScript("OnEditFocusLost",function(self) self:SetTextColor(unpack(UI.text)) end)
+ edit:SetTextColor(unpack(UI.text))
  edit:SetScript("OnTextChanged",function(_,user) if user and not setting then pending=true; status("字段有未暂存修改；请暂存条目后再切换。") end end)
  edit:SetScript("OnEscapePressed",function(self) self:ClearFocus() end)
  edit:SetScript("OnEnterPressed",function(self) self:ClearFocus() end)
@@ -183,31 +250,48 @@ local function refreshWorkspacePage(force)
  window.class:SetText("当前职业："..(current or "未知").." · 配置范围：当前角色")
  window.pageTitle:SetText(pageNames[activePage] or "设置")
  local lines={}
+ -- 源值为“未知”时用未知徽标，其余为公开来源；仅决定呈现徽标，不改变任何状态值。
+ local function qv(value) return value=="未知" and "未知" or "公开" end
  if activePage=="overview" then
-  lines={
-   "Format 10 设置工作台 · 公开状态只读实验",
-   "",
-   "实时职业："..(current or "未知").."　　等级："..stateLevel(values).."　　存活："..stateBoolean(values,3),
-   "战斗："..stateBoolean(values,4).."　　移动："..stateBoolean(values,5).."　　目标存在："..stateBoolean(values,6),
-   "目标敌对："..stateBoolean(values,7).."　　目标存活："..stateBoolean(values,8).."　　施法："..stateCast(values),
-   "",
-   "观察配置："..profileCounts(),
-   "数据来源：Format10PublicState.collect()；接口失败、受限值及未知均保持“未知”。",
-   "运行许可、AP信号和门禁可在本设置窗口的“运行”页管理；游戏内 HUD 提供快速启停。",
-  }
+  local alive,moving=stateBoolean(values,3),stateBoolean(values,5)
+  local combat,targetExists=stateBoolean(values,4),stateBoolean(values,6)
+  local hostile,targetAlive,casting=stateBoolean(values,7),stateBoolean(values,8),stateCast(values)
+  lines={"Format 10 设置工作台 · 公开状态只读实验",""}
+  for _,row in ipairs(statusRows({
+   {"公开","实时职业",current or "未知"},
+   {qv(stateLevel(values)),"等级",stateLevel(values)},
+   {qv(alive),"存活",alive},
+   {qv(combat),"战斗",combat},
+   {qv(moving),"移动",moving},
+   {qv(targetExists),"目标存在",targetExists},
+   {qv(hostile),"目标敌对",hostile},
+   {qv(targetAlive),"目标存活",targetAlive},
+   {qv(casting),"施法",casting},
+  })) do lines[#lines+1]=row end
+  lines[#lines+1]=""
+  lines[#lines+1]="观察配置："..profileCounts()
+  lines[#lines+1]="数据来源：Format10PublicState.collect()；接口失败、受限值及未知均保持“未知”。"
+  lines[#lines+1]="运行许可、AP信号和门禁可在本设置窗口的“运行”页管理；游戏内 HUD 提供快速启停。"
  elseif activePage=="basic" then
-  lines={
-   "基础状态采用公开 API 只读采集；此页显示当前快照，不把未知值转换成“否”。",
-   "",
-   "职业："..stateClass(values).."　　等级："..stateLevel(values),
-   "玩家存活："..stateBoolean(values,3).."　　战斗："..stateBoolean(values,4).."　　移动："..stateBoolean(values,5),
-   "目标存在："..stateBoolean(values,6).."　　目标敌对："..stateBoolean(values,7).."　　目标存活："..stateBoolean(values,8),
-   "施法状态："..stateCast(values),
-   "",
-   "来源：Format10PublicState.collect()（公开状态）。",
-   "生命、当前资源、法力和目标生命的颜色区间属于 NATIVE_VISUAL 观察；此页不把它们转换成公开精确值。",
-   "未知编码为 255；未配置、接口不可用或受限值均保持未知。",
-  }
+  local alive,combat,moving=stateBoolean(values,3),stateBoolean(values,4),stateBoolean(values,5)
+  local targetExists,hostile,targetAlive=stateBoolean(values,6),stateBoolean(values,7),stateBoolean(values,8)
+  local casting=stateCast(values)
+  lines={"基础状态采用公开 API 只读采集；此页显示当前快照，不把未知值转换成“否”。",""}
+  for _,row in ipairs(statusRows({
+   {"公开","职业",stateClass(values)},
+   {qv(stateLevel(values)),"等级",stateLevel(values)},
+   {qv(alive),"玩家存活",alive},
+   {qv(combat),"战斗",combat},
+   {qv(moving),"移动",moving},
+   {qv(targetExists),"目标存在",targetExists},
+   {qv(hostile),"目标敌对",hostile},
+   {qv(targetAlive),"目标存活",targetAlive},
+   {qv(casting),"施法状态",casting},
+  })) do lines[#lines+1]=row end
+  lines[#lines+1]=""
+  lines[#lines+1]="来源：Format10PublicState.collect()（公开状态）。"
+  lines[#lines+1]="生命、当前资源、法力和目标生命的颜色区间属于 NATIVE_VISUAL 观察；此页不把它们转换成公开精确值。"
+  lines[#lines+1]="未知编码为 255；未配置、接口不可用或受限值均保持未知。"
  elseif activePage=="controls" then
   lines={
    "下方统一设置运行许可、AP信号、模式、门禁和快捷键。游戏内 HUD 提供快速启停。",
@@ -219,16 +303,19 @@ local function refreshWorkspacePage(force)
   local client=assets and assets.client
   local clientText=type(client)=="table" and (plain(client.product,"string").." Build "..plain(client.build,"number")) or "客户端版本未知"
   local partial=assets and publicValue(assets.partial,"boolean")
-  lines={
-   "资源索引："..(assets and plain(assets.count,"number","0") or "0").." 项 · "..clientText,
-   "索引状态："..(assets and plain(assets.reason,"string") or "尚未建立"),
-   "完整性："..(partial==false and "完整" or "部分未知／未建立"),
-   "",
-   "法术书目录："..(spellbook and plain(spellbook.status,"string") or "未知").." · "
-    ..(spellbook and plain(spellbook.count,"number","0") or "0").." 项 · "
-    ..(spellbook and plain(spellbook.reason,"string") or "尚未扫描"),
-   "法术身份按精确 ID 保存；动作栏、法术书、光环和 CDM 来源分别保留。",
-  }
+  local count=assets and plain(assets.count,"number","0") or "0"
+  local reason=assets and plain(assets.reason,"string") or "尚未建立"
+  local sb=spellbook and plain(spellbook.status,"string") or "未知"
+  local sbCount=spellbook and plain(spellbook.count,"number","0") or "0"
+  local sbReason=spellbook and plain(spellbook.reason,"string") or "尚未扫描"
+  lines={}
+  for _,row in ipairs(statusRows({
+   {"公开","资源索引",count.." 项 · "..clientText},
+   {qv(reason),"索引状态",reason},
+   {partial==false and "公开" or "未知","完整性",partial==false and "完整" or "部分未知／未建立"},
+   {"公开","法术书目录",sb.." · "..sbCount.." 项 · "..sbReason},
+  })) do lines[#lines+1]=row end
+  lines[#lines+1]="法术身份按精确 ID 保存；动作栏、法术书、光环和 CDM 来源分别保留。"
  elseif activePage=="diagnostics" then
   local aura=lab.Format10Aura and lab.Format10Aura.snapshot() or nil
   local plan=lab.ActiveObservationPlan and lab.ActiveObservationPlan.current(TEF10DB) or nil
@@ -241,19 +328,24 @@ local function refreshWorkspacePage(force)
   local planCount=plan and type(plan.entries)=="table" and #plan.entries or nil
   local cdmCount=result and type(result.rows)=="table" and #result.rows or nil
   local cdmPartial=result and publicValue(result.partial,"boolean")
-  lines={
-   "公开基础快照："..(values and "可采集" or "未知／采集失败"),
-   "当前职业："..(current or "未知").."　　观察配置："..profileCounts(),
-   "观察计划："..(planCount and (planCount.." 项 · 代次 "..tostring(lab.ActiveObservationPlan.revision)) or "未知"),
-   "光环容器："..(aura and ((auraReady==true and "就绪" or "未就绪").." · 活动 "
+  local auraState=aura and ((auraReady==true and "就绪" or "未就绪").." · 活动 "
     ..(auraActive and tostring(auraActive) or "未知").."/"..(auraCapacity and tostring(auraCapacity) or "未知")
-    ..(aura.reason and (" · "..aura.reason) or "")) or "尚未初始化"),
-   "CDM 目录："..(cdmCount and (cdmCount.." 项 · "..(cdmPartial==false and "完整" or "部分未知")
-    .." · 代次 "..tostring(catalog.revision)) or "尚未扫描"),
-   "法术书："..(spellbook and (plain(spellbook.status,"string").." · "..plain(spellbook.count,"number","0").." 项") or "未知"),
-   "",
-   "诊断只展示缓存与公开状态；未验证的 API、数据质量或实机行为不标记为通过。",
-  }
+    ..(aura.reason and (" · "..aura.reason) or "")) or "尚未初始化"
+  local cdmState=cdmCount and (cdmCount.." 项 · "..(cdmPartial==false and "完整" or "部分未知")
+    .." · 代次 "..tostring(catalog.revision)) or "尚未扫描"
+  local planState=planCount and (planCount.." 项 · 代次 "..tostring(lab.ActiveObservationPlan.revision)) or "未知"
+  lines={}
+  for _,row in ipairs(statusRows({
+   {values and "公开" or "未知","公开基础快照",values and "可采集" or "未知／采集失败"},
+   {"公开","当前职业",current or "未知"},
+   {qv(planState),"观察计划",planState},
+   {qv(auraState),"光环容器",auraState},
+   {qv(cdmState),"CDM 目录",cdmState},
+   {qv(spellbook and plain(spellbook.status,"string") or "未知"),"法术书",
+     spellbook and (plain(spellbook.status,"string").." · "..plain(spellbook.count,"number","0").." 项") or "未知"},
+  })) do lines[#lines+1]=row end
+  lines[#lines+1]="观察配置："..profileCounts()
+  lines[#lines+1]="诊断只展示缓存与公开状态；未验证的 API、数据质量或实机行为不标记为通过。"
  else
   lines={"未知设置页面。"}
  end
@@ -577,7 +669,8 @@ refresh=function()
     item:SetText("目录 · "..entryName(entry).." · 点击带入编辑框")
    else
     local row=entry.row; item.catalog=nil; item.index=entry.index
-    item:SetText((selected==entry.index and "▶ " or "")..entry.index..". "..entryName(row).."　"..(row.enabled and "启用" or "停用").."　优先级 "..row.priority.."　"..publicStatus(row))
+    local quality=publicStatus(row)
+    item:SetText((selected==entry.index and "▶ " or "")..entry.index..". "..entryName(row).."　"..(row.enabled and "启用" or "停用").."　优先级 "..row.priority.."　"..qualityMark(quality).." "..quality)
    end
    item:Show()
   else item.index=nil; item.catalog=nil; item:Hide() end
@@ -658,7 +751,7 @@ local function build()
   end
  end)
   for i=1,PAGE_SIZE do
-   local item=makeButton(f,"",24,-188-(i-1)*44,712,40,function(self)
+   local item=makeButton(f,"",24,-188-(i-1)*ROW_STEP,712,ROW_HEIGHT,function(self)
    if self.catalog then selectCatalog(self.catalog); return end
    if not navigationAllowed() or not self.index then return end
    selected=self.index; fieldsFor(getDraft().profile[kind][selected]); refresh()
