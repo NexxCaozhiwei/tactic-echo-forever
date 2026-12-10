@@ -82,6 +82,16 @@ local function rowFromFields()
  local spell=text(3); if spell~="" and not tonumber(spell) then return nil,"技能 ID 必须是整数或留空" end
  return {cooldownID=tonumber(text(1)),category=tonumber(text(2)),spellID=spell~="" and tonumber(spell) or nil,priority=tonumber(text(4)),enabled=enabled}
 end
+-- 用公开 isHelpful 探测字段中的法术 ID；成功只填入类型字段（字段 3），仍需用户显式暂存。
+-- 探测来源为 PUBLIC，仅服务配置录入；不写运行时观察、不改来源标签，光环不可见时保持未知。
+local function probeType()
+ if kind~="aura" then status("只有光环条目可以探测类型。"); return end
+ if not lab.AuraTypeProbe then status("类型探测模块不可用。"); return end
+ local id=tonumber(text(1))
+ local filter,reason=lab.AuraTypeProbe.detect(id)
+ if not filter then status("类型未知，未改动输入："..(reason or "公开值不可确认")); return end
+ put(3,filter); pending=true; status("已探测为 "..filter.."（公开值）；请核对后暂存条目。")
+end
 local function stage()
  local d,why=draft(); if not d then status(why); return end
  local row,reason=rowFromFields(); if not row then status("未暂存："..reason); return end
@@ -99,6 +109,7 @@ end
 refresh=function()
  local d,why=draft(); window.class:SetText("编辑职业："..classes[classIndex][1].."（"..currentClass().."）")
  window.kind:SetText(kind=="aura" and "光环清单" or "CDM 清单")
+ if window.probe then if kind=="aura" then window.probe:Show() else window.probe:Hide() end end
  if not d then status(why or "配置不可用"); for _,r in ipairs(rows) do r:Hide() end; return end
  local list=d.profile[kind]; local pages=math.max(1,math.ceil(#list/5)); page=math.max(1,math.min(page,pages))
  window.page:SetText("第 "..page.." / "..pages.." 页    条目 "..#list)
@@ -134,6 +145,7 @@ local function build()
  button(f,"新增条目",512,-340,100,function() if cleanNavigation() then selected=nil; loadFields(); refresh() end end)
  button(f,"删除所选",620,-340,100,removeSelected)
  f.editor=makeText(f,"",24,-383,250)
+ f.probe=button(f,"探测类型",512,-383,130,probeType)
  for i=1,6 do
   local col=(i-1)%3; local line=math.floor((i-1)/3); local x=24+col*236; local y=-407-line*56
   fields[i]={label=makeText(f,"",x,y,220),box=input(f,x+8,y-20,212)}

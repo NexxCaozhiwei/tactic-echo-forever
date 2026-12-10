@@ -11,7 +11,7 @@ from binding_codes import binding_from_token
 from tek.src.input_planner import plan_binding
 from condition_capabilities import CLASS_IDS, MAINTENANCE_SUPPORTED_CLASSES
 from dispatch_outcome import INPUT_NOT_CALLED, INPUT_CALLING, classify_dispatch_result
-from qualification_policy import unknown_qualification_passes, target_mode_decision
+from qualification_policy import unknown_qualification_passes, target_mode_decision, cooldown_qualification_passes
 from skill_eligibility import unit_range_eligibility
 
 ALLOWED_FIELDS={'spellID','enabled','activity','behavior','distanceOp','cdmState','moving','cdmKind','experimentalEnemies','strategies','targetMode','name','matchIDs'}
@@ -281,9 +281,9 @@ class SingleAttempt:
             if allowed is False: continue
             if allowed is not True: self.reason='条目 %s（技能 ID %s）：%s' % (index,sid,reason); return None
             if self.source=='priority':
-                # 普通 APL 默认禁止冷却中或冷却状态未知的技能；该默认门禁
-                # 不依赖旧版 requireReady 字段。不得复用汇总资格值，逐项保留
-                # 已学、可用、资源和冷却的原始状态与诊断。
+                # 普通 APL 默认只禁止明确冷却中的技能；冷却 UNKNOWN 按
+                # 2026-12-10 策略放行，但保留原始状态与诊断，不改写为就绪。
+                # 该门禁不依赖旧版 requireReady 字段，也不复用汇总资格值。
                 passed_unknown=[]
                 qualification_fields=[('learned','技能学习状态'),('usable','技能可用性'),('power_ok','资源状态')]
                 for field,label in qualification_fields:
@@ -322,19 +322,16 @@ class SingleAttempt:
                 if state.get('passive',{}).get(sid) is None:
                     passed_unknown.append('被动属性')
                 cooldown_active=state.get('cooldown_active',{}).get(sid)
-                if cooldown_active is True:
+                if not cooldown_qualification_passes(cooldown_active):
                     detail='技能处于公开冷却中；默认禁止派发'
                     self.diagnostic={'stage':'APL 派发前复核','category':'冷却门禁','detail':detail,
                                      'row_index':index,'spellID':sid,'field':'cooldown_active','value':True}
                     self.reason=detail; return None
                 if cooldown_active is not False:
-                    detail='公开冷却状态未知；默认阻止派发'
-                    self.diagnostic={'stage':'APL 派发前复核','category':'状态未知','detail':detail,
-                                     'row_index':index,'spellID':sid,'field':'cooldown_active','value':cooldown_active}
-                    self.reason=detail; return None
+                    passed_unknown.append('冷却状态')
             else:
-                # 固定列表与增益维护保留已知不可用及冷却阻断；指定的三个资格
-                # 字段若为 UNKNOWN 则只作非否决项，不改写其原始状态。
+                # 固定列表与增益维护保留已知不可用及明确冷却中阻断；冷却
+                # UNKNOWN 与指定的三个资格字段一样只作非否决项，不改写原始状态。
                 if not isinstance(actions,list): self.reason='动作目录未知'; return None
                 qualifications=action_public_state(actions,fields.get('技能属性目录'))
                 passed_unknown=[]
@@ -349,8 +346,10 @@ class SingleAttempt:
                 if qualifications.get('passive',{}).get(sid) is None:
                     passed_unknown.append('被动属性')
                 cooldown_active=state.get('cooldown_active',{}).get(sid)
-                if cooldown_active is True: self.reason='技能公开冷却状态为冷却中'; return None
-                if cooldown_active is not False: self.reason='技能公开冷却状态未知'; return None
+                if not cooldown_qualification_passes(cooldown_active):
+                    self.reason='技能公开冷却状态为冷却中'; return None
+                if cooldown_active is not False:
+                    passed_unknown.append('冷却状态')
             if not isinstance(actions,list): self.reason='动作目录未知'; return None
             action,identity_note=select_direct_spell_action(actions,sid)
             if action is None: self.reason=identity_note or '直接技能动作身份缺失'; return None

@@ -83,6 +83,18 @@ def test_class_limited_condition_requires_public_class_identity():
     assert result is None and '职业身份未知' in reason
 
 
+def test_numeric_spell_id_is_normalized_to_int():
+    condition={'kind':'learned','value':True,'spellID':10157.0}
+    cleaned=clean_condition(condition)
+    assert type(cleaned['spellID']) is int and cleaned['spellID']==10157
+
+
+def test_ranged_enemies_ignores_spell_id_before_alias_normalization():
+    condition={'kind':'rangedEnemies','min':1,'max':3,'spellID':0}
+    cleaned=clean_condition(condition)
+    assert cleaned['kind']=='nearbyEnemies' and 'spellID' not in cleaned
+
+
 def test_legacy_forty_yard_condition_is_preserved_but_never_inferred():
     condition={'kind':'nearbyEnemies','radius':40,'min':1}
     assert clean_condition(condition)==condition

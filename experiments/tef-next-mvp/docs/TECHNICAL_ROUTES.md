@@ -438,3 +438,13 @@ Qt复用原版三种布局与职业图集裁切，消费已有候选快照，不
 ## 未确认历史不再隔离技能（2026-12-09）
 
 用户明确取消同技能隔离；原始未知记录保留，所有策略入口按实时条件重新评估，不记成功、不推进次数，系统输入及持久化保护保留。详见[未确认回执最新决定](UNCONFIRMED_REVIEW_CONTINUATION_2026-12-09.md)。
+
+## 2026-12-10 通用光环层数与类型探测
+
+`auraPresence` 扩 min/max 且不限职业，新增 `aura_stack_state()` 把同 spellID 连续阈值 1..N 聚合为精确层数（缺层／乱序／重复／来源质量不符／filter 混杂保持 UNKNOWN），全灭为 0；QT 条件双模（填层数走范围、不填走存在性，旧配置兼容）。层数聚合与 QT 派发已由 2026-12-10 日志核对，`0→1→2→3→0` 完整递进且技能 18809 在 3 层触发、归零停止；`priority_attempt` 仅证明输入序列发出，不代表游戏施法成功。设计、施工与实机边界见[通用光环层数设计](UNIVERSAL_AURA_STACKS_DESIGN_2026-12-10.md)和[当前状态](CURRENT_STATUS.md)。
+
+A 路线在游戏内 TEFN 侧新增 `AuraTypeProbe.detect()`，用公开 `isHelpful` 探测光环类型回填观察条目的 filter（PUBLIC 来源、仅用于配置录入，不改运行时 NATIVE_VISUAL 标签）；提供 `obs probe` 命令与编辑器"探测类型"按钮。TEK QT 侧无需改动：`auraPresence` 条件本就不含 filter，聚合层已能消费统一后的 HELPFUL/HARMFUL。详见[通用光环层数设计](UNIVERSAL_AURA_STACKS_DESIGN_2026-12-10.md)。
+
+## 2026-12-10 实验文档审计与分层清理
+
+静态审计发现冷却策略、策略校验、AP 取数等修复项，结论见[实验项目专项审计](EXPERIMENT_AUDIT_2026-12-10.md)。QT 工作台 WorkBuddy 风格 UI 改造出稿并确认 9pt 基准，暂不施工，见[UI 改造设计](QT_UI_WORKBUDDY_REDESIGN_2026-12-10.md)。同日对文档做分层清理：临时探针文档验证后删除（结论并入当前状态）、过时的 Stage41"唯一入口"文档归档并加历史声明、Format 9 历史文档统一加顶部标注；明细见[文档审计与清理记录](DOCUMENT_AUDIT_CLEANUP_2026-12-10.md)。

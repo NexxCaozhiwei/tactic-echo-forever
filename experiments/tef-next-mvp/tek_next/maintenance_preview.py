@@ -81,6 +81,58 @@ def aura_presence_state(observations,now):
                      'observed_at':stamp,'reason':reason}
     return result
 
+def aura_stack_state(observations,now):
+    """把同一光环的连续阈值视觉观察聚合为精确层数；来源与质量原样保留。
+
+    每条观察只表达“是否达到该阈值”；阈值必须从 1 连续、状态必须真在前假在后，
+    全灭表示 0 层，任一未知或身份混杂都保留 UNKNOWN，不伪装成公开数值。
+    """
+    result={}
+    if not isinstance(observations,(list,tuple)) or type(now) not in (int,float) or not math.isfinite(now): return result
+    grouped={}
+    for item in observations:
+        if not isinstance(item,dict) or item.get('enabled') is not True: continue
+        sid=item.get('spellID')
+        if type(sid) is not int or sid<=0: continue
+        if (item.get('condition')!='threshold' or item.get('reason_code')!=9
+              or item.get('unit')!='player' or item.get('filter') not in ('HELPFUL','HARMFUL')
+              or item.get('source')!='NATIVE_VISUAL' or item.get('quality')!='OBSERVATION_ONLY'):
+            continue
+        threshold=item.get('threshold')
+        if type(threshold) is not int or threshold<1 or threshold>255: continue
+        grouped.setdefault(sid,[]).append((threshold,item))
+    for sid,items in grouped.items():
+        thresholds=[entry[0] for entry in items]
+        filters={entry[1].get('filter') for entry in items}
+        base={'value':None,'source':'UNKNOWN','quality':'UNKNOWN','reason':'',
+              'thresholds':tuple(sorted(thresholds))}
+        if len(set(thresholds))!=len(thresholds):
+            result[sid]=dict(base,reason='同一光环存在重复阈值观察'); continue
+        if len(filters)!=1:
+            result[sid]=dict(base,reason='同一光环混入增益与减益过滤'); continue
+        if not 1<=len(thresholds)<=16 or sorted(thresholds)!=list(range(1,len(thresholds)+1)):
+            result[sid]=dict(base,reason='光环阈值未从 1 连续配置'); continue
+        stamps=[entry[1].get('observed_at') for entry in items]
+        if any(type(stamp) not in (int,float) or not math.isfinite(stamp) or now<stamp or now-stamp>0.5 for stamp in stamps):
+            result[sid]=dict(base,reason='光环阈值观察已过期'); continue
+        ordered=sorted(items,key=lambda entry:entry[0])
+        values=[_bool(entry[1].get('value')) for entry in ordered]
+        if any(value is None for value in values):
+            result[sid]=dict(base,reason='光环视觉状态未知'); continue
+        stacks=0; seen_false=False; broken=False
+        for value in values:
+            if value is True:
+                if seen_false: broken=True; break
+                stacks+=1
+            else:
+                seen_false=True
+        if broken:
+            result[sid]=dict(base,reason='光环阈值层数顺序错乱'); continue
+        result[sid]={'value':stacks,'source':'NATIVE_VISUAL','quality':'OBSERVATION_ONLY',
+                     'observed_at':min(stamps),'reason':'','thresholds':tuple(sorted(thresholds)),
+                     'filter':next(iter(filters))}
+    return result
+
 def _bool(value):
     return value if type(value) is bool else None
 
@@ -192,6 +244,21 @@ def condition(c, row, state):
         sid=c.get('spellID')
         if type(sid) is not int or sid<=0:
             return None,'光环条件必须指定独立的观察 SpellID；不会用派发技能 ID 推断'
+        if c.get('min') is not None or c.get('max') is not None:
+            # 层数范围：读取聚合后的连续阈值结果，来源与质量保持观察标签。
+            record=state.get('aura_stacks',{}).get(sid)
+            if not isinstance(record,dict):
+                return None,'光环层数未知：没有连续阈值观察槽'
+            if record.get('source')!='NATIVE_VISUAL' or record.get('quality')!='OBSERVATION_ONLY':
+                return None,'光环层数未知：来源或质量不符合要求'
+            value=record.get('value')
+            if type(value) is not int or value<0:
+                return None,'光环层数未知：'+str(record.get('reason') or '阈值状态不可确认')
+            low,high=c.get('min'),c.get('max')
+            if any(v is not None and (type(v) not in (int,float) or not math.isfinite(v)) for v in (low,high)):
+                return None,'光环层数条件参数无效'
+            result=(low is None or value>=low) and (high is None or value<=high)
+            return result,'光环层数来源 NATIVE_VISUAL／OBSERVATION_ONLY'
         record=state.get('aura_presence',{}).get(sid)
         if not isinstance(record,dict):
             return None,'光环 NATIVE_VISUAL 状态未知：没有唯一且启用的观察槽'

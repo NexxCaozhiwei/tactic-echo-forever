@@ -15,7 +15,7 @@ from plan_model import sequence
 from strategy_preview import (action_key_conflicts, action_public_state, public_state,
                               select_direct_spell_action)
 from trigger_policy import TriggerPolicyState
-from qualification_policy import unknown_qualification_passes, target_mode_decision
+from qualification_policy import unknown_qualification_passes, target_mode_decision, cooldown_qualification_passes
 from skill_eligibility import unit_range_eligibility
 
 
@@ -655,10 +655,9 @@ class ListLoopRun:
         if not passive_qualification_passes(qualifications.get("passive", {}).get(sid)):
             unavailable.append("passive")
         cooldown_active = qualifications.get("cooldown_active", {}).get(sid)
-        if cooldown_active is True:
+        # 只有明确冷却中才阻断；UNKNOWN 放行但保留诊断，不改写原始值。
+        if not cooldown_qualification_passes(cooldown_active):
             unavailable.append("cooldown_active")
-        elif cooldown_active is not False:
-            unknown.append("cooldown_active")
         if unavailable:
             if row.get("skipUnavailable") is True:
                 return "SKIP", "技能不可用且已启用跳过：" + ", ".join(unavailable), None

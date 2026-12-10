@@ -223,7 +223,7 @@ def test_combat_trigger_waits_at_current_step_and_rearms_after_observed_combat_e
     assert second["status"]=="CANDIDATE" and second["candidate"]["trigger_epoch"]==2
 
 
-def test_public_cooldown_obeys_skip_setting_and_missing_state_is_unknown():
+def test_public_cooldown_obeys_skip_setting_and_missing_state_passes():
     now = time.monotonic()
     rows = {1: {"spellID": 101, "skipUnavailable": False}}
     cooling = action(101)
@@ -241,7 +241,8 @@ def test_public_cooldown_obeys_skip_setting_and_missing_state_is_unknown():
     missing["public_state"].pop("cooldown_ready")
     run = ListLoopRun(); assert run.arm({1: {"spellID": 101}}, "normal")
     result = candidate(run, frame(now, [missing]), now)
-    assert result["status"] == "UNKNOWN" and run.index == 1
+    # 2026-12-10 策略：冷却 UNKNOWN 放行，只有明确冷却中阻断。
+    assert result["status"] == "CANDIDATE" and run.index == 1
 
 
 def test_target_loop_uses_target_generation_and_session_change_fail_closed():

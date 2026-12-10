@@ -90,6 +90,8 @@ class Format10Observer:
         # 同一 AP 序号重复截图不会延长字段有效期。
         now=self.freshness.advanced if self.freshness.advanced is not None else now
         if frame.mode==0: self.native_candidates.clear(); return 'SIMULATED',description+' · 模拟帧，仅观察',None
+        # 单帧只构建一次视觉索引字典，后续各观察分支共享；它只读不改。
+        visual=dict(frame.visual)
         p=frame.public
         context=(frame.session,frame.revision,p[30])
         if self.native_context!=context:
@@ -111,7 +113,7 @@ class Format10Observer:
             fields['环境观察']=environment.describe(now)
             fields['环境观察原始页']={i:value for i,value in pages.items() if value!=4095}
         if p[952]==184 and p[954]==1:
-            actions=[]; action_visual=dict(frame.visual)
+            actions=[]; action_visual=visual
             for i in range(96):
                 offset=160+i*8
                 identity=p[offset]+256*p[offset+1]+65536*p[offset+2]
@@ -190,7 +192,7 @@ class Format10Observer:
             fields['自动攻击状态']={1:True,2:False}.get(p[2227])
             fields['自动攻击状态来源']='PUBLIC' if type(fields['自动攻击状态']) is bool else 'UNKNOWN'
         if p[28]==1:
-            visual=dict(frame.visual); auras=[]
+            auras=[]
             for i in range(16):
                 offset=960+16*i
                 if p[offset]!=1: continue
@@ -219,7 +221,7 @@ class Format10Observer:
                               'observed_at':now})
             fields['光环观察']=auras
         if p[29]==1:
-            visual=dict(frame.visual); records=[]
+            records=[]
             for i in range(16):
                 offset=1216+16*i
                 if p[offset]!=2: continue
@@ -255,7 +257,6 @@ class Format10Observer:
                 for slot in range(1,17)]
             fields['配置观察质量']='VALID'
             fields['配置观察诊断']={'revision':p[30],'total':16,'reason':'Format 10 CDM 公开分页'}
-        visual=dict(frame.visual)
         bands={}
         for name,index,count in (('自身生命',1771,5),('当前资源',1772,5),('法力',1773,5),('目标生命',1791,10)):
             value=resource_band(visual[index],count)

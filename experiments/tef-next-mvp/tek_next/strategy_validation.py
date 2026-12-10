@@ -37,6 +37,15 @@ def clean_condition(raw):
         # AP 虽能报告 neutral，原版普通 APL 不允许将它保存为条件参数。
         if raw.get('target') not in ('enemy','friendly','self','none'): raise ValueError('目标类型无效')
         out['target']=raw['target']
+    elif kind=='auraPresence' and (raw.get('min') is not None or raw.get('max') is not None):
+        # 光环层数范围：旧配置只有 value+spellID 仍走下面的存在性分支。
+        # min/max 与 threshold 同源，AP 阈值上限为 255。
+        for key in ('min','max'):
+            n=raw.get(key)
+            if n is not None:
+                if not _number(n) or not 0<=n<=255 or n%1!=0: raise ValueError('光环层数范围无效')
+                out[key]=int(n)
+        if 'min' in out and 'max' in out and out['min']>out['max']: raise ValueError('光环层数范围倒置')
     else:
         if type(raw.get('value')) is not bool: raise ValueError('条件布尔值未知')
         out['value']=raw['value']
@@ -60,10 +69,12 @@ def clean_condition(raw):
         radius=raw.get('radius',10 if kind=='rangedEnemies' else None)
         if not _number(radius) or not 0<radius<=40: raise ValueError('半径无效')
         out['radius']=radius
-    if kind in ('cdmCooldown','cdmBuff','auraPresence','cdmStacks','learned','succeeded','rangedEnemies') and raw.get('spellID') is not None:
+    # rangedEnemies 的 spellID 在完成别名归一后一定被丢弃，不应先对它做
+    # 身份校验；否则一个最终不存在的字段会让本可保存的旧配置报错。
+    if kind in ('cdmCooldown','cdmBuff','auraPresence','cdmStacks','learned','succeeded') and raw.get('spellID') is not None:
         sid=raw['spellID']
         if not _number(sid) or sid%1!=0 or not 1<=sid<=2147483647: raise ValueError('技能身份无效')
-        out['spellID']=sid
+        out['spellID']=int(sid)
     if kind=='rangedEnemies': out['kind']='nearbyEnemies'; out.pop('spellID',None)
     return out
 

@@ -9,7 +9,7 @@ from strategy_preview import (action_key_conflicts, action_public_state, public_
                               select_direct_spell_action)
 from trigger_policy import TriggerPolicyState
 from strategy_validation import clean_behavior, clean_strategies
-from qualification_policy import UNKNOWN_PASS_FIELDS, target_mode_decision
+from qualification_policy import UNKNOWN_PASS_FIELDS, target_mode_decision, cooldown_qualification_passes
 from skill_eligibility import unit_range_eligibility
 
 
@@ -292,10 +292,9 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
         row_for_eval=copy.deepcopy(row); row_for_eval.setdefault('enabled',True)
         outcome=check_row(row_for_eval,normalized,state,index)
         cooldown_active=normalized.get('cooldown_active')
-        if outcome is True and cooldown_active is True:
+        # 2026-12-10 策略：只有明确冷却中才阻断；冷却未知按约束放行但保留原始 UNKNOWN。
+        if outcome is True and not cooldown_qualification_passes(cooldown_active):
             outcome=False
-        elif outcome is True and cooldown_active is not False:
-            outcome=None
         unavailable=next((label for key,label in (
             ('known','技能未学'),('usable','技能当前不可用'),('power_ok','当前资源不足'),
             ('loss_control_clear','该技能逐技能失控资格不满足'))

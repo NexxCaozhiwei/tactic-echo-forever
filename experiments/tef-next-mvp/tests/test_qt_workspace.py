@@ -2219,3 +2219,48 @@ def test_legacy_review_write_exception_preserves_lock_and_does_not_crash(app,tmp
     w.collect_legacy_unknown()
     assert w.maintenance_journal.exists() and not w.maintenance_journal.unconfirmed()
     w.close()
+
+
+def test_advanced_switches_allow_legacy_true_and_lock_when_supported(app,tmp_path):
+    w=Workbench(tmp_path,observe=False); w.browse='全部'
+    def select(behavior):
+        data={'apl':{'custom':{'MAGE':{'single':{1:{'spellID':10157,'behavior':behavior}}}}},
+              'selectedPlans':{'apl':'single'},'enabledPlans':{'apl':{'single':True}}}
+        w.workspace.data=copy.deepcopy(data); w.workspace.saved=copy.deepcopy(data); w.refresh_plans()
+        plan_index=next(i for i,plan in enumerate(w.plans) if plan[0]=='优先级推荐' and plan[2]=='single')
+        w.plan_tree.setCurrentIndex(w.plan_model.index(plan_index,0))
+        w.rows.setCurrentIndex(w._row_index_for_path((1,)))
+    # 旧 true 值仍显示且可交互，让用户能改回已实现的 false。
+    select({'preempt':True,'emergency':True,'preemptChannel':True})
+    assert w.preempt.isChecked() and w.preempt.isEnabled()
+    assert w.emergency.isChecked() and w.emergency.isEnabled()
+    # 已是唯一允许值 false 后禁用交互，避免误勾未接入的 true。
+    select({'preempt':False,'emergency':False})
+    assert not w.preempt.isChecked() and not w.preempt.isEnabled()
+    assert not w.emergency.isChecked() and not w.emergency.isEnabled()
+    w.close()
+
+
+def test_arcane_stack_probe_reads_bits_and_logs_only_on_change(app,tmp_path):
+    # 【临时探针·验证后删除】验证四格读取、逐级推断与去重日志。
+    from qt_prototype.arcane_stack_probe import Probe, read_bits, inferred_stack, describe
+    fields={'奥冲观察':{'CDM层数阈值':[True,True,False,None],'来源':'NATIVE_VISUAL','质量':'OBSERVATION_ONLY'},
+            '观察帧时间':10.0,'采集帧身份':{'session':7,'tick':42}}
+    sample=read_bits(fields)
+    assert sample['bits']==(True,True,False,None) and sample['source']=='NATIVE_VISUAL'
+    assert inferred_stack(sample['bits']) is None  # 含未知，不能推断
+    fields['奥冲观察']['CDM层数阈值']=[True,True,False,False]
+    assert inferred_stack(read_bits(fields)['bits'])==2
+    assert '≥1:亮' in describe(read_bits(fields))
+
+    class FakeLog:
+        def __init__(self): self.rows=[]
+        def write(self,event,**details): self.rows.append((event,details)); return True
+    log=FakeLog(); probe=Probe(log)
+    probe.observe(fields,10.0); probe.observe(fields,10.2)  # 重复不写
+    fields['奥冲观察']['CDM层数阈值']=[True,True,True,False]
+    probe.observe(fields,11.0)
+    assert len(log.rows)==2 and log.rows[0][0]=='arcane_stack_probe'
+    assert log.rows[0][1]['bits']==[True,True,False,False]
+    assert log.rows[1][1]['bits_previous']==[True,True,False,False]
+    assert log.rows[0][1]['frame_session']==7 and log.rows[0][1]['age_ms']==0

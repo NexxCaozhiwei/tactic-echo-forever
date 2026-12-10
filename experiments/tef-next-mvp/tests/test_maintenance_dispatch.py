@@ -86,12 +86,14 @@ def test_format10_dispatch_accepts_full_width_session_and_tick_identity():
         run=SingleAttempt(); assert run.arm(config,'MAGE')
         assert run.choose(fields,actions,10.2) is None and '身份未知' in run.reason
 
-def test_single_attempt_requires_explicit_public_cooldown_ready_state():
+def test_single_attempt_only_blocks_when_explicitly_cooling():
     config,fields,actions=data(); run=SingleAttempt(); assert run.arm(config,'MAGE')
     actions[0]['public_state']['cooldown_ready']=False
     assert run.choose(fields,actions,10.2) is None and '冷却中' in run.reason
     actions[0]['public_state'].pop('cooldown_ready')
-    assert run.choose(fields,actions,10.2) is None and '冷却状态未知' in run.reason
+    # 2026-12-10 策略：冷却 UNKNOWN 放行，但保留原始 UNKNOWN 诊断。
+    assert run.choose(fields,actions,10.2) is not None
+    assert run.diagnostic and '冷却状态' in run.diagnostic.get('detail','')
 
 def test_unknown_condition_or_conflicting_input_blocks():
     config,fields,actions=data(); run=SingleAttempt(); assert run.arm(config,'MAGE')
@@ -177,7 +179,8 @@ def test_priority_dispatch_does_not_implicitly_require_cooldown_ready():
     fields['环境观察原始页']={0:2,10:0}
     run=SingleAttempt(); assert run.arm_priority({1:row},'PALADIN')
     decision=run.choose(fields,[action],10.2)
-    assert decision is None and run.diagnostic['category']=='状态未知', run.reason
+    # 2026-12-10 策略：冷却 UNKNOWN 不再是默认阻断项。
+    assert decision is not None and decision.spell_id==20271
 
 def test_priority_dispatch_preflight_keeps_explicit_ready_gate_separate_from_apl():
     config,fields,_=data(); fields['职业']=2
@@ -188,10 +191,11 @@ def test_priority_dispatch_preflight_keeps_explicit_ready_gate_separate_from_apl
     fields['目标存在']=1; fields['目标敌对']=1; fields['战斗']=1
     fields['环境观察原始页']={0:2,10:0}
     run=SingleAttempt(); assert run.arm_priority({1:row},'PALADIN')
-    assert run.choose(fields,[action],10.2) is None
-    assert run.diagnostic['stage']=='APL 策略求值'
-    assert run.diagnostic['category']=='状态未知'
-    assert '状态未知' in run.diagnostic['detail']
+    # 旧 requireReady 字段不控制门禁；冷却 UNKNOWN 按 2026-12-10 策略放行。
+    assert run.choose(fields,[action],10.2) is not None
+    assert run.diagnostic['stage']=='技能资格复核'
+    assert run.diagnostic['category']=='未知资格按约束放行'
+    assert '冷却状态' in run.diagnostic['detail']
 
 def test_priority_dispatch_uses_valid_native_visual_cdm_without_changing_its_provenance():
     _,fields,_=data(); fields['职业']=2

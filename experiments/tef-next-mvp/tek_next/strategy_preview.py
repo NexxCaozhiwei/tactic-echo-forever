@@ -1,6 +1,6 @@
 """Format 10 状态与能力表允许的原生视觉观察；策略预览不发送输入。"""
 import math
-from maintenance_preview import aura_presence_state, cdm_state, evaluate_row
+from maintenance_preview import aura_presence_state, aura_stack_state, cdm_state, evaluate_row
 from condition_capabilities import CLASS_TOKENS, observation_source_allowed
 from skill_eligibility import (metadata_target_profile, effect_relation,
                                player_only_effect_status, unit_range_eligibility)
@@ -9,6 +9,31 @@ from binding_codes import binding_from_token
 
 def _boolean(value):
     return bool(value) if type(value) is int and value in (0, 1) else None
+
+
+def configured_cdm_page(fields, *, require_index_set=False, require_total_range=False):
+    """校验 TEFN 配置观察分页的公共结构，返回 (诊断, 分页) 或 None。
+
+    所有预览入口共用整份分页、代次、长度和逐项身份的基线校验；各调用点
+    额外的 index 集合或 total 取值约束通过参数显式声明，避免三份拷贝演进不一致。
+    """
+    if not isinstance(fields, dict) or fields.get('配置观察质量') != 'VALID':
+        return None
+    metadata = fields.get('配置观察诊断')
+    configured = fields.get('配置观察')
+    if not isinstance(metadata, dict) or type(metadata.get('total')) is not int or type(metadata.get('revision')) is not int:
+        return None
+    total = metadata['total']
+    if require_total_range and not 1 <= total <= 255:
+        return None
+    if not isinstance(configured, (list, tuple)) or len(configured) != total:
+        return None
+    if any(not isinstance(item, dict) or item.get('revision') != metadata['revision']
+           or (require_index_set and type(item.get('index')) is not int) for item in configured):
+        return None
+    if require_index_set and {item['index'] for item in configured} != set(range(1, total + 1)):
+        return None
+    return metadata, configured
 
 
 def _bounds(raw, maximum=None):
@@ -139,6 +164,7 @@ def public_state(fields, now, *, mode='public'):
         'cdm_buff_quality': {}, 'cdm_cooldown_quality': {}, 'cdm_identity_quality': {},
         'cdm_buff_reason': {}, 'cdm_cooldown_reason': {}, 'cdm_identity_reason': {},
         'aura_presence': aura_presence_state(fields.get('光环观察'),now),
+        'aura_stacks': aura_stack_state(fields.get('光环观察'),now),
         'allow_native_cdm': allow_native_cdm,
         'allow_native_aura': allow_native_aura,
         'evaluation_mode': mode,
@@ -209,14 +235,9 @@ def public_state(fields, now, *, mode='public'):
 
     # CDM 条件必须依赖完整的 TEFN 配置观察分页；AP 的局部颜色值本身
     # 不构成身份授权，也不能替代配置中的启用项。
-    metadata=fields.get('配置观察诊断'); configured=fields.get('配置观察')
-    if (fields.get('配置观察质量')=='VALID' and isinstance(metadata,dict)
-            and type(metadata.get('total')) is int and 1<=metadata['total']<=255
-            and type(metadata.get('revision')) is int
-            and isinstance(configured,(list,tuple)) and len(configured)==metadata['total']
-            and all(isinstance(item,dict) and item.get('revision')==metadata['revision']
-                    and type(item.get('index')) is int for item in configured)
-            and {item['index'] for item in configured}==set(range(1,metadata['total']+1))):
+    page=configured_cdm_page(fields,require_index_set=True,require_total_range=True)
+    if page is not None:
+        configured=page[1]
         state['configured_cdm_valid']=True
         state['configured_cdm_entries']=[item for item in configured if item.get('kind')=='cdm']
 
@@ -242,11 +263,9 @@ def public_state(fields, now, *, mode='public'):
     # 独立配置观察分页的 NATIVE_VISUAL 仅由显式授权的策略调用方读取。
     # 先检查整份分页、代次、顺序和精确槽身份；颜色值还须由桌面端稳定帧确认，
     # 且 cdm_state 会再次检查启用状态、布尔类型、分类／冷却 ID 唯一性及新鲜度。
-    metadata=fields.get('配置观察诊断'); configured=fields.get('配置观察')
-    if (allow_native_cdm and fields.get('配置观察质量')=='VALID' and isinstance(metadata,dict)
-            and type(metadata.get('total')) is int and type(metadata.get('revision')) is int
-            and isinstance(configured,(list,tuple)) and len(configured)==metadata['total']
-            and all(isinstance(item,dict) and item.get('revision')==metadata['revision'] for item in configured)):
+    page=configured_cdm_page(fields) if allow_native_cdm else None
+    if page is not None:
+        metadata,configured=page
         observed=cdm_state(configured,now,expected_total=metadata['total'],allow_native_visual=True)
         # 公开值优先；独立配置颜色只填补尚无公开值的精确身份。
         for key in ('cdm_buff','cdm_cooldown','cdm_identity','cdm_identity_spell',

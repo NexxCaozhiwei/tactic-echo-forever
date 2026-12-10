@@ -37,7 +37,7 @@ from dispatch_records import (persist_before_input_call, persist_input_outcome,
                               settle_not_called_attempt)
 from diagnostics import SessionLog
 from issue_collector import IssueCollector,IssueLog
-from strategy_preview import preview_row
+from strategy_preview import preview_row, configured_cdm_page
 from priority_preview import (preview_priority, reset_combat_usage_on_entry,
                               reconcile_group_consumed_target, record_finished_group_previews,
                               observe_priority_edges)
@@ -101,6 +101,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self._build()
         from .hud_controller import HudController
         self.hud_controller=HudController(self)
+        # 【临时探针·验证后删除】奥冲四格层数：只在诊断面板显示并落独立会话日志。
+        from .arcane_stack_probe import Probe as ArcaneStackProbe
+        self.arcane_stack_probe=ArcaneStackProbe(self._session_log(self.root/'arcane-stack-probe'))
         self.refresh_plans()
         self.icon_timer=QTimer(self); self.icon_timer.setSingleShot(True); self.icon_timer.timeout.connect(self.update_icons)
         self.assets.changed.connect(self.queue_icon_refresh); self.assets.failed.connect(lambda reason:self.statusBar().showMessage('资源处理失败：'+reason,10000))
@@ -807,7 +810,11 @@ class Workbench(ProjectTransferActions,QMainWindow):
         for label,value in (('不循环','none'),('普通循环','normal'),('切目标重置（需目标代次）','target'),('脱战重置','combat')): self.sequence_loop.addItem(label,value)
         self.sequence_loop.currentIndexChanged.connect(self.update_loop_mode); sequence_bar.addWidget(self.sequence_loop)
         self.sequence_status=QLabel('列表循环派发：已停止'); sequence_bar.addWidget(self.sequence_status,1); diag_layout.addLayout(sequence_bar)
-        self.diag_text=QPlainTextEdit(); self.diag_text.setReadOnly(True); diag_layout.addWidget(self.diag_text); self.diag.setWidget(diag_panel)
+        self.diag_text=QPlainTextEdit(); self.diag_text.setReadOnly(True); diag_layout.addWidget(self.diag_text)
+        # 【临时探针·验证后删除】奥冲四格层数观察，仅显示与日志，不参与求值。
+        self.arcane_stack_probe_label=QLabel('探针｜奥冲四格：等待有效观察帧'); self.arcane_stack_probe_label.setWordWrap(True)
+        diag_layout.addWidget(self.arcane_stack_probe_label)
+        self.diag.setWidget(diag_panel)
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea,self.diag); self.diag.hide(); diagnostic.toggled.connect(self.diag.setVisible); self.diag.visibilityChanged.connect(diagnostic.setChecked)
         base=QWidget(); layout=QVBoxLayout(base); top=QHBoxLayout(); self.title=QLabel('TEK Next Qt · 独立草稿'); self.title.setObjectName('heading'); top.addWidget(self.title)
         self.dispatch_toggle=QPushButton('启动当前方案'); self.dispatch_toggle.setObjectName('dispatchToggle'); self.dispatch_toggle.setCheckable(True)
@@ -886,7 +893,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.advanced_area=QWidget(); advanced_layout=QFormLayout(self.advanced_area); advanced_layout.setContentsMargins(8,2,8,2)
         advanced_layout.addRow('使用额度范围',self.scope); advanced_layout.addRow(self.preempt); advanced_layout.addRow(self.preempt_channel); advanced_layout.addRow(self.emergency); advanced_layout.addRow('紧急后操作',self.after); advanced_layout.addRow('技能组退出',self.group_exit); advanced_layout.addRow(self.group_maintain); advanced_layout.addRow(self.adopt_cast); self.advanced_area.setVisible(False); rv.addWidget(self.advanced_area)
         self.advanced_toggle=advanced_toggle
-        self.advanced_notice=QLabel('能力提示：APL／列表已接入持续、条件重触发和每战斗触发；目标触发、抢占及紧急规则尚未接入。可用性、资源、范围和目标关系未知时按约束放行但保留未知诊断；技能冷却中或冷却未知默认阻止派发。目标方式只透传动作栏按键，不自动选目标或点地。')
+        self.advanced_notice=QLabel('能力提示：APL／列表已接入持续、条件重触发和每战斗触发；目标触发、抢占及紧急规则尚未接入。可用性、资源、范围、目标关系和冷却状态未知时按约束放行但保留未知诊断；只有明确冷却中才阻断。目标方式只透传动作栏按键，不自动选目标或点地。')
         self.advanced_notice.setWordWrap(True); self.advanced_notice.setObjectName('muted'); rv.addWidget(self.advanced_notice)
         self.strategy=QLabel('所有“使用”策略组都必须满足；任一“跳过”策略组满足时就跳过该技能。组内条件全部满足才算该组满足。'); self.strategy.setWordWrap(True); rv.addWidget(self.strategy)
         self.qualification_diagnostic=QLabel('默认技能资格：请选择技能'); self.qualification_diagnostic.setWordWrap(True); rv.addWidget(self.qualification_diagnostic)
@@ -1234,9 +1241,20 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self._set_mode_options(self.scope,'scope',mode)
         self._set_mode_options(self.after,'after',mode)
         self.scope.setEnabled(bool(is_apl or is_list))
-        self.preempt.setEnabled(bool(is_apl or is_list))
-        self.preempt_channel.setEnabled(bool((is_apl or is_list) and self.preempt.isChecked()))
-        self.emergency.setEnabled(bool(is_maintenance))
+        # 这些高级开关在能力表中所有模式都只登记了 false。按 AGENTS.md：
+        # 未实现旧值仍显示且可改回已实现值；已是唯一允许值时禁用交互，避免
+        # 勾选未接入值后被 update_field 回滚的误导。未来放开 true 会自动恢复。
+        def enabled_by_capability(checkbox,field):
+            choices=[value for value in (True,False) if is_mode_value_supported(field,value,mode)]
+            if len(choices)==1:
+                checkbox.setEnabled(checkbox.isChecked()!=choices[0])
+            else:
+                checkbox.setEnabled(True)
+        enabled_by_capability(self.preempt,'preempt')
+        enabled_by_capability(self.preempt_channel,'preemptChannel')
+        enabled_by_capability(self.emergency,'emergency')
+        if self.preempt_channel.isEnabled() and not self.preempt.isChecked():
+            self.preempt_channel.setEnabled(False)
         self.after.setEnabled(bool(is_apl or is_list or is_maintenance))
         unsupported=[]
         if not is_mode_value_supported('targetMode',target,mode): unsupported.append('指定目标方式：'+str(target))
@@ -1334,7 +1352,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if not isinstance(row,dict):
             self.qualification_diagnostic.setText('默认技能资格：请选择技能'); return
         fields=self.latest_fields
-        if not isinstance(fields,dict) or public_state(fields,time.monotonic(),mode='priority') is None:
+        # 同一帧只构造一次完整公开状态，避免重复遍历动作目录与 CDM 分页。
+        now=time.monotonic()
+        state=public_state(fields,now,mode='priority') if isinstance(fields,dict) else None
+        if state is None:
             text='默认技能资格：观察未知或过期，不能作为有效资格。'
         else:
             sid=row.get('spellID'); metadata=fields.get('技能属性目录',{})
@@ -1343,7 +1364,6 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 value=values.get(key,{}).get(sid)
                 return yes if value is True else no if value is False else 'UNKNOWN'
             raw=values.get('in_range',{}).get(sid)
-            state=public_state(fields,time.monotonic(),mode='priority')
             range_state=unit_range_eligibility(raw,metadata.get(sid) if isinstance(metadata,dict) else None,sid,
                 target_mode=row.get('targetMode','auto'),target_relation=(state or {}).get('target_type'))
             text='默认技能资格（只读；不代表已经允许输入）\n'+'；'.join([
@@ -1354,7 +1374,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 '资源：'+status('power_ok','足够','不足'),
                 '单位范围适用性：'+str(range_state)+'（原始 '+str(raw)+'）',
                 '逐技能失控资格：'+status('loss_control_clear','无限制','受限')])
-            text+='\n可用／资源／范围／逐技能失控 UNKNOWN 按现有约束不否决；冷却及已学未知不能确认为合格；被动属性 UNKNOWN 不单独否决，也不代表已确认主动。'
+            text+='\n可用／资源／范围／逐技能失控／冷却 UNKNOWN 按现有约束不否决（仅明确冷却中阻断）；已学未知不能确认为合格；被动属性 UNKNOWN 不单独否决，也不代表已确认主动。'
         from spellbook_attributes import skill_attribute_status,STATUS_NAMES
         report=(fields or {}).get('法术书属性诊断',getattr(self,'skill_attribute_diagnostics',{}))
         code=skill_attribute_status(report,row.get('spellID'))
@@ -1449,14 +1469,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
         fields=self.latest_fields
         if not isinstance(fields,dict): return []
         rows=[]
-        metadata=fields.get('配置观察诊断')
-        configured=fields.get('配置观察')
-        if (fields.get('配置观察质量')!='VALID' or not isinstance(metadata,dict)
-                or type(metadata.get('total')) is not int or type(metadata.get('revision')) is not int
-                or not isinstance(configured,(list,tuple)) or len(configured)!=metadata['total']
-                or any(not isinstance(row,dict) or row.get('revision')!=metadata['revision'] for row in configured)
-                or {row.get('index') for row in configured if isinstance(row,dict)}!=set(range(1,metadata['total']+1))):
-            return []
+        page=configured_cdm_page(fields,require_index_set=True)
+        if page is None: return []
+        configured=page[1]
         rows.extend(row for row in configured if isinstance(row,dict) and row.get('kind')=='cdm' and row.get('enabled') is True)
         names={}
         for row in getattr(self,'spellbook_rows',[]):
@@ -3399,7 +3414,12 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.issue_collector.ingest({'event':'observation_invalid','reason':str(reason)},self.issue_context())
         self._last_issue_observation=(status,reason)
         self.observation_status=status; self.observation_reason=reason
-        self.latest_fields=fields if status=='OBSERVING' and isinstance(fields,dict) else None
+        # 单帧只装饰并赋值一次；后续诊断、施法历史与派发共用同一份字段。
+        if status in ('VALID','OBSERVING') and isinstance(fields,dict):
+            fields=self._decorate_observation((status,reason,fields))[2]
+            self.latest_fields=fields
+        else:
+            self.latest_fields=None
         if status not in ('VALID','OBSERVING') and self.priority_active:
             pending=self.maintenance_journal.exists() or self.priority_run.attempted
             waiting=('；未决输入仍保留待核查锁' if pending else '；运行历史未重置')
@@ -3434,9 +3454,6 @@ class Workbench(ProjectTransferActions,QMainWindow):
         else:
             if previous_live: self.historical_class=previous_live
             self.current_class=None
-        if status in ('VALID','OBSERVING') and isinstance(fields,dict):
-            fields=self._decorate_observation((status,reason,fields))[2]
-            self.latest_fields=fields
         if self.browse=='自动' and token!=previous_live: self.refresh_plans(preserve=False)
         state_text=status+' · '+reason+control_hint+self._identity_summary()
         self.state.setText(state_text); self.state.setToolTip(state_text)
@@ -3446,6 +3463,11 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if isinstance(identity,dict): self.protection.observe_frame(identity.get('session'),identity.get('tick'),True,observed_at=identity.get('observed_at'),source_bounds=identity.get('bounds'))
             else: self.protection.observe_frame(None,None,False)
             _,protection_reason=self.protection.preflight('F1'); self.protection_label.setText('半自动输入监控（F1 示例）：'+protection_reason)
+        # 【临时探针·验证后删除】读取四格层数信号并只在变化时落日志；不影响派发。
+        from .arcane_stack_probe import describe as describe_arcane_probe
+        probe_sample=self.arcane_stack_probe.observe(self.latest_fields,time.monotonic())
+        probe_text=describe_arcane_probe(probe_sample)
+        if self.arcane_stack_probe_label.text()!=probe_text: self.arcane_stack_probe_label.setText(probe_text)
         if self.diag.isVisible():
             data={k:v for k,v in (fields or {}).items() if k not in ('动作目录','技能属性目录')} if isinstance(fields,dict) else {}
             text='状态：'+status+'\n'+reason+'\n动作数量：'+str(len(fields.get('动作目录',[])) if isinstance(fields,dict) else '未知')+'\n'+str(data)

@@ -563,13 +563,14 @@ def test_priority_preview_skips_known_cooldown_and_keeps_lower_priority_candidat
     assert '冷却中' in result['rows'][0]['reason']
 
 
-def test_priority_preview_requires_public_cooldown_state_even_without_legacy_flag():
+def test_priority_preview_allows_unknown_cooldown_without_legacy_flag():
     action={'kind':'spell','id':101,'key':1,'learned':True,
             'public_state':{'usable':True,'power_ok':True,'in_range':True}}
+    # 2026-12-10 策略：只有明确冷却中阻断，UNKNOWN 放行；requireReady 不控制该门禁。
     result=preview_priority({1:{'spellID':101}},fields([action]),5.1)
-    assert result['status']=='UNKNOWN' and result['candidate'] is None
+    assert result['status']=='CANDIDATE' and result['candidate']['index']==1
     explicit=preview_priority({1:{'spellID':101,'requireReady':True}},fields([action]),5.1)
-    assert explicit['status']=='UNKNOWN' and explicit['candidate'] is None
+    assert explicit['status']=='CANDIDATE' and explicit['candidate']['index']==1
 
 
 def test_explicit_cooldown_strategy_requires_public_cooldown_value():

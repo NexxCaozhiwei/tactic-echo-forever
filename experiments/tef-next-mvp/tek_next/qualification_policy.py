@@ -70,6 +70,17 @@ def target_mode_decision(raw_mode, fields):
     return True, mode, note
 
 
+def cooldown_qualification_passes(value):
+    """冷却门禁：仅明确冷却中才阻断，UNKNOWN 与明确就绪都放行。
+
+    2026-12-10 用户确认的策略调整：NATIVE_VISUAL 的冷却就绪此前已被
+    Format10Observer 写入 public_state 并当作 PUBLIC 资格使用；现明确这是
+    实际运行后的产品决定，TEFN 实验统一改为「只有冷却中才阻断」。原始
+    UNKNOWN 仍原样保留在字段与诊断中，不转写成已就绪或 PUBLIC。
+    """
+    return value is not True
+
+
 def passive_qualification_passes(value):
     """仅公开明确被动才否决；未知不等于主动。"""
     return value is not True

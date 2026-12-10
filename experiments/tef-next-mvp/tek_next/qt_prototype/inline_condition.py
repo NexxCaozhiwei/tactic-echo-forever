@@ -58,7 +58,7 @@ class InlineCondition(QWidget):
         self.message=QLabel(''); self.message.setWordWrap(True); form.addRow(self.message)
         if kind=='auraPresence':
             status,reason=kind_status(kind,mode,class_token)
-            self.message.setText('数据来源：TEFN NATIVE_VISUAL／OBSERVATION_ONLY；状态：%s。%s' % (status,reason))
+            self.message.setText('数据来源：TEFN NATIVE_VISUAL／OBSERVATION_ONLY；状态：%s。不填层数＝存在性；填最小／最大层数＝按同 ID 连续阈值 1..N 聚合的层数判断。%s' % (status,reason))
         elif kind in ('cdmBuff','cdmCooldown'):
             self._update_capability_message(kind)
         else:
@@ -76,7 +76,9 @@ class InlineCondition(QWidget):
         is_cdm=kind in ('cdmCooldown','cdmBuff')
         same_kind=kind==self.condition.get('kind')
         legacy_id=kind in ('auraPresence','learned','succeeded','cdmStacks')
-        visible={self.value:kind not in NUMERIC and kind!='targetType',self.minimum:numeric,self.maximum:numeric,
+        # auraPresence 双模：状态下拉与 min/max 同显，按是否填写层数择一。
+        value_visible=(kind not in NUMERIC or kind=='auraPresence') and kind!='targetType'
+        visible={self.value:value_visible,self.minimum:numeric,self.maximum:numeric,
             self.radius:kind=='nearbyEnemies',self.target:kind=='targetType',
             self.control:kind=='lossOfControl',self.identity:legacy_id,
             self.cdm_identity:is_cdm,self.cdm_choice:is_cdm,
@@ -148,7 +150,10 @@ class InlineCondition(QWidget):
                 if widget.isHidden(): continue
                 if isinstance(widget,QComboBox):
                     value=widget.currentData()
-                    if value is None: raise ValueError('请选择'+key)
+                    if value is None:
+                        # 光环双模：层数模式下状态下拉可留空，由下方择一逻辑决定。
+                        if key=='value' and self.current_kind=='auraPresence': continue
+                        raise ValueError('请选择'+key)
                     candidate[key]=value
                 else:
                     value=widget.text().strip()
@@ -183,8 +188,14 @@ class InlineCondition(QWidget):
                 candidate.pop('cooldownID',None); candidate.pop('cdmCategory',None)
                 if entry:
                     candidate['cooldownID']=entry['cooldownID']; candidate['cdmCategory']=entry['category']
-            if candidate.get('kind')=='auraPresence' and candidate.get('spellID') is None:
-                raise ValueError('光环条件需要明确的观察 SpellID；不会按当前派发技能推断。')
+            if candidate.get('kind')=='auraPresence':
+                if candidate.get('spellID') is None:
+                    raise ValueError('光环条件需要明确的观察 SpellID；不会按当前派发技能推断。')
+                # 双模择一：填写层数时按范围求值并移除状态值；未填时保留状态值走存在性。
+                if 'min' in candidate or 'max' in candidate:
+                    candidate.pop('value',None)
+                elif 'value' not in candidate:
+                    raise ValueError('光环条件请填写最小／最大层数，或选择存在状态。')
             if candidate.get('kind') in ('cdmBuff','cdmCooldown') and not any(
                     candidate.get(key) is not None for key in ('cooldownID','cdmSpellID','spellID')):
                 raise ValueError('CDM 条件需要明确的观察身份；不会按当前派发技能推断。')

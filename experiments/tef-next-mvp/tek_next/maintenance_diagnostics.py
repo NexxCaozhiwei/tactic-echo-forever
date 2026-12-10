@@ -1,5 +1,5 @@
 """增益维护候选的只读逐项诊断；不会封存或执行输入。"""
-from qualification_policy import passive_qualification_passes
+from qualification_policy import passive_qualification_passes, cooldown_qualification_passes
 import time
 
 from binding_codes import binding_from_token
@@ -73,10 +73,10 @@ def trace_maintenance(config, class_token, fields, now=None, runtime_state=None)
                 blockers.append('法术书公开标记为被动技能')
             elif qualification_components['passive'] is not False:
                 passed_unknown.append('被动属性')
-            if cooldown_active is True:
+            if not cooldown_qualification_passes(cooldown_active):
                 blockers.append('技能处于公开冷却中；默认禁止派发')
             elif cooldown_active is not False:
-                blockers.append('公开冷却状态未知；默认阻止派发')
+                passed_unknown.append('冷却状态')
         if not isinstance(fields.get('采集帧身份'), dict):
             blockers.append('输入保护要求的帧会话、序号或采集窗口身份未知')
         if len(matches) != 1:

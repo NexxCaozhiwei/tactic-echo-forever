@@ -1,5 +1,7 @@
 # TEF Next Stage41 当前状态与交接
 
+> **历史归档文档（2026-12-10 归档）**：本文形成时自称"唯一当前状态入口"，仅代表 Stage41 阶段的历史结论，**已不是当前状态入口**。当前状态以[当前状态清单](../../CURRENT_STATUS.md)为准，技术路线见[技术路线汇总](../../TECHNICAL_ROUTES.md)，当前遗留事项见[TEFN 剩余工作](../../TEFN_REMAINING_WORK.md)。下方正文按原样保留历史证据，不据此判断当前功能状态。
+
 日期：2026-12-05
 
 本文件是 TEF Next 实验项目的唯一当前状态入口。其他阶段记录保留形成时的历史结论。Stage41 收口后暂停后续阶段；没有新指示前，不启动 Stage42 或更大范围施工。
@@ -23,7 +25,7 @@
 | 身份依据 | `_forever_\.flavor.info` 标识 `wowf`；客户端程序版本为71309 |
 | 易混淆信息 | 父目录 `.build.info` 中的 `wow / 12.1.7.71319` 属于另一产品，不应作为 Forever 资源缓存身份 |
 
-Format 10 字节、基础帧、扩展区及视觉格解释见[协议规范](AP_PROTOCOL_SPEC.md)和[分区草案](FORMAT10_LAYOUT_PROPOSAL.md)。原生视觉状态保持只读，不接入外部自动输入。
+Format 10 字节、基础帧、扩展区及视觉格解释见[协议规范](../../AP_PROTOCOL_SPEC.md)和[分区草案](../../FORMAT10_LAYOUT_PROPOSAL.md)。原生视觉状态保持只读，不接入外部自动输入。
 
 ## 插件部署与 Qt 候选
 
@@ -76,7 +78,7 @@ Format 10 字节、基础帧、扩展区及视觉格解释见[协议规范](AP_P
 
 ## 本地 CASC 图标 POC
 
-提取、转换、AssetService 缓存读取结果与限制见[CASC 本地图标资源 POC](CASC_ASSET_POC_2026-12-05.md)。资源仅留在本机。
+提取、转换、AssetService 缓存读取结果与限制见[CASC 本地图标资源 POC](../../CASC_ASSET_POC_2026-12-05.md)。资源仅留在本机。
 
 ## 后续暂停边界
 

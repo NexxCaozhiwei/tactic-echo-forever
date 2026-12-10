@@ -146,7 +146,10 @@ class ConditionDialog(QDialog):
         identity_visible=legacy_id or is_cdm
         label=self.layout().labelForField(self.identity)
         if label: label.setText('CDM 提示框里的 SpellID' if is_cdm else '观察 SpellID（非派发技能）')
-        for widget,visible in ((self.value,kind is not None and kind not in NUMERIC and kind!='targetType'),(self.minimum,kind in NUMERIC),(self.maximum,kind in NUMERIC),(self.radius,kind=='nearbyEnemies'),(self.identity,identity_visible),(self.cdm_choice,is_cdm),(self.cooldown_id,False),(self.cdm_category,False),(self.target,kind=='targetType'),(self.control,kind=='lossOfControl')):
+        # auraPresence 采用双模：不填层数时为存在性（状态下拉），填层数时为范围判断。
+        # 因此状态下拉与 min/max 同时显示，由保存逻辑按是否填写层数择一。
+        value_visible=kind is not None and (kind not in NUMERIC or kind=='auraPresence') and kind!='targetType'
+        for widget,visible in ((self.value,value_visible),(self.minimum,kind in NUMERIC),(self.maximum,kind in NUMERIC),(self.radius,kind=='nearbyEnemies'),(self.identity,identity_visible),(self.cdm_choice,is_cdm),(self.cooldown_id,False),(self.cdm_category,False),(self.target,kind=='targetType'),(self.control,kind=='lossOfControl')):
             widget.setVisible(visible); form.labelForField(widget).setVisible(visible)
         self.dependency.setVisible(is_cdm); form.labelForField(self.dependency).setVisible(is_cdm)
     def update_cdm_dependency(self):
@@ -186,6 +189,9 @@ class ConditionDialog(QDialog):
                 if (kind=='nearbyEnemies' and result.get('radius') not in capability['radius_options']
                         and not (isinstance(self.original,dict) and self.original.get('radius')==result.get('radius'))):
                     raise ValueError('该半径没有对应的公开观察页；旧配置可以保留，但不能新建。')
+                if kind=='auraPresence' and 'min' not in result and 'max' not in result:
+                    # 未填层数则退回存在性语义，沿用状态下拉的值。
+                    result['value']=self.value.currentData()
             elif kind=='targetType': result['target']=self.target.currentData()
             else:
                 result['value']=self.value.currentData()
