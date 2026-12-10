@@ -20,13 +20,14 @@ from .inline_condition import InlineCondition
 from .assets import AssetService
 from .performance import RuntimePerformance
 from workspace_context import CLASSES, class_plans, public_class
-from .theme import STYLE
+from .theme import STYLE, SPACE_XS, SPACE_SM, SPACE_MD, SPACE_LG
 from .workspace import Workspace
 from .app_settings import AppSettingsStore
 from .software_settings import SoftwareSettingsDialog
 from .diagnostics_bundle import cleanup_old_logs, expired_log_paths, export_diagnostic_bundle, runtime_diagnostic_snapshot
 from .project_transfer import ProjectTransferActions
 from input_protection import InputProtection
+from dispatch_readiness import ReadinessContext, dispatch_start_readiness, dispatch_game_gate
 from maintenance_dispatch import SingleAttempt, attempt_once, configured_maintenance
 from cast_history import CastHistory
 from maintenance_lease import MaintenanceLease
@@ -36,7 +37,8 @@ from dispatch_records import (persist_before_input_call, persist_input_outcome,
                               persist_receipt_state, persist_receipt_resolution,
                               settle_not_called_attempt)
 from diagnostics import SessionLog
-from issue_collector import IssueCollector,IssueLog
+from issue_collector import (IssueCollector,IssueLog,classify_observation_state,
+    normalize_observation_reason,observation_ingestable,OBS_PERSISTENT_SECONDS)
 from strategy_preview import preview_row, configured_cdm_page
 from priority_preview import (preview_priority, reset_combat_usage_on_entry,
                               reconcile_group_consumed_target, record_finished_group_previews,
@@ -69,6 +71,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.app_settings_store=AppSettingsStore(self.root/'app-settings.json'); self.app_settings=self.app_settings_store.load()
         self.current_class=None; self.historical_class=None; self.browse='自动'; self.plans=[]; self.selected=None; self.actions=[]; self.action_signature=None; self.history=[]; self.future=[]; self.latest_fields=None
         self.observation_status='DISCONNECTED'; self.observation_reason='等待观察'
+        self._observation_state_class=None; self._observation_degraded_since=None; self._last_issue_observation=None
         self.protection=None; self.maintenance_run=SingleAttempt(); self.maintenance_config=None; self.maintenance_lease=None; self.maintenance_audit=None; self.maintenance_journal=PendingJournal(); self.maintenance_last_block=None
         self.maintenance_active=False; self.maintenance_receipt=ReceiptMatcher(); self.maintenance_request_id=None
         self.maintenance_receipt_epoch=None; self.maintenance_receipt_state=None; self.maintenance_input_sent=False; self.maintenance_retry_at=None
@@ -173,74 +176,35 @@ class Workbench(ProjectTransferActions,QMainWindow):
         y=max(available.top(),min(frame.top(),available.bottom()-frame.height()+1))
         self.move(x,y)
 
-    def _dispatch_start_readiness(self):
-        if self.maintenance_active: return True,'持续增益维护已手动启动'
-        if self.priority_active: return True,'派发已启动'
-        if self.protection and getattr(self.protection,'error_locked',False): return False,'输入异常达到保护阈值；请核查日志并手动恢复'
-        if self.maintenance_journal.exists(): return False,'存在输入结果待人工核查；核查前禁止启动或继续'
-        if self.workspace.error: return False,'工作区读取失败'
-        if self.workspace.dirty: return False,'草稿未保存，请先保存工作区'
-        if not isinstance(self.workspace.saved,dict): return False,'工作区尚未保存'
-        if not self.selected: return False,'请先选择增益与紧急、APL 或列表循环方案'
-        kind,class_ref,scene,rows=self.selected
-        if kind!='优先级推荐' and self.maintenance_journal.exists():
-            return False,'存在待核查的输入尝试；检查游戏和审计日志后，使用界面顶部的“核查并解除旧锁定”'
-        class_token=class_ref.split(':')[0] if isinstance(class_ref,str) else None
-        if not self.current_class or self.current_class!=class_token:
-            return False,'实时职业未知或与所选方案不匹配'
-        if kind=='增益与紧急':
-            if class_token not in MAINTENANCE_SUPPORTED_CLASSES:
-                return False,'增益维护当前仅支持法师；其他职业配置只保留，不可启动'
-            current=(self.workspace.data.get('maintenance') or {}).get('MAGE') if isinstance(self.workspace.data,dict) else None
-            saved=(self.workspace.saved.get('maintenance') or {}).get('MAGE')
-            if current!=saved: return False,'增益草稿与已保存配置不一致'
-            if not isinstance(current,dict) or current.get('enabled') is not True:
-                return False,'增益维护未启用'
-            try: configured_maintenance(current)
-            except (ValueError,TypeError) as exc: return False,str(exc)
-            return True,'增益与紧急：持续维护可启动'
-        if kind=='优先级推荐':
-            saved=((self.workspace.saved.get('apl') or {}).get('custom') or {}).get(class_token,{})
-            if saved.get(scene)!=rows: return False,'APL 方案与已保存配置不一致'
-            selected=((self.workspace.saved.get('selectedPlans') or {}).get('apl','single'))
-            enabled=((self.workspace.saved.get('enabledPlans') or {}).get('apl') or {}).get(scene,scene=='single')
-        elif kind=='列表循环':
-            saved=((self.workspace.saved.get('classProfiles') or {}).get(class_ref) or {})
-            if saved.get(scene)!=rows: return False,'列表循环方案与已保存配置不一致'
-            selected=((self.workspace.saved.get('selectedPlans') or {}).get('manual','single'))
-            enabled=((self.workspace.saved.get('enabledPlans') or {}).get('manual') or {}).get(scene,scene=='single')
-        else:
-            return False,'当前页面不是可派发方案'
-        if not isinstance(rows,dict) or not rows:
-            return False,'当前方案为空，请先添加并保存技能'
-        if not any(isinstance(row,dict) and row.get('enabled',True) is True for row in rows.values()):
-            return False,'当前方案没有启用的技能'
-        if enabled is not True: return False,'当前方案已停用'
-        if selected!=scene: return False,'当前方案不是职业选用方案'
-        return True,('APL 优先级方案' if kind=='优先级推荐' else '列表循环方案')+'：可启动'
+    def _dispatch_start_readiness(self,journal_exists=None):
+        # 领域判断已抽到 dispatch_readiness 服务（ARCH-01）；这里只采集只读快照并委托。
+        # journal_exists 为 _poll_once 本帧已取的副本；无参时沿用自行读取，兼容既有入口。
+        ctx=ReadinessContext(
+            maintenance_active=bool(self.maintenance_active),
+            priority_active=bool(self.priority_active),
+            error_locked=bool(self.protection and getattr(self.protection,'error_locked',False)),
+            journal_exists=self.maintenance_journal.exists() if journal_exists is None else journal_exists,
+            workspace_error=self.workspace.error,
+            workspace_dirty=bool(self.workspace.dirty),
+            workspace_saved=self.workspace.saved,
+            workspace_data=self.workspace.data,
+            selected=self.selected,
+            current_class=self.current_class,
+        )
+        return dispatch_start_readiness(ctx)
 
     def _dispatch_game_gate(self):
+        # 领域判断已抽到 dispatch_readiness 服务；这里只从只读公开帧取控制区。
         fields=self.latest_fields
         control=fields.get('游戏派发控制') if isinstance(fields,dict) else None
-        if not isinstance(control,dict) or control.get('quality')!='VALID':
-            return '未知：等待有效游戏控制状态'
-        if control.get('permission') is not True: return '阻断：游戏派发许可关闭'
-        if control.get('signal') is not True: return '阻断：AP 信号关闭'
-        if control.get('intent') is not True: return '阻断：运行意图关闭'
-        if control.get('mode')=='stop': return '阻断：游戏处于停止模式'
-        if control.get('mode') not in ('manual','auto','semi'): return '未知：游戏模式无效'
-        if control.get('gate')!=1:
-            return '阻断：等待进入战斗' if control.get('gate')==2 else '阻断：游戏门禁关闭'
-        if control.get('mode')=='semi' and not control.get('semi_key'): return '阻断：半自动触发键未配置'
-        if control.get('mode')=='auto' and (not isinstance(fields,dict) or fields.get('战斗')!=1):
-            return '阻断：自动模式需要公开战斗状态'
-        return '已放行；普通派发仅在采集对应的魔兽窗口为前台时发键'
+        return dispatch_game_gate(control,fields)
 
-    def sync_dispatch_toggle(self):
+    def sync_dispatch_toggle(self,journal_exists=None):
+        # journal_exists 由 _poll_once 传入本帧已取的本地副本；无参调用仍自行读取，兼容既有入口。
         if not hasattr(self,'dispatch_toggle'): return
-        ready,reason=self._dispatch_start_readiness()
+        pending=self.maintenance_journal.exists() if journal_exists is None else journal_exists
+        ready,reason=self._dispatch_start_readiness(pending)
         selected_kind=self.selected[0] if self.selected else None
-        pending=self.maintenance_journal.exists()
         error_locked=bool(self.protection and getattr(self.protection,'error_locked',False))
         maintenance_active=bool(self.maintenance_active)
         priority_active=bool(self.priority_active)
@@ -340,7 +304,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.dispatch_stop_button.setEnabled(maintenance_active or priority_active or
                 self.priority_paused_config is not None or self.sequence_paused_config is not None)
         if hasattr(self,'dispatch_reset_button'):
-            self.dispatch_reset_button.setEnabled(not self.maintenance_journal.exists() and
+            self.dispatch_reset_button.setEnabled(not pending and
                 (priority_active or self.priority_paused_config is not None or self.sequence_paused_config is not None))
         self.dispatch_toggle.blockSignals(False)
         if hasattr(self,'hud'):
@@ -618,9 +582,14 @@ class Workbench(ProjectTransferActions,QMainWindow):
         return {'class':getattr(self,'current_class',None),'plan':selected[2] if selected else None}
 
     def update_issue_count(self):
+        # 1 秒定时器驱动；签名不变时不重复 setText/setToolTip，避免无谓重绘（PER-04）。
         count,total=self.issue_collector.counts()
-        self.issue_button.setText('问题库写入异常' if self.issue_collector.error else f'问题 {count}（{total}次）')
-        self.issue_button.setToolTip(self.issue_collector.error or '集中查看分类、次数、关联请求及日志；不改变派发保护')
+        label='问题库写入异常' if self.issue_collector.error else f'问题 {count}（{total}次）'
+        tooltip=self.issue_collector.error or '集中查看分类、次数、关联请求及日志；不改变派发保护'
+        signature=(label,tooltip)
+        if signature==getattr(self,'_last_issue_count_signature',None):return
+        self._last_issue_count_signature=signature
+        self.issue_button.setText(label); self.issue_button.setToolTip(tooltip)
 
     def show_issues(self):
         from .issue_window import IssueWindow
@@ -768,23 +737,29 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.statusBar().showMessage('列表循环方式已修改，草稿未保存',5000)
 
     def _build(self):
-        file=self.menuBar().addMenu('文件'); self._action(file,'导入 Tk 工作区',self.import_workspace); self._action(file,'从游戏目录发现并导入 TEF_DB',self.import_original); self._action(file,'导入原版 TEF 配置…',self.import_tef); self._action(file,'设置游戏目录',self.choose_game_root)
-        file.addSeparator(); self._action(file,'软件设置…',self.show_software_settings)
-        self._action(file,'退出TEK Next Qt',self.request_exit)
-        self._action(file,'打开日志目录',self.open_log_directory); self._action(file,'导出诊断包…',self.export_diagnostics); self._action(file,'清理过期日志…',self.clear_expired_logs)
-        self._action(file,'核查并解除旧锁定…',self.clear_maintenance_lock)
+        # 菜单项名称、handler 与快捷键全部保留；仅按用途分组并把保存提到首组。
+        file=self.menuBar().addMenu('文件')
+        self._action(file,'保存 Qt 工作区',self.save,'Ctrl+S'); self._action(file,'放弃未保存修改',self.discard)
+        file.addSeparator()
+        self._action(file,'导入 Tk 工作区',self.import_workspace); self._action(file,'从游戏目录发现并导入 TEF_DB',self.import_original); self._action(file,'导入原版 TEF 配置…',self.import_tef); self._action(file,'设置游戏目录',self.choose_game_root)
+        file.addSeparator()
         self._action(file,'导入方案包',self.import_pack); self._action(file,'导出全部方案',self.export_pack); self._action(file,'导出当前方案',self.export_one)
         self._action(file,'导入分享码',self.import_share); self._action(file,'导出当前方案分享码',self.export_share_plan); self._action(file,'导出当前策略分享码',self.export_share_policy); self._action(file,'导出当前职业分享码',self.export_share_bundle)
+        file.addSeparator()
+        self._action(file,'打开日志目录',self.open_log_directory); self._action(file,'导出诊断包…',self.export_diagnostics); self._action(file,'清理过期日志…',self.clear_expired_logs)
+        self._action(file,'核查并解除旧锁定…',self.clear_maintenance_lock)
+        file.addSeparator()
+        self._action(file,'软件设置…',self.show_software_settings)
+        self._action(file,'退出TEK Next Qt',self.request_exit)
         resources=self.menuBar().addMenu('本地资源'); self._action(resources,'查看当前 TEK 性能',self.show_desktop_performance); self._action(resources,'载入实验资源清单',self.load_assets); self._action(resources,'同步本插件法术书快照',self.sync_spellbook_snapshot)
         self._action(resources,'查看最近性能快照',self.show_performance_snapshot)
         self._action(resources,'设置 CASCConsole 工具',self.choose_casc_tool); self._action(resources,'同步缺失图标资源',self.sync_missing_resources); self._action(resources,'取消资源同步',self.cancel_resource_sync); self._action(resources,'转换本地 BLP',self.convert_asset)
-        self._action(file,'保存 Qt 工作区',self.save,'Ctrl+S'); self._action(file,'放弃未保存修改',self.discard)
         edit=self.menuBar().addMenu('编辑'); self._action(edit,'撤销',self.undo,'Ctrl+Z'); self._action(edit,'重做',self.redo,'Ctrl+Y')
         self.hud=ObservationHud(); view=self.menuBar().addMenu('观察 HUD')
         show=self._action(view,'启用 / 隐藏游戏HUD',self.toggle_hud_visible)
         self.observe_action=self._action(view,'启动 Format 10 观察',self.toggle_observation)
         mini=QAction('简洁版（仅显示当前派发）',self); self.hud_mini=mini; mini.setCheckable(True); mini.toggled.connect(self.hud.set_mini); view.addAction(mini)
-        mini.setVisible(False)
+        # 删除永久隐藏的死项；hud_mini 属性保留，避免逻辑引用失效。
         for label,mode in (('标准图标HUD','standard'),('简略图标HUD','mini'),('最小图标HUD','minimal')):
             action=QAction(label,self); action.triggered.connect(lambda checked=False,m=mode:self.hud.set_mode(m)); view.addAction(action)
         lock=QAction('锁定HUD位置',self); self.hud_lock=lock; lock.setCheckable(True); lock.toggled.connect(self.hud.set_locked); view.addAction(lock)
@@ -795,39 +770,46 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.diag=QDockWidget('观察与输入保护诊断',self); self.diag.setObjectName('qtObservationDiagnostics'); diag_panel=QWidget(); diag_layout=QVBoxLayout(diag_panel); diag_layout.setContentsMargins(6,6,6,6)
         protection_bar=QHBoxLayout(); self.protection_start=QPushButton('启动半自动输入监控'); self.protection_start.clicked.connect(self.start_protection); protection_bar.addWidget(self.protection_start)
         self.protection_stop=QPushButton('停止监控'); self.protection_stop.clicked.connect(self.stop_protection); protection_bar.addWidget(self.protection_stop)
-        self.protection_label=QLabel('半自动输入监控：未启动'); protection_bar.addWidget(self.protection_label); diag_layout.addLayout(protection_bar)
+        self.protection_label=QLabel('半自动输入监控：未启动'); self.protection_label.setObjectName('diagStatus'); self.protection_label.setWordWrap(True); protection_bar.addWidget(self.protection_label); diag_layout.addLayout(protection_bar)
         maintenance_bar=QHBoxLayout(); self.maintenance_start=QPushButton('启动持续增益维护'); self.maintenance_start.clicked.connect(self.arm_maintenance); maintenance_bar.addWidget(self.maintenance_start)
         self.maintenance_stop=QPushButton('停止增益实验'); self.maintenance_stop.clicked.connect(self.stop_maintenance); maintenance_bar.addWidget(self.maintenance_stop)
-        self.maintenance_status=QLabel('增益实验：已停止'); maintenance_bar.addWidget(self.maintenance_status,1); diag_layout.addLayout(maintenance_bar)
+        self.maintenance_status=QLabel('增益实验：已停止'); self.maintenance_status.setObjectName('diagStatus'); self.maintenance_status.setWordWrap(True); maintenance_bar.addWidget(self.maintenance_status,1); diag_layout.addLayout(maintenance_bar)
         self.maintenance_diagnostic=QPlainTextEdit(); self.maintenance_diagnostic.setReadOnly(True); self.maintenance_diagnostic.setMaximumHeight(130); self.maintenance_diagnostic.setPlaceholderText('增益维护逐项诊断将在收到有效公开帧后显示。'); diag_layout.addWidget(self.maintenance_diagnostic)
         priority_bar=QHBoxLayout(); self.priority_start=QPushButton('启动优先级派发'); self.priority_start.clicked.connect(self.arm_priority_once); priority_bar.addWidget(self.priority_start)
         self.priority_stop=QPushButton('停止优先级派发'); self.priority_stop.clicked.connect(lambda: self.stop_priority('手动停止')); priority_bar.addWidget(self.priority_stop)
-        self.priority_status=QLabel('优先级派发：已停止'); priority_bar.addWidget(self.priority_status,1); diag_layout.addLayout(priority_bar)
+        self.priority_status=QLabel('优先级派发：已停止'); self.priority_status.setObjectName('diagStatus'); self.priority_status.setWordWrap(True); priority_bar.addWidget(self.priority_status,1); diag_layout.addLayout(priority_bar)
         sequence_bar=QHBoxLayout(); self.sequence_start=QPushButton('启动列表循环派发'); self.sequence_start.clicked.connect(self.arm_sequence); sequence_bar.addWidget(self.sequence_start)
         self.sequence_stop=QPushButton('停止列表循环'); self.sequence_stop.clicked.connect(lambda: self.stop_priority('手动停止')); sequence_bar.addWidget(self.sequence_stop)
         sequence_bar.addWidget(QLabel('循环方式'))
         self.sequence_loop=QComboBox()
         for label,value in (('不循环','none'),('普通循环','normal'),('切目标重置（需目标代次）','target'),('脱战重置','combat')): self.sequence_loop.addItem(label,value)
         self.sequence_loop.currentIndexChanged.connect(self.update_loop_mode); sequence_bar.addWidget(self.sequence_loop)
-        self.sequence_status=QLabel('列表循环派发：已停止'); sequence_bar.addWidget(self.sequence_status,1); diag_layout.addLayout(sequence_bar)
+        self.sequence_status=QLabel('列表循环派发：已停止'); self.sequence_status.setObjectName('diagStatus'); self.sequence_status.setWordWrap(True); sequence_bar.addWidget(self.sequence_status,1); diag_layout.addLayout(sequence_bar)
         self.diag_text=QPlainTextEdit(); self.diag_text.setReadOnly(True); diag_layout.addWidget(self.diag_text)
         # 【临时探针·验证后删除】奥冲四格层数观察，仅显示与日志，不参与求值。
         self.arcane_stack_probe_label=QLabel('探针｜奥冲四格：等待有效观察帧'); self.arcane_stack_probe_label.setWordWrap(True)
         diag_layout.addWidget(self.arcane_stack_probe_label)
         self.diag.setWidget(diag_panel)
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea,self.diag); self.diag.hide(); diagnostic.toggled.connect(self.diag.setVisible); self.diag.visibilityChanged.connect(diagnostic.setChecked)
+        # 顶部改为两行：第一行主次操作，第二行三个状态胶囊。
+        # 仅为布局与样式调整：state/dispatch_state/dispatch_readiness 的文案与 setText 调用完全不变。
         base=QWidget(); layout=QVBoxLayout(base); top=QHBoxLayout(); self.title=QLabel('TEK Next Qt · 独立草稿'); self.title.setObjectName('heading'); top.addWidget(self.title)
         self.dispatch_toggle=QPushButton('启动当前方案'); self.dispatch_toggle.setObjectName('dispatchToggle'); self.dispatch_toggle.setCheckable(True)
         self.dispatch_toggle.setToolTip('启动或暂停当前选中的优先级推荐或列表循环。暂停会保留运行进度。')
         self.dispatch_toggle.toggled.connect(self.toggle_dispatch); top.addWidget(self.dispatch_toggle)
         self.dispatch_stop_button=QPushButton('结束运行'); self.dispatch_stop_button.clicked.connect(self.stop_current_dispatch); top.addWidget(self.dispatch_stop_button)
         self.dispatch_reset_button=QPushButton('重置进度'); self.dispatch_reset_button.clicked.connect(self.reset_dispatch_progress); top.addWidget(self.dispatch_reset_button)
-        self.issue_button=QPushButton('问题 0');self.issue_button.setFixedWidth(120);self.issue_button.clicked.connect(self.show_issues);top.addWidget(self.issue_button)
-        self.dispatch_state=QLabel('工作台：未启动'); self.dispatch_state.setObjectName('dispatchState'); top.addWidget(self.dispatch_state)
-        self.state=QLabel('等待观察'); self.state.setMaximumWidth(300); self.state.setToolTip('等待观察'); top.addStretch(); top.addWidget(self.state); save=QPushButton('保存工作区'); save.clicked.connect(self.save); top.addWidget(save); layout.addLayout(top)
+        top.addStretch()
+        self.issue_button=QPushButton('问题 0');self.issue_button.clicked.connect(self.show_issues);top.addWidget(self.issue_button)
+        save=QPushButton('保存工作区'); save.setObjectName('secondary'); save.clicked.connect(self.save); top.addWidget(save); layout.addLayout(top)
+        # 状态行只放两个短胶囊并固定高度：state 的完整长文案保留在 text()/tooltip 中，
+        # 但不允许它撑高整行（否则宽窗口下会出现大片空白、把主工作区压扁）。
+        status_row=QHBoxLayout(); status_row.setSpacing(SPACE_SM)
+        self.dispatch_state=QLabel('工作台：未启动'); self.dispatch_state.setObjectName('stateChip'); self.dispatch_state.setFixedHeight(26); status_row.addWidget(self.dispatch_state)
+        self.state=QLabel('等待观察'); self.state.setObjectName('stateChip'); self.state.setToolTip('等待观察'); self.state.setFixedHeight(26); status_row.addWidget(self.state,1); layout.addLayout(status_row)
+        # 门禁说明独占整行、全宽：长 reason 不会在窄列里竖排换行。
         self.dispatch_readiness=QLabel('本地启停：等待方案  ｜  游戏门禁：等待有效观察')
         self.dispatch_readiness.setObjectName('dispatchReadiness'); self.dispatch_readiness.setWordWrap(True); self.dispatch_readiness.setMinimumHeight(30)
-        self.dispatch_readiness.setStyleSheet('QLabel#dispatchReadiness { padding: 4px 8px; border: 1px solid #c5ccd4; background: #edf1f5; color: #263442; }')
         layout.addWidget(self.dispatch_readiness)
         self.pending_lock_banner=QWidget(); self.pending_lock_banner.setObjectName('pendingLockBanner')
         self.pending_lock_banner.setStyleSheet('QWidget#pendingLockBanner { border: 1px solid #c79b3b; background: #fff5d9; }')
@@ -868,7 +850,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         mv.addLayout(controls)
         self.rows.header().setStretchLastSection(True); split.addWidget(middle)
         right=QScrollArea(); right.setWidgetResizable(True); right.setFrameShape(QScrollArea.Shape.NoFrame)
-        inspector=QWidget(); rv=QVBoxLayout(inspector); rv.addWidget(QLabel('策略属性')); self.row_title=QLabel('请选择条目'); rv.addWidget(self.row_title)
+        inspector=QWidget(); rv=QVBoxLayout(inspector); rv.addWidget(QLabel('策略属性')); self.row_title=QLabel('请选择条目'); self.row_title.setObjectName('section'); self.row_title.setWordWrap(True); rv.addWidget(self.row_title)
         form=QFormLayout(); self.enabled=QCheckBox(); self.enabled.toggled.connect(lambda v:self.update_field('enabled',v))
         self.repeat=QSpinBox(); self.repeat.setRange(1,99); self.repeat.editingFinished.connect(lambda:self.update_field('repeatCount',self.repeat.value()))
         self.repeat_label=QLabel('固定序列／技能组步骤次数')
@@ -976,7 +958,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             short_kind={'优先级推荐':'APL','列表循环':'列表','增益与紧急':'增益'}.get(kind,kind)
             if kind=='增益与紧急' and cls.split(':')[0] not in MAINTENANCE_SUPPORTED_CLASSES:
                 short_kind+='（仅法师可运行）'
-            item=QStandardItem(f'{short_kind} · {name} ({len(rows)})')
+            item=QStandardItem(f'{self._plan_mark(kind,cls,scene)}{short_kind} · {name} ({len(rows)})')
             support=('；当前仅法师接入增益维护运行链，其他职业配置保留但不能启动' if
                      kind=='增益与紧急' and cls.split(':')[0] not in MAINTENANCE_SUPPORTED_CLASSES else '')
             item.setToolTip(f'{kind} · {cls} · {scene} · 浏览方案；切换浏览不会启动输入'+support)
@@ -1095,6 +1077,20 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 paths.append((tuple(value),index))
             paths.extend(self._all_row_paths(index))
         return paths
+    def _plan_mark(self,kind,cls,scene):
+        """仅用于方案树显示的使用中/启用标记；只读配置，不改变选中与派发语义。"""
+        try:
+            data=self.workspace.data
+            if kind=='增益与紧急':
+                group=(data.get('maintenance') or {}).get(cls.split(':')[0])
+                return '● ' if isinstance(group,dict) and group.get('enabled') is True else '× '
+            source='manual' if kind=='列表循环' else 'apl'
+            enabled=(data.get('enabledPlans') or {}).get(source) or {}
+            on=enabled.get(scene,scene=='single') is True
+            selected=(data.get('selectedPlans') or {}).get(source)
+            return '● ' if on and selected==scene else ('○ ' if on else '× ')
+        except (AttributeError,TypeError,KeyError):
+            return ''
     def refresh_rows(self,preserve=True,select_path=None,restore_condition=None):
         current=self.rows.currentIndex()
         old_path=current.siblingAtColumn(0).data(Qt.ItemDataRole.UserRole) if current.isValid() else None
@@ -1131,7 +1127,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         plan_item=self.plan_model.itemFromIndex(self.plan_tree.currentIndex())
         if plan_item:
             short_kind={'优先级推荐':'APL','列表循环':'列表','增益与紧急':'增益'}.get(kind,kind)
-            plan_item.setText(f'{short_kind} · {name} ({len(rows)})')
+            plan_item.setText(f'{self._plan_mark(kind,cls,scene)}{short_kind} · {name} ({len(rows)})')
         for k,row in sorted(rows.items(),key=lambda x:str(x[0]).zfill(8)):
             if not isinstance(row,dict): continue
             self.append_row(None,(k,),row)
@@ -1201,7 +1197,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if item is not None: item.setEnabled(is_mode_value_supported(field,value,mode))
     def select_row(self,current,previous):
         path,row=self.selected_row(); self.enable_editor(row is not None)
-        if row is None: self.row_title.setText('请选择条目'); self.strategy_model.clear(); self.clear_inline(); return
+        if row is None: self.row_title.setText('请选择条目｜选中左侧技能后显示可编辑表单，旧值不会丢失'); self.strategy_model.clear(); self.clear_inline(); return
         self.row_title.setText(str(self._display_skill_name(row))+' · '+str(row.get('spellID','—')))
         controls=(self.enabled,self.repeat,self.skip,self.target,self.trigger,self.cd,self.group_name,self.group_rounds,self.scope,self.preempt,self.preempt_channel,self.emergency,self.after,self.group_exit,self.group_maintain,self.adopt_cast)
         for w in controls: w.blockSignals(True)
@@ -3402,17 +3398,53 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if isinstance(configured,dict): visit(configured.get('rows'))
         self._internal_cd_watchlist_cache[class_token]=frozenset(tracked)
         return tracked
+    def _set_state_text(self,text):
+        """状态文本脏检查：内容不变不重复 setText/setToolTip，避免每帧无谓重绘。"""
+        if text==getattr(self,'_last_state_text',None):return
+        self._last_state_text=text
+        self.state.setText(text); self.state.setToolTip(text)
+
+    def _update_observation_issue(self,status,reason):
+        """观察失效分层记账：等待／短暂失效不入库；持续失效与堆栈故障才记 WARNING/ERROR。
+
+        连续计时只在失效持续期间累积，恢复有效帧即清零；reason 归一剥离动态秒数，
+        使同一次失效合并为一条，不再因秒数不同被拆成多条问题。
+        """
+        reason=str(reason or '')
+        degraded=status in ('STALE','INVALID')
+        if not degraded:
+            self._observation_degraded_since=None; elapsed=0.0
+        else:
+            now=time.monotonic()
+            if self._observation_degraded_since is None:self._observation_degraded_since=now
+            elapsed=now-self._observation_degraded_since
+        has_stack='Traceback' in reason or '堆栈' in reason
+        state_class=classify_observation_state(status,reason,elapsed=elapsed,has_stack=has_stack)
+        self._observation_state_class=state_class
+        if not observation_ingestable(state_class):
+            # 恢复有效帧或回到等待态：清掉去重标记，下一次持续失效作为新一次记录。
+            self._last_issue_observation=None
+            return
+        normalized=normalize_observation_reason(reason)
+        issue_key=(state_class,normalized)
+        if issue_key==getattr(self,'_last_issue_observation',None):return
+        self.issue_collector.ingest({'event':'observation_invalid','observation_state_class':state_class,
+            'reason':normalized,'observation_status':status},self.issue_context())
+        self._last_issue_observation=issue_key
+
     def poll(self):
         started=time.perf_counter()
         try: return self._poll_once()
         finally: self.performance.record('TEK状态轮询更新毫秒',(time.perf_counter()-started)*1000)
     def _poll_once(self):
-        if not self.observer or self.observer.stop_event.is_set(): self.sync_dispatch_toggle(); return
+        # 一帧只读一次待核查账本状态，供本帧各消费点复用，避免重复 exists()/snapshot()。
+        journal_pending=self.maintenance_journal.exists()
+        if not self.observer or self.observer.stop_event.is_set():
+            self.sync_dispatch_toggle(journal_pending); return
         try: status,reason,fields=self.observer.events.get_nowait()
-        except queue.Empty: self.sync_dispatch_toggle(); return
-        if status in ('INVALID','STALE') and (status,reason)!=getattr(self,'_last_issue_observation',None):
-            self.issue_collector.ingest({'event':'observation_invalid','reason':str(reason)},self.issue_context())
-        self._last_issue_observation=(status,reason)
+        except queue.Empty: self.sync_dispatch_toggle(journal_pending); return
+        # 观察失效分层：正常等待／短暂失效只更新状态，连续失效超时或带堆栈才记问题。
+        self._update_observation_issue(status,reason)
         self.observation_status=status; self.observation_reason=reason
         # 单帧只装饰并赋值一次；后续诊断、施法历史与派发共用同一份字段。
         if status in ('VALID','OBSERVING') and isinstance(fields,dict):
@@ -3421,7 +3453,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         else:
             self.latest_fields=None
         if status not in ('VALID','OBSERVING') and self.priority_active:
-            pending=self.maintenance_journal.exists() or self.priority_run.attempted
+            pending=journal_pending or self.priority_run.attempted
             waiting=('；未决输入仍保留待核查锁' if pending else '；运行历史未重置')
             if self.dispatch_kind=='sequence':
                 self.sequence_status.setText('列表循环：观察暂不可用，运行意图保留'+waiting+'；恢复后重新校验')
@@ -3455,8 +3487,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if previous_live: self.historical_class=previous_live
             self.current_class=None
         if self.browse=='自动' and token!=previous_live: self.refresh_plans(preserve=False)
-        state_text=status+' · '+reason+control_hint+self._identity_summary()
-        self.state.setText(state_text); self.state.setToolTip(state_text)
+        self._set_state_text(status+' · '+reason+control_hint+self._identity_summary())
         self.update_maintenance_diagnostic(token, fields if status=='OBSERVING' else None)
         if self.protection and self.protection.started:
             identity=fields.get('采集帧身份') if status in ('VALID','OBSERVING') and isinstance(fields,dict) else None
@@ -3480,7 +3511,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.tick_maintenance(fields,actions); self.tick_priority(fields,actions); self.tick_sequence(fields,actions)
         _,row=self.selected_row()
         if row: self.update_strategy_preview(row)
-        self.sync_dispatch_toggle()
+        self.sync_dispatch_toggle(journal_exists=journal_pending)
     def request_exit(self):
         self._exit_requested=True
         accepted=self.close()
@@ -3506,6 +3537,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.hud_visibility_timer.stop()
         self.performance_timer.stop(); self.performance.sample_process()
         self.icon_timer.stop()
+        self.issue_timer.stop()  # 问题计数定时器随窗口关闭一并停止，避免关闭后回调污染后续实例
         if self.observer:
             self.observer.stop()
             if self.observer.thread: self.observer.thread.join(timeout=1)

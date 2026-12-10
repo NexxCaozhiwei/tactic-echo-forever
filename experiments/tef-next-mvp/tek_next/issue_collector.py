@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import threading
 import uuid
 
@@ -12,6 +13,39 @@ AUDIT_DIRS=('priority-audit','list-audit','maintenance-audit')
 # 在线问题库有界滚动；超出上限的条目转存独立归档，不因容量上限停止记录新问题。
 MAX_ISSUES=1000
 MAX_SEEN=50000
+
+# 观察失效分层：只有持续异常／系统故障才进问题库；正常等待与暂时不可用只更新状态。
+# 参考原版 tek/src/runner.py 的 waiting 分支与 status_mapper.py 的状态分层：
+# 前台等待／帧过期属于进程显示状态，不作为软件故障记账。
+OBS_STATE_CLASS_WAITING='WAITING'
+OBS_STATE_CLASS_TRANSIENT='TRANSIENT'
+OBS_STATE_CLASS_PERSISTENT='PERSISTENT'
+OBS_STATE_CLASS_FAULT='FAULT'
+OBS_PERSISTENT_SECONDS=10.0  # 连续失效超过该秒数才升级为 PERSISTENT 问题
+
+_AGE_RE=re.compile(r'(\d+(?:\.\d+)?)\s*秒')
+
+def normalize_observation_reason(reason):
+    """剥离 reason 中的动态数值，让同一次失效按固定原因合并为一条。"""
+    text=str(reason or '').strip()
+    return _AGE_RE.sub('<N> 秒',text)
+
+def classify_observation_state(status,reason='',*,elapsed=0.0,has_stack=False):
+    """把观察状态映射为四层之一；纯函数，不触碰任何运行状态。
+
+    status 取 Format10Observer 的公开状态；elapsed 为本次连续失效的秒数；
+    has_stack 仅当底层异常带堆栈（真正的解码器／采集后端故障）时为真。
+    """
+    if has_stack:return OBS_STATE_CLASS_FAULT
+    if status in ('VALID','OBSERVING','REPLAY','SIMULATED','DISCONNECTED','CONNECTING'):
+        return OBS_STATE_CLASS_WAITING
+    if status in ('STALE','INVALID'):
+        return OBS_STATE_CLASS_PERSISTENT if elapsed>=OBS_PERSISTENT_SECONDS else OBS_STATE_CLASS_TRANSIENT
+    return OBS_STATE_CLASS_WAITING
+
+def observation_ingestable(state_class):
+    """只有持续异常与系统故障才允许写入诊断问题库。"""
+    return state_class in (OBS_STATE_CLASS_PERSISTENT,OBS_STATE_CLASS_FAULT)
 
 def utc():return datetime.now(timezone.utc).isoformat(timespec='milliseconds')
 
@@ -35,7 +69,13 @@ def classify_event(event):
     if name.endswith('_attempt_not_sent'):return 'CONFIRMED_NOT_SENT','INFO',reason
     if name.endswith('_error'):
         return ('UNCLASSIFIED','WARNING',reason or name) if event.get('error') in ('ValueError','TypeError') else ('INTERNAL','ERROR',reason or name)
-    if name=='observation_invalid':return 'OBSERVATION','WARNING',reason
+    if name=='observation_invalid':
+        # 正常等待／暂时不可用不进问题库；归一时剥离动态秒数避免按文本拆条。
+        state_class=event.get('observation_state_class')
+        if state_class and not observation_ingestable(state_class):return None
+        normalized=normalize_observation_reason(reason)
+        if state_class==OBS_STATE_CLASS_FAULT:return 'OBSERVATION','ERROR',normalized
+        return 'OBSERVATION','WARNING',normalized
     # 普通资格不满足、策略不满足、前台／门禁等待不视为程序故障。
     return None
 

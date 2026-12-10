@@ -242,6 +242,12 @@ class AssetService(QObject):
             return
         if kind=='icon':
             key,image=result; self.pending.discard(key)
+            # 缓存目录或世代在任务执行期间已切换时，旧结果不再写入缓存、也不触发重绘。
+            # 图标结果本身不变；这里只隔离“迟到结果”，避免把它应用到当前界面。
+            prefix=f'tefqt:{self.cache}:{self.generation}:'
+            if not isinstance(key,str) or not key.startswith(prefix):
+                self.resource_audit.write('resource_icon_stale',key=str(key)[:120])
+                return
             if image.isNull(): self.missing.add(key)
             else: QPixmapCache.insert(key,QPixmap.fromImage(image))
             self.changed.emit(); return

@@ -28,6 +28,9 @@ New-Item -ItemType Directory -Force -Path $cascTarget | Out-Null
 Get-ChildItem -LiteralPath $cascSource -File | Where-Object { $_.Extension -in '.exe','.dll','.config' -or $_.Name -match '^(LICENSE|NOTICE|COPYING)' } | ForEach-Object {
     Copy-Item -LiteralPath $_.FullName -Destination $cascTarget -Force
 }
+# 构建期写入版本信息（OBS-03）：冻结 EXE 不含 .git，运行时只读同目录 build_info.json。
+& $python (Join-Path $lab 'tek_next/write_build_info.py') --repo $repo --exe $exe --version-file (Join-Path $repo 'VERSION') --capture-backend 'wgc'
+if ($LASTEXITCODE -ne 0) { throw '构建信息写入失败。' }
 & $python -c "import subprocess,sys; subprocess.run([sys.argv[1],'--smoke-test'],check=True,timeout=45)" $exe
 if ($LASTEXITCODE -ne 0) { throw 'Qt 工作台启动检查失败。' }
 Write-Host "Qt 工作台候选：$exe"

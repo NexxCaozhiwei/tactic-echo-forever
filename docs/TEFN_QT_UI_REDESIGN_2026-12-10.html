@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TEK Next Qt 工作台 UI 改版设计稿（待确认）</title>
+<style>
+  :root{
+    --bg:#f3f4f6; --panel:#ffffff; --border:#d6dce4; --border-strong:#c8d1dd;
+    --text:#202b3a; --text-sub:#37475b; --muted:#728094; --disabled:#a3adba;
+    --primary:#3578ca; --primary-dark:#245aab; --primary-light:#e9f1fe;
+    --success:#16845a; --success-light:#e6f4ed;
+    --warning:#b07d15; --warning-light:#fff5d9; --warning-border:#c79b3b;
+    --danger:#c0392b; --danger-light:#fdeceb;
+    --unknown:#8a95a3; --unknown-light:#eef1f5;
+    --radius:6px; --space:8px;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font-family:"Microsoft YaHei UI","Microsoft YaHei",sans-serif;font-size:13px;line-height:1.6}
+  .wrap{max-width:1240px;margin:0 auto;padding:24px 28px 60px}
+  header.doc{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:20px 24px;margin-bottom:20px}
+  header.doc h1{margin:0 0 6px;font-size:20px}
+  header.doc p{margin:2px 0;color:var(--muted)}
+  .tag{display:inline-block;border-radius:9px;padding:2px 9px;font-size:11px;margin-right:6px}
+  .tag.wait{background:var(--warning-light);color:var(--warning);border:1px solid var(--warning-border)}
+  .tag.ok{background:var(--success-light);color:var(--success)}
+  .tag.info{background:var(--primary-light);color:var(--primary-dark)}
+  nav.toc{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 24px}
+  nav.toc a{display:inline-block;padding:5px 11px;background:var(--panel);border:1px solid var(--border);border-radius:14px;color:var(--text-sub);text-decoration:none;font-size:12px}
+  nav.toc a:hover{border-color:var(--primary);color:var(--primary-dark);background:var(--primary-light)}
+  section{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:20px 22px;margin-bottom:18px}
+  section h2{margin:0 0 4px;font-size:16px;border-left:3px solid var(--primary);padding-left:10px}
+  section .lead{margin:4px 0 16px;color:var(--muted);font-size:12px}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+  .card{border:1px solid var(--border);border-radius:var(--radius);overflow:hidden;background:#fff}
+  .card>.cap{padding:7px 11px;background:var(--unknown-light);border-bottom:1px solid var(--border);font-size:12px;font-weight:600;color:var(--text-sub);display:flex;justify-content:space-between;align-items:center}
+  .card>.cap.after{background:var(--primary-light);color:var(--primary-dark)}
+  .card .body{padding:12px}
+  table{width:100%;border-collapse:collapse;font-size:12px}
+  th,td{border:1px solid var(--border);padding:6px 9px;text-align:left;vertical-align:top}
+  th{background:var(--unknown-light);color:var(--text-sub);font-weight:600}
+  td code{background:var(--unknown-light);padding:1px 4px;border-radius:3px;font-size:11px}
+  .swatch{display:inline-block;width:13px;height:13px;border-radius:3px;border:1px solid rgba(0,0,0,.12);vertical-align:-2px;margin-right:5px}
+  .score{display:flex;gap:10px;flex-wrap:wrap;margin-top:10px}
+  .score div{flex:1;min-width:120px;border:1px solid var(--border);border-radius:var(--radius);padding:9px 11px}
+  .score b{font-size:18px;color:var(--primary-dark)}
+  .score span{display:block;color:var(--muted);font-size:11px}
+
+  /* 菜单栏模拟 */
+  .menubar{display:flex;gap:2px;padding:4px 8px;background:#f8f9fb;border-bottom:1px solid var(--border);font-size:12px}
+  .menubar span{padding:3px 9px;border-radius:3px}
+  .menubar .active{background:var(--primary-light);color:var(--primary-dark)}
+  .menulist{border:1px solid var(--border);background:#fff;box-shadow:0 6px 18px rgba(32,43,58,.10);padding:5px 0;min-width:250px;font-size:12px}
+  .menulist .it{padding:3px 14px;display:flex;justify-content:space-between;gap:12px}
+  .menulist .it:hover{background:var(--primary-light)}
+  .menulist .sep{height:1px;background:var(--border);margin:5px 8px}
+  .menulist .grp{font-size:11px;color:var(--muted);padding:5px 14px 1px;letter-spacing:.5px}
+  .k{color:var(--muted);font-size:11px}
+
+  /* 工作台模拟 */
+  .app{border:1px solid var(--border-strong);border-radius:var(--radius);overflow:hidden;background:var(--bg);font-size:12px}
+  .app .titlebar{background:#e9edf2;border-bottom:1px solid var(--border);padding:5px 10px;display:flex;justify-content:space-between;color:var(--text-sub)}
+  .hdr-old{padding:8px;display:flex;gap:6px;align-items:center;flex-wrap:nowrap;overflow:hidden;background:#fff;border-bottom:1px solid var(--border)}
+  .hdr-new{padding:8px 10px;background:#fff;border-bottom:1px solid var(--border)}
+  .hdr-row{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
+  .hdr-row+.hdr-row{margin-top:7px;padding-top:7px;border-top:1px dashed var(--border)}
+  .btn{border:1px solid var(--border-strong);background:#fff;border-radius:4px;padding:4px 10px;min-height:24px;font-size:12px;white-space:nowrap;color:var(--text)}
+  .btn.primary{background:var(--primary);border-color:var(--primary);color:#fff;font-weight:600}
+  .btn.running{background:var(--success);border-color:var(--success);color:#fff;font-weight:600}
+  .btn.danger{background:transparent;border-color:transparent;color:var(--danger)}
+  .btn.sm{padding:3px 8px;min-height:22px;font-size:11px}
+  .btn.disabled{color:var(--disabled);background:#f5f6f8;border-color:var(--border)}
+  .brand{font-weight:700;font-size:13px}
+  .badge{background:var(--warning-light);color:var(--warning);border:1px solid var(--warning-border);border-radius:9px;padding:1px 8px;font-size:11px}
+  .chip{border-radius:11px;padding:3px 10px;font-size:11px;border:1px solid;white-space:nowrap}
+  .chip.obs{background:var(--primary-light);border-color:#bcd4f5;color:var(--primary-dark)}
+  .chip.local{background:var(--success-light);border-color:#bfe0d0;color:var(--success)}
+  .chip.gate{background:var(--danger-light);border-color:#f3c3bf;color:var(--danger)}
+  .chip.unknown{background:var(--unknown-light);border-color:var(--border);color:var(--muted)}
+  .clipped{background:var(--danger-light);color:var(--danger);text-decoration:line-through dotted}
+
+  .cols{display:grid;grid-template-columns:190px 1fr 260px;gap:8px;padding:8px;min-height:250px}
+  .pane{background:#fff;border:1px solid var(--border);border-radius:4px;padding:8px;min-width:0}
+  .pane h4{margin:0 0 7px;font-size:11px;color:var(--muted);font-weight:600}
+  .rowline{border:1px solid var(--border);border-radius:3px;padding:4px 6px;margin-bottom:4px;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .rowline.using{border-color:var(--primary);background:var(--primary-light);color:var(--primary-dark);font-weight:600}
+  .rowline.off{color:var(--muted)}
+  .toolrow{display:flex;gap:5px;flex-wrap:wrap;margin:6px 0}
+  .toolrow.sep{border-top:1px dashed var(--border);padding-top:7px}
+  .formrow{display:grid;grid-template-columns:96px 1fr;gap:6px;align-items:center;margin-bottom:6px;font-size:11px}
+  .formrow label{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text-sub)}
+  .field{border:1px solid var(--border-strong);border-radius:3px;background:#fff;padding:3px 6px;min-height:22px;color:var(--muted)}
+  .field.focus{border-color:var(--primary);box-shadow:0 0 0 2px var(--primary-light);color:var(--text)}
+  .placeholder{border:1px dashed var(--border-strong);border-radius:4px;background:#fafbfc;color:var(--muted);padding:18px 10px;text-align:center;font-size:11px;line-height:1.8}
+  .statusline{display:flex;gap:6px;align-items:center;padding:5px 9px;background:#fff;border-top:1px solid var(--border);font-size:11px;color:var(--muted)}
+  .dot{width:8px;height:8px;border-radius:50%;display:inline-block;margin-right:5px}
+  .dot.g{background:var(--success)} .dot.r{background:var(--danger)} .dot.y{background:var(--warning)} .dot.n{background:var(--unknown)}
+
+  .diag{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:8px;background:var(--bg);border-top:1px solid var(--border)}
+  .dgroup{background:#fff;border:1px solid var(--border);border-radius:4px;padding:8px}
+  .dgroup h5{margin:0 0 6px;font-size:11px;color:var(--text-sub)}
+  .dstatus{font-size:11px;color:var(--muted);margin-top:6px;padding:4px 6px;background:var(--unknown-light);border-radius:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+  .note{background:var(--warning-light);border:1px solid var(--warning-border);border-radius:4px;padding:10px 12px;font-size:12px;color:#6b4e10;margin:12px 0}
+  .good{background:var(--success-light);border:1px solid #bfe0d0;border-radius:4px;padding:10px 12px;font-size:12px;color:#0f5c3d}
+  ul.clean{margin:8px 0 0;padding-left:20px}
+  ul.clean li{margin:4px 0}
+  .foot{color:var(--muted);font-size:11px;text-align:center;padding:10px}
+  @media(max-width:980px){.grid2,.grid3{grid-template-columns:1fr}.cols{grid-template-columns:1fr}.diag{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="doc">
+  <h1>TEK Next Qt 工作台 UI 改版设计稿</h1>
+  <p><span class="tag wait">待确认</span><span class="tag info">呈现层改造</span><span class="tag ok">不改运行契约</span></p>
+  <p>依据：<code>tek_next/qt_prototype/theme.py</code>、<code>workbench.py</code>、<code>main_window.py</code> 真实源码；改前为源码结构还原，改后为建议形态。</p>
+  <p>配套评估：<code>docs/TEFN_QT_UI_UX_REVIEW_2026-12-10.md</code>　｜　规格与源码映射：<code>docs/TEFN_QT_UI_REDESIGN_HANDOFF_2026-12-10.md</code></p>
+</header>
+
+<nav class="toc">
+  <a href="#s1">① 总览与评分</a><a href="#s2">② 配色令牌</a><a href="#s3">③ 菜单改造</a>
+  <a href="#s4">④ 顶部状态条</a><a href="#s5">⑤ 三栏工作区</a><a href="#s6">⑥ 按钮规格</a>
+  <a href="#s7">⑦ 底部诊断</a><a href="#s8">⑧ 验收与待确认</a>
+</nav>
+
+<section id="s1">
+  <h2>① 总览与评分</h2>
+  <p class="lead">只改呈现层：字号、间距、布局、菜单样式、按钮层级、配色归一。来源质量判定、派发门禁、输入保护、保存逻辑、Format 10 解码一律不动。</p>
+  <div class="score">
+    <div><span>字体大小</span><b>5</b> / 10</div>
+    <div><span>界面排布</span><b>4</b> / 10</div>
+    <div><span>按钮大小</span><b>5</b> / 10</div>
+    <div><span>对齐</span><b>5</b> / 10</div>
+    <div><span>菜单</span><b>3</b> / 10</div>
+    <div><span>颜色搭配</span><b>5</b> / 10</div>
+  </div>
+  <div class="note">评估基于源码静态审读；仓库内不存在旧稿引用的审计截图，未运行 GUI、未做不同 DPI 实测。视觉结论为源码推断，待你确认后施工，并以实测验收。</div>
+</section>
+
+<section id="s2">
+  <h2>② 配色令牌：从 5 种蓝 / 9 种灰归一为语义阶梯</h2>
+  <p class="lead">左为源码现状（散落字面量），右为建议令牌。所有色值保持原家族观感，只做合并与语义化，不引入全新色相。</p>
+  <table>
+    <thead><tr><th style="width:15%">令牌</th><th style="width:26%">现状（源码字面量）</th><th style="width:26%">建议值</th><th>用途与改动理由</th></tr></thead>
+    <tbody>
+      <tr><td>主色</td><td><span class="swatch" style="background:#3578ca"></span><code>#3578ca</code>（已统一）</td><td><span class="swatch" style="background:#3578ca"></span><code>#3578ca</code></td><td>主按钮、选中态；保持。</td></tr>
+      <tr><td>主色深</td><td><span class="swatch" style="background:#245aab"></span><code>#245aab</code> / <code>#1e518c</code> / <code>#286ab6</code> / <code>#164982</code></td><td><span class="swatch" style="background:#245aab"></span><code>#245aab</code></td><td>合并徽标字、选中文字、标签选中、树选中四种近似蓝。</td></tr>
+      <tr><td>主色浅</td><td><span class="swatch" style="background:#e9f1fe"></span><code>#e9f1fe</code> / <code>#e5f0ff</code> / <code>#dcecff</code></td><td><span class="swatch" style="background:#e9f1fe"></span><code>#e9f1fe</code></td><td>徽标底、悬停底、选中底统一。</td></tr>
+      <tr><td>文字</td><td><span class="swatch" style="background:#202b3a"></span><code>#202b3a</code> / <code>#263442</code></td><td><span class="swatch" style="background:#202b3a"></span><code>#202b3a</code></td><td>正文；硬编码的 <code>#263442</code> 收回主题。</td></tr>
+      <tr><td>次级文字</td><td><span class="swatch" style="background:#37475b"></span><code>#37475b</code> / <code>#657286</code></td><td><span class="swatch" style="background:#37475b"></span><code>#37475b</code></td><td>分组标题、表头。</td></tr>
+      <tr><td>弱化文字</td><td><span class="swatch" style="background:#728094"></span><code>#728094</code> / <code>#8a95a3</code></td><td><span class="swatch" style="background:#728094"></span><code>#728094</code></td><td>辅助说明；<code>#8a95a3</code> 归为禁用/未知语义。</td></tr>
+      <tr><td>禁用文字</td><td><span class="swatch" style="background:#a3adba"></span><code>#a3adba</code></td><td><span class="swatch" style="background:#a3adba"></span><code>#a3adba</code></td><td>保持。</td></tr>
+      <tr><td>边框</td><td><span class="swatch" style="background:#d6dce4"></span><code>#d6dce4</code></td><td><span class="swatch" style="background:#d6dce4"></span><code>#d6dce4</code></td><td>默认边框；硬编码 <code>#c5ccd4</code> 收回。</td></tr>
+      <tr><td>强边框</td><td><span class="swatch" style="background:#c8d1dd"></span><code>#c8d1dd</code> / <code>#dfe4e9</code></td><td><span class="swatch" style="background:#c8d1dd"></span><code>#c8d1dd</code></td><td>按钮/输入边框。</td></tr>
+      <tr><td>成功</td><td><span class="swatch" style="background:#16845a"></span><code>#16845a</code>（散落在按钮 checked）</td><td><span class="swatch" style="background:#16845a"></span><code>#16845a</code> + 文字「运行中」</td><td>令牌化，并加文字/形状冗余，不只靠绿。</td></tr>
+      <tr><td>警告</td><td><span class="swatch" style="background:#c79b3b"></span><code>#c79b3b</code>（硬编码在锁定横幅）</td><td><span class="swatch" style="background:#c79b3b"></span><code>#c79b3b</code> + 文字「待核查」</td><td>令牌化，横幅样式迁入 <code>theme.py</code>。</td></tr>
+      <tr><td>危险</td><td>无统一定义</td><td><span class="swatch" style="background:#c0392b"></span><code>#c0392b</code></td><td>删除/清空等危险操作文字色。</td></tr>
+      <tr><td>未知</td><td><span class="swatch" style="background:#8a95a3"></span><code>#8a95a3</code></td><td><span class="swatch" style="background:#8a95a3"></span><code>#8a95a3</code></td><td>状态未知，语义与弱化文字分离。</td></tr>
+    </tbody>
+  </table>
+  <div class="good">配色原则：浅底 + 细边框 + 单一强调蓝；状态一律「颜色 + 文字 + 形状」三通道表达，不把 UNKNOWN 伪装成就绪，也不把未知渲染成绿色。</div>
+</section>
+
+<section id="s3">
+  <h2>③ 菜单改造：补样式 + 重组文件菜单 + 统一五菜单</h2>
+  <p class="lead">现状：<code>theme.py</code> 完全没有菜单样式规则，菜单走系统默认外观；「文件」菜单约 17 项仅 1 个分隔符。</p>
+  <div class="grid2">
+    <div class="card">
+      <div class="cap">改前 · 源码还原 <span class="tag wait">问题</span></div>
+      <div class="body">
+        <div class="menubar"><span class="active">文件</span><span>本地资源</span><span>编辑</span><span>观察 HUD</span></div>
+        <div class="menulist" style="margin-top:8px">
+          <div class="it">导入 Tk 工作区</div><div class="it">从游戏目录发现并导入 TEF_DB</div>
+          <div class="it">导入原版 TEF 配置…</div><div class="it">设置游戏目录</div>
+          <div class="sep"></div><div class="it">软件设置…</div><div class="it">退出TEK Next Qt</div>
+          <div class="it">打开日志目录</div><div class="it">导出诊断包…</div>
+          <div class="it">清理过期日志…</div><div class="it">核查并解除旧锁定…</div>
+          <div class="it">导入方案包 / 导出全部方案 / 导出当前方案</div>
+          <div class="it">导入分享码 / 导出方案·策略·职业分享码</div>
+          <div class="it">保存 Qt 工作区 <span class="k">Ctrl+S</span></div>
+          <div class="it">放弃未保存修改</div>
+        </div>
+        <p class="lead" style="margin:10px 0 0">保存藏在末尾；导入导出与诊断混排；保存项在源码中于「本地资源」之后才加入。</p>
+      </div>
+    </div>
+    <div class="card">
+      <div class="cap after">改后 · 建议形态 <span class="tag ok">五菜单</span></div>
+      <div class="body">
+        <div class="menubar"><span class="active">文件</span><span>编辑</span><span>视图</span><span>工具</span><span>帮助</span></div>
+        <div class="menulist" style="margin-top:8px">
+          <div class="grp">工作区</div>
+          <div class="it">保存工作区 <span class="k">Ctrl+S</span></div><div class="it">放弃未保存修改</div><div class="it">软件设置…</div>
+          <div class="sep"></div><div class="grp">导入</div>
+          <div class="it">导入 Tk 工作区</div><div class="it">从游戏目录发现并导入 TEF_DB</div><div class="it">导入原版 TEF 配置…</div><div class="it">导入方案包 / 分享码</div>
+          <div class="sep"></div><div class="grp">导出与分享</div>
+          <div class="it">导出方案 / 方案包</div><div class="it">导出策略 / 职业分享码</div>
+          <div class="sep"></div><div class="grp">诊断与维护</div>
+          <div class="it">导出诊断包…</div><div class="it">打开日志目录 / 清理过期日志…</div><div class="it">核查并解除旧锁定…</div>
+          <div class="sep"></div><div class="grp">会话</div><div class="it">退出 TEK Next Qt</div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <ul class="clean">
+    <li><b>样式落地</b>：<code>theme.py</code> 新增 <code>QMenuBar</code> / <code>QMenu</code> / <code>QMenu::item</code> / <code>::item:selected</code> / <code>::separator</code> / <code>::checked</code>，字体继承正文 9pt。</li>
+    <li><b>菜单归并</b>：「本地资源」→「工具」；「观察 HUD」→「视图」子菜单；新增「帮助」（合入早期原型的说明项）。</li>
+    <li><b>快捷键补齐</b>：启动/暂停派发 <code>Ctrl+Return</code>、打开运行设置 <code>Ctrl+,</code>、显示诊断 <code>F9</code>；保留 Ctrl+S / Ctrl+Z / Ctrl+Y。</li>
+    <li><b>死项处理</b>：<code>workbench.py:786</code> 永久隐藏的「简洁版」移除；HUD 缩放 7 档加当前值勾选标记。</li>
+  </ul>
+</section>
+
+<section id="s4">
+  <h2>④ 顶部状态条：9 控件单行 → 两行 + 语义胶囊</h2>
+  <p class="lead">现状 <code>workbench.py:819-831</code>：标题、派发按钮、结束、重置、问题（固定 120px）、状态、观察标签（上限 300px）、保存共 9 个控件挤在一行；门禁信息在两处重复。</p>
+  <div class="grid2">
+    <div class="card">
+      <div class="cap">改前 · 单行拥挤 <span class="clipped">文字被裁</span></div>
+      <div class="body">
+        <div class="app">
+          <div class="hdr-old">
+            <span class="brand">TEK Next Qt · 独立草稿</span>
+            <button class="btn primary">启动当前方案</button>
+            <button class="btn sm">结束运行</button>
+            <button class="btn sm">重置进度</button>
+            <button class="btn sm" style="width:120px;overflow:hidden">问题 88 (98次)</button>
+            <span style="color:var(--muted)">工作台：未启动</span>
+            <span style="color:var(--muted);max-width:300px;overflow:hidden;white-space:nowrap">观察 VALID · Format 10 · 会话 366 …</span>
+            <button class="btn sm">保存工作区</button>
+          </div>
+          <div style="padding:6px 9px;font-size:11px;background:#edf1f5;border:1px solid #c5ccd4;color:#263442">本地启停：等待方案　｜　游戏门禁：等待有效观察</div>
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="cap after">改后 · 两行 + 胶囊 <span class="tag ok">无裁切</span></div>
+      <div class="body">
+        <div class="app">
+          <div class="hdr-new">
+            <div class="hdr-row">
+              <span class="brand">TEK Next Qt</span><span class="badge">草稿</span>
+              <button class="btn primary">启动当前方案</button>
+              <button class="btn sm">结束运行</button><button class="btn sm">重置进度</button>
+              <span style="flex:1"></span>
+              <button class="btn sm">问题 88</button><button class="btn sm">保存工作区</button>
+            </div>
+            <div class="hdr-row">
+              <span class="chip obs"><span class="dot g"></span>观察 VALID · Format 10 · 会话 366／序号 12／代次 4</span>
+              <span class="chip local"><span class="dot g"></span>本地启停：可启动</span>
+              <span class="chip gate"><span class="dot r"></span>游戏门禁：阻断 · 原因全文见悬浮提示</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <ul class="clean">
+    <li>第一行只放产品名、草稿徽标、主/次操作与保存；第二行三个胶囊分别表达观察身份、本地启停、游戏门禁，消除重复。</li>
+    <li>问题按钮改为按内容自适应（不再 <code>setFixedWidth(120)</code>），长计数写进 Tooltip；胶囊超长省略但保留 Tooltip 全文。</li>
+    <li>门禁语义不因布局改动而放宽：<code>poll()</code> 里的门禁判定与输入保护原样保留。</li>
+  </ul>
+</section>
+
+<section id="s5">
+  <h2>⑤ 三栏工作区：方案标记 / 按钮分组 / 表单定宽与空选中</h2>
+  <p class="lead">现状 <code>workbench.py:915</code> <code>setSizes([230,540,390])</code> 为可拖动的初始分割；右栏约 390px，标签无固定列宽易撑开；未选中条目仍显示默认值。</p>
+  <div class="app">
+    <div class="titlebar"><span>TEK Next Qt · 独立草稿</span><span style="color:var(--muted)">Format 10 观察 · 输入仅限手动启动的受保护实验</span></div>
+    <div class="cols">
+      <div class="pane">
+        <h4>浏览职业 / 方案</h4>
+        <div class="field" style="margin-bottom:6px">自动 ▾</div>
+        <div class="rowline using">● 使用中　优先级推荐 · 法师冰法 (12)</div>
+        <div class="rowline">○ 已启用　优先级推荐 · 法师火法 (8)</div>
+        <div class="rowline off">× 停用　固定序列 · 奥术 (6)</div>
+        <h4 style="margin-top:12px">技能与资源库</h4>
+        <div class="field" style="margin-bottom:6px">本角色法术书 ▾</div>
+        <div class="field" style="margin-bottom:6px">搜索名称或精确 ID</div>
+        <div class="rowline">寒冰箭 · 10157</div><div class="rowline">寒冰屏障 · 45438</div>
+      </div>
+      <div class="pane">
+        <h4>优先级推荐 · 法师冰法　<span style="color:var(--primary-dark)">● 使用中</span></h4>
+        <div class="rowline using">1. 寒冰箭　　Ctrl+1</div>
+        <div class="rowline">2. 冰枪术　　Ctrl+2</div>
+        <div class="rowline">3. 寒冰屏障　Ctrl+3</div>
+        <div class="toolrow">
+          <button class="btn primary sm">设为选用方案</button><button class="btn sm">重命名方案</button><button class="btn sm">启用 / 停用</button>
+        </div>
+        <div class="toolrow sep">
+          <button class="btn sm">添加技能 ID</button><button class="btn sm">以选中技能新建组</button><button class="btn sm">上移</button><button class="btn sm">下移</button>
+          <button class="btn danger sm">清空方案</button>
+        </div>
+        <h4 style="margin-top:12px">技能 / 技能组　｜　按键　｜　状态　｜　策略</h4>
+      </div>
+      <div class="pane">
+        <h4>策略属性</h4>
+        <div class="placeholder">未选中条目<br>选中左侧技能后显示可编辑表单<br>旧值不会丢失</div>
+        <div style="display:none">
+          <div class="formrow"><label>启用</label><div class="field">☑</div></div>
+          <div class="formrow"><label>固定序列／技能组步骤次数</label><div class="field focus">30.00</div></div>
+          <div class="formrow"><label>固定序列不可用跳过</label><div class="field">☐</div></div>
+          <div class="formrow"><label>目标方式</label><div class="field">自动 ▾</div></div>
+          <div class="formrow"><label>触发方式</label><div class="field">持续推荐 ▾</div></div>
+          <div class="formrow"><label>人工内置 CD</label><div class="field">0.00 秒</div></div>
+        </div>
+      </div>
+    </div>
+    <div class="statusline"><span class="dot n"></span>等待选中条目　｜　浅蓝描边表示输入焦点，未选中时表单整体隐藏而非“禁用但显值”</div>
+  </div>
+  <ul class="clean">
+    <li><b>方案树</b>：新增 <code>● 使用中 / ○ 已启用 / × 停用</code> 文字+形状双编码，<code>select_active_plan()</code> 后立即刷新树项，不只改 <code>plan_title</code>。</li>
+    <li><b>中栏</b>：每组最多一个主色按钮，「清空方案」降为危险文字按钮；三行工具条压为两组并用虚线分隔。</li>
+    <li><b>右栏</b>：<code>QFormLayout</code> 标签列固定 96px，输入在右；未选中时隐藏 <code>skill_form</code> / <code>advanced_area</code> / <code>strategy_actions</code> 并显示占位提示，选中后恢复旧值。</li>
+  </ul>
+</section>
+
+<section id="s6">
+  <h2>⑥ 按钮规格：统一高度 + 主次危险三级</h2>
+  <p class="lead">现状 <code>theme.py:10</code> 仅 <code>padding:5px 10px</code> 无 <code>min-height</code>，同行按钮高低漂移；主次与危险操作同权重。</p>
+  <table>
+    <thead><tr><th style="width:16%">类型</th><th style="width:24%">样式</th><th>适用</th></tr></thead>
+    <tbody>
+      <tr><td>主操作</td><td><button class="btn primary">主操作</button></td><td>启动当前方案、设为选用方案、保存工作区；每个区域最多一个。</td></tr>
+      <tr><td>运行中</td><td><button class="btn running">运行中</button></td><td>派发按钮 checked 态；绿 + 文字「运行中」，不只靠颜色。</td></tr>
+      <tr><td>次操作</td><td><button class="btn">次操作</button></td><td>结束运行、重置进度、重命名、上移下移。</td></tr>
+      <tr><td>危险</td><td><button class="btn danger">危险</button></td><td>清空方案、删除条目；红字透明底，不占主色。</td></tr>
+      <tr><td>禁用</td><td><button class="btn disabled">禁用</button></td><td>门禁未满足时的启动类按钮，保留文字说明原因。</td></tr>
+      <tr><td>紧凑</td><td><button class="btn sm">紧凑</button></td><td>工具条内次要动作，22px 高、4px 网格对齐。</td></tr>
+    </tbody>
+  </table>
+  <div class="note">统一规格：<code>min-height:24px</code>、<code>padding:4px 10px</code>、圆角 4px、间距 8px 网格；焦点态用主色描边 + 2px 浅色光晕，不依赖系统默认焦点框。</div>
+</section>
+
+<section id="s7">
+  <h2>⑦ 底部诊断：四组独立面板，状态独占一行</h2>
+  <p class="lead">现状 <code>workbench.py:795-813</code> 四组控制条同为默认白按钮、状态标签被压窄，长原因被裁。</p>
+  <div class="diag">
+    <div class="dgroup"><h5>半自动输入监控</h5><div class="toolrow"><button class="btn primary sm">启动监控</button><button class="btn sm">停止监控</button></div><div class="dstatus"><span class="dot n"></span>半自动输入监控：未启动</div></div>
+    <div class="dgroup"><h5>持续增益维护</h5><div class="toolrow"><button class="btn primary sm">启动维护</button><button class="btn sm">停止实验</button></div><div class="dstatus"><span class="dot n"></span>增益实验：已停止</div></div>
+    <div class="dgroup"><h5>优先级派发</h5><div class="toolrow"><button class="btn primary sm">启动派发</button><button class="btn sm">停止派发</button></div><div class="dstatus"><span class="dot r"></span>优先级派发：AP 会话已变化，等待重新确认</div></div>
+    <div class="dgroup"><h5>列表循环派发</h5><div class="toolrow"><button class="btn primary sm">启动循环</button><button class="btn sm">停止循环</button><select class="field"><option>不循环</option></select></div><div class="dstatus"><span class="dot n"></span>列表循环派发：已停止</div></div>
+  </div>
+  <ul class="clean">
+    <li>每组一个带标题小面板，状态文字独占一行并给足宽度，长原因可换行不裁切。</li>
+    <li>临时奥冲四格探针行保留到实机验证完成（<code>workbench.py:814-816</code>），不随改版删除。</li>
+    <li>诊断内容只读属性与刷新频率不变，不改变诊断结论与门禁输出。</li>
+  </ul>
+</section>
+
+<section id="s8">
+  <h2>⑧ 验收清单与待确认事项</h2>
+  <h4 style="font-size:13px;margin:8px 0">验收清单（施工后逐项实测）</h4>
+  <ul class="clean">
+    <li>1920×1080 与 1280×720 下无文字裁切、无横向滚动条、无控件重叠；菜单样式与主窗口一致。</li>
+    <li>切换「设为选用方案」后方案树立刻出现使用中标记；观察帧到达后三个胶囊的会话/序号/代次逐帧变化。</li>
+    <li>未选中条目时表单与页脚隐藏；选中后恢复且旧值不丢失。</li>
+    <li>Qt 全量回归通过；与本次改造无关的断言保持不变；来源质量、Secret、门禁、派发、保存逻辑无改动。</li>
+    <li>以上为离线与截图验收目标；实机点击、字体渲染与不同 DPI 缩放仍需用户确认，不写成已通过。</li>
+  </ul>
+  <h4 style="font-size:13px;margin:16px 0 8px">待确认（确认后才动工）</h4>
+  <table>
+    <thead><tr><th style="width:5%">#</th><th style="width:30%">事项</th><th>建议与影响</th></tr></thead>
+    <tbody>
+      <tr><td>1</td><td>正文 9pt 是否接受</td><td>建议 9pt（约 12px）；若偏小可改 10pt，布局仍按 8px 网格，但顶部两行更占高度。</td></tr>
+      <tr><td>2</td><td>文件菜单是否按五组重构</td><td>建议按「工作区/导入/导出与分享/诊断与维护/会话」分组并把保存提到首组；会移动多项菜单位置，但功能不变。</td></tr>
+      <tr><td>3</td><td>是否统一五菜单体系</td><td>建议「文件/编辑/视图/工具/帮助」，新增帮助、工具吸收本地资源、视图吸收观察 HUD；与早期原型对齐。</td></tr>
+      <tr><td>4</td><td>底部诊断改四分组面板</td><td>信息更清晰，但占用高度略增；诊断区默认隐藏，展开时才会体现。</td></tr>
+      <tr><td>5</td><td>方案树标记方式</td><td>建议文字+形状双编码（色觉友好）；可改为仅文字。</td></tr>
+      <tr><td>6</td><td>空选中隐藏表单</td><td>建议隐藏并显示占位提示；也可保留禁用态但清空显示值。前者更清晰，后者改动更小。</td></tr>
+    </tbody>
+  </table>
+  <div class="note">本稿为待确认设计稿，未修改任何 Qt 源码。请确认上述 6 项（或指出要调整处），我再按确认结果施工。</div>
+</section>
+
+<div class="foot">TEK Next Qt 工作台 UI 改版设计稿 · 2026-12-10 · 呈现层改造，不动运行契约</div>
+</div>
+</body>
+</html>

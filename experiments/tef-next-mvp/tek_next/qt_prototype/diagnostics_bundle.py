@@ -8,6 +8,9 @@ import subprocess
 import sys
 import zipfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from build_info import build_info
+
 MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_BUNDLE_BYTES = 20 * 1024 * 1024
 LOG_DIRS = ("logs", "maintenance-audit", "priority-audit", "list-audit", "resource-audit")
@@ -15,15 +18,16 @@ LOG_SUFFIXES = {".jsonl", ".log"}
 
 
 def _repo_info():
-    root = Path(__file__).resolve().parents[4]
-    try:
-        commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True,
-                                text=True, timeout=2, check=True).stdout.strip()
-        dirty = bool(subprocess.run(["git", "status", "--porcelain"], cwd=root, capture_output=True,
-                                    text=True, timeout=2, check=True).stdout.strip())
-        return {"commit": commit, "working_tree_dirty": dirty}
-    except (OSError, subprocess.SubprocessError):
-        return {"commit": "未知（发布程序不含源码仓库）", "working_tree_dirty": None}
+    """构建期写入的只读版本信息（OBS-03）；冻结 EXE 也能绑定源码 commit 与产物。"""
+    info = build_info()
+    return {
+        "产品": info.get("product"), "版本": info.get("version"),
+        "commit": info.get("commit"), "构建时间UTC": info.get("build_time_utc"),
+        "产物路径": info.get("artifact_path"), "产物SHA256": info.get("artifact_sha256"),
+        "协议": info.get("protocol"), "Schema": info.get("schema"),
+        "采集后端": info.get("capture_backend"), "游戏Build": info.get("game_build"),
+        "版本信息来源": info.get("source"),
+    }
 
 
 def _quality_summary(fields):
