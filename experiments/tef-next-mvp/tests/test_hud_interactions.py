@@ -26,7 +26,7 @@ def test_display_binding_keeps_modifiers_without_changing_identity(binding,expec
     assert format_hud_binding(binding)==expected and original==binding
 
 @pytest.mark.parametrize('mode',list(ObservationHud.SIZES))
-@pytest.mark.parametrize('button,modifier,command',[(Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier,'start'),(Qt.MouseButton.RightButton,Qt.KeyboardModifier.NoModifier,'pause'),(Qt.MouseButton.LeftButton,Qt.KeyboardModifier.ControlModifier,'toggle'),(Qt.MouseButton.RightButton,Qt.KeyboardModifier.ControlModifier,'settings')])
+@pytest.mark.parametrize('button,modifier,command',[(Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier,'start'),(Qt.MouseButton.RightButton,Qt.KeyboardModifier.NoModifier,'pause'),(Qt.MouseButton.LeftButton,Qt.KeyboardModifier.ControlModifier,'toggle'),(Qt.MouseButton.RightButton,Qt.KeyboardModifier.ControlModifier,'front')])
 def test_primary_clicks_are_independent_of_mode_button(hud,mode,button,modifier,command):
     hud.set_mode(mode);events=[];hud.control_requested.connect(events.append)
     point=(hud.primary_rect().center()+QPointF(hud.MARGIN,hud.MARGIN)).toPoint()
@@ -93,9 +93,9 @@ def test_log_adapter_never_changes_audit_outcome_or_calls_input():
 
 def test_workbench_hud_controls_use_only_existing_local_handlers(tmp_path):
     app=QApplication.instance() or QApplication([]);w=Workbench(tmp_path,observe=False);calls=[]
-    w.toggle_dispatch=lambda enabled:calls.append(('local',enabled));w.show_software_settings=lambda:calls.append(('settings',None))
-    w.hud_controller.command('start');w.priority_active=True;w.hud_controller.command('pause');w.hud_controller.command('toggle');w.hud_controller.command('settings')
-    assert calls==[('local',True),('local',False),('local',False),('settings',None)]
+    w.toggle_dispatch=lambda enabled:calls.append(('local',enabled));w.bring_to_front=lambda:calls.append(('front',None))
+    w.hud_controller.command('start');w.priority_active=True;w.hud_controller.command('pause');w.hud_controller.command('toggle');w.hud_controller.command('front')
+    assert calls==[('local',True),('local',False),('local',False),('front',None)]
     w.priority_active=False;w.close()
 
 def test_legacy_combined_lock_migrates_and_new_controls_persist(tmp_path):

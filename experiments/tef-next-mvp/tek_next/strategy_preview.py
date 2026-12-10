@@ -36,6 +36,16 @@ def configured_cdm_page(fields, *, require_index_set=False, require_total_range=
     return metadata, configured
 
 
+def _environment_page(pages, index):
+    """读取环境观察页；运行时整数键与日志／诊断包字符串键等价。"""
+    if not isinstance(pages, dict):
+        return None
+    value = pages.get(index)
+    if value is not None:
+        return value
+    return pages.get(str(index))
+
+
 def _bounds(raw, maximum=None):
     if type(raw) is not int or not 0 <= raw <= 4095:
         return None
@@ -177,9 +187,9 @@ def public_state(fields, now, *, mode='public'):
 
     pages = fields.get('环境观察原始页')
     if isinstance(pages, dict):
-        target = pages.get(0)
+        target = _environment_page(pages, 0)
         state['target_type'] = {0: 'none', 1: 'self', 2: 'enemy', 3: 'friendly', 4: 'neutral'}.get(target)
-        details = pages.get(1)
+        details = _environment_page(pages, 1)
         if type(details) is int and 0 <= details < 4095:
             classification, creature = details // 256, (details // 16) % 16
             player, dead = (details // 4) % 4, details % 4
@@ -188,17 +198,17 @@ def public_state(fields, now, *, mode='public'):
                 'creature_type': {1:'beast',2:'dragonkin',3:'demon',4:'elemental',5:'giant',6:'undead',7:'humanoid',8:'critter',9:'mechanical',10:'not_specified',11:'totem',12:'non_combat_pet',13:'gas_cloud',14:'aberration'}.get(creature),
                 'is_player': _boolean(player), 'dead': _boolean(dead),
             }
-        level = pages.get(11)
+        level = _environment_page(pages, 11)
         if type(level) is int and 0 <= level <= 255:
             state.setdefault('target_details', {})['level'] = level if level < 255 else None
-        reaction = pages.get(12)
+        reaction = _environment_page(pages, 12)
         if type(reaction) is int and 0 <= reaction < 4095:
             state.setdefault('target_details', {}).update({
                 'reaction': reaction // 64 if reaction // 64 <= 8 else None,
                 'player_controlled': _boolean((reaction // 16) % 4),
                 'pvp': _boolean((reaction // 4) % 4), 'tap_denied': _boolean(reaction % 4),
             })
-        class_details = pages.get(13)
+        class_details = _environment_page(pages, 13)
         if type(class_details) is int and 0 <= class_details < 4095:
             class_id = class_details // 16
             state.setdefault('target_details', {}).update({
@@ -206,23 +216,23 @@ def public_state(fields, now, *, mode='public'):
                 'other_players_pet': _boolean((class_details // 4) % 4),
                 'wild_battle_pet': _boolean(class_details % 4),
             })
-        distance = _bounds(pages.get(2))
+        distance = _bounds(_environment_page(pages, 2))
         if distance:
             low, high = distance
             if low == high:
                 state['distance'] = low
             else:
                 state['distance_low'], state['distance_high'] = low, high
-        enemy = _bounds(pages.get(3), 40)
+        enemy = _bounds(_environment_page(pages, 3), 40)
         if enemy and enemy[0] == enemy[1]:
             state['enemy_count'] = enemy[0]
         for page, radius in zip(range(4, 10), (5, 10, 20, 25, 30, 35)):
-            bounds = _bounds(pages.get(page), 40)
+            bounds = _bounds(_environment_page(pages, page), 40)
             if bounds:
                 state['nearby_enemies'][radius] = {
                     'state': 'PUBLIC_BOUNDS', 'lower': bounds[0], 'upper': bounds[1]
                 }
-        control = pages.get(10)
+        control = _environment_page(pages, 10)
         if type(control) is int and 0 <= control <= 4094:
             raw = ((control // 16) % 4, (control // 4) % 4, control % 4)
             values = tuple(_boolean(value) for value in raw)

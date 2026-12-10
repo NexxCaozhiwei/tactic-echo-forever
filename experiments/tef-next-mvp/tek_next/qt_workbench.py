@@ -1,17 +1,20 @@
 """独立 Qt 迁移候选；真实 AP 仅供观察。"""
 import argparse
+import faulthandler
 import os
 import sys
 from pathlib import Path
 if not getattr(sys,'frozen',False):
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tek_lab'))
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QApplication, QWidget, QMessageBox
+from qt_instance_guard import QtInstanceGuard
 
 def main():
     parser=argparse.ArgumentParser(); parser.add_argument('--smoke-test',action='store_true'); args=parser.parse_args()
     if args.smoke_test: os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
-    app=QApplication(sys.argv[:1])
+    _enable_crash_trace()
+    app=QApplication.instance() or QApplication(sys.argv[:1])
     from qt_prototype.application_icon import application_icon
     icon=application_icon();app.setWindowIcon(icon)
     if args.smoke_test:
@@ -22,9 +25,36 @@ def main():
         window=QWidget(); window.show(); QTimer.singleShot(400,app.quit)
         return app.exec()
     from qt_prototype.workbench import Workbench
-    with _Root() as root:
-        window=Workbench(root,observe=True); window.show()
-        return app.exec()
+    guard=QtInstanceGuard()
+    if not guard.acquire():
+        # 已有实例在运行：不创建第二个工作台，也不干扰其观察与派发状态。
+        message='TEK Next Qt 工作台已在运行；已取消本次启动。'
+        print(message,file=sys.stderr)
+        if os.environ.get('QT_QPA_PLATFORM')!='offscreen':
+            box=QMessageBox(QMessageBox.Icon.Information,'已在运行',message)
+            QTimer.singleShot(3000,box.close);box.exec()
+        return 2
+    try:
+        with _Root() as root:
+            window=Workbench(root,observe=True); window.show()
+            return app.exec()
+    finally:
+        guard.close()
+
+_CRASH_TRACE_HANDLE=None
+
+def _enable_crash_trace():
+    # 原生崩溃（0xc0000005）无法被 Python 异常捕获；faulthandler 将崩溃时的
+    # Python 线程栈写入工作区日志，便于区分控件生命周期问题与输入法兼容问题。
+    # 句柄必须保持打开到进程结束，故保存为模块级引用；日志失败不影响启动。
+    global _CRASH_TRACE_HANDLE
+    try:
+        root=Path(os.environ.get('LOCALAPPDATA',str(Path.home())))/'TEKNextQtWorkspace'
+        logs=root/'logs'; logs.mkdir(parents=True,exist_ok=True)
+        _CRASH_TRACE_HANDLE=(logs/'qt-crash-trace.txt').open('a',encoding='utf-8',buffering=1)
+        faulthandler.enable(file=_CRASH_TRACE_HANDLE)
+    except (OSError,ValueError,TypeError):
+        _CRASH_TRACE_HANDLE=None
 
 class _Root:
     def __enter__(self):

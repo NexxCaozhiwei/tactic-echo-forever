@@ -18,7 +18,7 @@ class WorkbenchTray(QObject):
         if app:app.setQuitOnLastWindowClosed(False)
         if self.available:self.icon.show()
     def restore(self):
-        w=self.window;w.showNormal();w.raise_();w.activateWindow()
+        self.window.bring_to_front()
     def activated(self,reason):
         if reason in (QSystemTrayIcon.ActivationReason.Trigger,QSystemTrayIcon.ActivationReason.DoubleClick):self.restore()
     def open_settings(self):self.restore();self.window.show_software_settings()

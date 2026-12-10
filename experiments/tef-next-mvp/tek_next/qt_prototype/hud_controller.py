@@ -12,7 +12,7 @@ class HudController(QObject):
         h.control_requested.connect(self.command);h.position_changed.connect(self.save)
     def command(self,action):
         w=self.w;active=w.priority_active or w.maintenance_active
-        if action=='settings':w.show_software_settings()
+        if action=='front':w.bring_to_front()
         elif action=='start' and not active:w.toggle_dispatch(True)
         elif action=='pause' and active:w.toggle_dispatch(False)
         elif action=='toggle':w.toggle_dispatch(not active)

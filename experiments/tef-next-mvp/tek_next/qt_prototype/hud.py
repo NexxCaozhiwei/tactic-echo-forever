@@ -30,7 +30,7 @@ class ObservationHud(QWidget):
         game={'off':'意图关闭','waiting':'意图开启，门禁等待','open':'意图开启，门禁开放','unknown':'未知／过期'}[self.game_state]
         self.setToolTip('\n'.join((*self.standard_lines,f'推荐：{self.recommendation_name}',f'完整键位：{self.binding or "无"}',
             f'方案：{self.source}',f'Qt本地：{"运行" if self.local_active else "停止／暂停"}；游戏端：{game}',
-            '左键：本地启动／继续；右键：本地暂停（不单发）；Ctrl+左键：本地启停；Ctrl+右键：软件设置。',
+            '左键：本地启动／继续；右键：本地暂停（不单发）；Ctrl+左键：本地启停；Ctrl+右键：唤起工作台至前台。',
             '游戏门禁仅显示，需在游戏内控制；后续图标仅为只读预览。')))
     def set_snapshot(self,mode,run_state,cast,dispatch,issue):
         values=tuple(str(x or '未知') for x in (mode,run_state,cast,dispatch,issue));old=(self.mode,self.run_state,self.cast,self.dispatch,self.issue)
@@ -163,7 +163,7 @@ class ObservationHud(QWidget):
             self.set_mode({'standard':'mini','mini':'minimal','minimal':'standard'}[self.display_mode])
         elif region=='primary':
             ctrl=bool(event.modifiers()&Qt.KeyboardModifier.ControlModifier)
-            command=('settings' if ctrl else 'pause') if event.button()==Qt.MouseButton.RightButton else ('toggle' if ctrl else 'start')
+            command=('front' if ctrl else 'pause') if event.button()==Qt.MouseButton.RightButton else ('toggle' if ctrl else 'start')
             self.control_requested.emit(command)
     def leaveEvent(self,event):self.hover=False;self.pressed=False;self.update();super().leaveEvent(event)
     def closeEvent(self,event):self.visual_timer.stop();super().closeEvent(event)

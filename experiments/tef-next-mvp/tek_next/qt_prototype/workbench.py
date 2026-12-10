@@ -680,6 +680,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
         removed,errors=cleanup_old_logs(self.root,retention)
         self.statusBar().showMessage(f'已清理 {len(removed)} 个过期日志；失败 {len(errors)} 个',10000)
 
+    def bring_to_front(self):
+        # 与托盘 restore 一致：恢复最小化、提升层级、请求激活；不改变运行意图或派发状态。
+        self.showNormal();self.raise_();self.activateWindow()
+
     def show_software_settings(self):
         runtime=runtime_diagnostic_snapshot(self)
         dialog=SoftwareSettingsDialog(self.app_settings,runtime,
@@ -1446,6 +1450,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if strategies[identity[0]]['conditions'][identity[1]]!=condition: raise ValueError('条件已变化，请重新选择')
             strategies[identity[0]]['conditions'][identity[1]]=value; self.save_strategies(strategies,selected,identity)
         mode,class_token=self._condition_context()
+        # 先摘下旧编辑器并延迟删除，避免 setWidget 同步销毁旧控件树时，
+        # 若其输入框仍在处理 focusOutEvent 而触发 0xc0000005。
+        self.clear_inline()
         self.inline_area.setWidget(InlineCondition(condition,commit,self.inline_area,
             cdm_entries=self.cdm_condition_entries(),mode=mode,class_token=class_token,parent_spell_id=row.get('spellID')))
     def clear_inline(self):

@@ -1,7 +1,8 @@
 """常用策略条件原位编辑；不转换未知或旧版字段。"""
 import copy
 from PySide6.QtWidgets import QComboBox, QFormLayout, QLabel, QLineEdit, QWidget
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
+from shiboken6 import isValid
 from strategy_validation import clean_condition
 from condition_capabilities import CONDITION_CAPABILITIES, kind_status, validate_editor_identity
 from .condition_dialog import (KINDS, NUMERIC, GROUPS, CDM_CATEGORIES, CDM_CATEGORY_NAMES,
@@ -68,8 +69,19 @@ class InlineCondition(QWidget):
         self._show_fields(kind)
 
     def _line(self,form,key,title,placeholder):
-        control=QLineEdit(); control.setPlaceholderText(placeholder); control.editingFinished.connect(self.apply)
+        control=QLineEdit(); control.setPlaceholderText(placeholder)
+        # editingFinished 在 QLineEdit::focusOutEvent 内同步发出。原连接在槽中调用
+        # commit → refresh_rows → QScrollArea.setWidget 同步销毁本编辑器，使
+        # focusOutEvent 返回后继续访问已释放控件（0xc0000005）。改为排入事件循环，
+        # 让焦点事件完整退出后再提交；isValid 守卫避免延迟回调命中已销毁控件。
+        control.editingFinished.connect(self._queue_apply)
         self.controls[key]=control; form.addRow(title,control); return control
+
+    def _queue_apply(self):
+        if isValid(self): QTimer.singleShot(0,self._apply_when_valid)
+
+    def _apply_when_valid(self):
+        if isValid(self): self.apply()
 
     def _show_fields(self,kind):
         numeric=kind in NUMERIC
