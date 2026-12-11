@@ -145,12 +145,14 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
         behavior=behavior or {}
         trigger=behavior.get('trigger','continuous') if isinstance(behavior,dict) else None
         scope=behavior.get('scope','entry') if isinstance(behavior,dict) else None
+        # 2026-12-11 用户取消限制后，preempt/preemptChannel/emergency/after=exit 均为已支持的运行
+        # 行为字段：抢占与紧急由 Workbench 的生命周期链消费；这里作为普通候选照常求值（与原版一致：
+        # 带 preempt 的行本身仍是合法 APL 候选，抢占是额外的中止原施法能力）。
         if (not isinstance(behavior,dict) or trigger not in ('continuous','edge','combat')
                 or scope not in ('entry','spell') or (trigger=='edge' and scope!='entry')
-                or (row.get('group') is not None and scope!='entry') or behavior.get('preempt',False)
-                or behavior.get('preemptChannel',False) or behavior.get('emergency',False)
-                or behavior.get('after','resume')!='resume'):
-            trace.append({'index':index,'spellID':sid,'result':None,'reason':'触发／抢占生命周期尚未接入'}); unknown.append(index); continue
+                or (row.get('group') is not None and scope!='entry')
+                or behavior.get('after','resume') not in ('resume','exit')):
+            trace.append({'index':index,'spellID':sid,'result':None,'reason':'触发字段取值未知'}); unknown.append(index); continue
         target_allowed,_target_mode,target_note=target_mode_decision(row.get('targetMode','auto'),fields)
         if not target_allowed:
             trace.append({'index':index,'spellID':sid,'result':False,'reason':target_note}); continue

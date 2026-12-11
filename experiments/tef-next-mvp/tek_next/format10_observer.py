@@ -191,6 +191,42 @@ class Format10Observer:
         if p[2225]==218 and p[2226]==1:
             fields['自动攻击状态']={1:True,2:False}.get(p[2227])
             fields['自动攻击状态来源']='PUBLIC' if type(fields['自动攻击状态']) is bool else 'UNKNOWN'
+        # 生命周期页：停止宏唯一绑定 + 当前施法精确起止。标记 239，零基 p[1472..1495]。
+        if p[1472]==239:
+            # 布局：p[1472]=239, p[1473]=有效标志, p[1474]=token,
+            #       p[1475:1479]=slot(u32), p[1479:1483]=macroID(u32),
+            #       p[1483]=施法类型, p[1484:1488]=spellID(u32),
+            #       p[1488:1492]=startMS(u32), p[1492:1496]=endMS(u32)
+            valid=p[1473] in (0,1)
+            token=p[1474]
+            slot=int.from_bytes(p[1475:1479],'big')
+            macro_id=int.from_bytes(p[1479:1483],'big')
+            cast_kind=p[1483]
+            spell_id=int.from_bytes(p[1484:1488],'big')
+            start_ms=int.from_bytes(p[1488:1492],'big')
+            end_ms=int.from_bytes(p[1492:1496],'big')
+            quality='UNKNOWN'
+            stop_macro=None
+            if valid and cast_kind in (0,1,2,255):
+                quality='PUBLIC'
+                if p[1473]==1 and 0<token<256 and 1<=slot<=180 and macro_id>=1:
+                    stop_macro={'token':token,'slot':slot,'macroID':macro_id,'source':'PUBLIC','quality':'PUBLIC'}
+                if cast_kind in (1,2):
+                    if 1<=spell_id<=16777215 and end_ms>start_ms>=0:
+                        cast={'kind':'cast' if cast_kind==1 else 'channel','spellID':spell_id,
+                              'startMS':start_ms,'endMS':end_ms,'source':'PUBLIC','quality':'PUBLIC'}
+                    else:
+                        cast=None; quality='INVALID'
+                elif cast_kind==0:
+                    cast={'kind':'idle','spellID':None,'startMS':None,'endMS':None,
+                          'source':'PUBLIC','quality':'PUBLIC'}
+                else:
+                    cast={'kind':'unknown','spellID':None,'startMS':None,'endMS':None,
+                          'source':'UNKNOWN','quality':'UNKNOWN'}
+            else:
+                cast=None
+            fields['生命周期观察']={'质量':quality,'停止宏':stop_macro,'当前施法':cast,
+                                 '说明':'停止宏身份由游戏内公开宏名与生效绑定校验；施法起止为公开 API 数值，未知或冲突不授权输入'}
         if p[28]==1:
             auras=[]
             for i in range(16):

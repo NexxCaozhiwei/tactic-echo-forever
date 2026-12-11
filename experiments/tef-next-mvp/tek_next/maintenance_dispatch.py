@@ -36,6 +36,18 @@ def diagnostic_category(reason):
     if '没有符合策略' in reason: return '条件不满足'
     if '未知' in reason or '未完整' in reason or '无效' in reason: return '状态未知'
     return '条件或资格阻断'
+
+def public_cast_identity(fields):
+    """从第十版 AP 生命周期页读取精确读条身份；只供尾部派发复核。"""
+    if not isinstance(fields,dict): return None
+    life=fields.get('生命周期观察')
+    if not isinstance(life,dict) or life.get('质量')!='PUBLIC': return None
+    cast=life.get('当前施法')
+    if not isinstance(cast,dict) or cast.get('quality')!='PUBLIC': return None
+    if cast.get('kind') not in ('cast','channel'): return None
+    spell=cast.get('spellID'); start=cast.get('startMS'); end=cast.get('endMS')
+    if type(spell) is not int or spell<=0 or type(start) is not int or type(end) is not int or end<=start: return None
+    return (cast['kind'],spell,start,end)
 @dataclass(frozen=True)
 class Decision:
     spell_id:int
@@ -48,6 +60,7 @@ class Decision:
     row_index:int
     source:str='maintenance'
     event_baseline:int|None=None
+    cast_identity:tuple|None=None
 
 def diagnostic_snapshot(fields, decision, now, rows=None):
     """只导出有限的公开元数据；不改变任何派发判断。"""
@@ -103,6 +116,7 @@ def decision_difference(expected,actual):
     if expected.row_index!=actual.row_index: return '策略条目身份已更改'
     if expected.spell_id!=actual.spell_id: return '候选技能身份已更改'
     if expected.token!=actual.token or expected.binding!=actual.binding: return '技能按键身份已更改'
+    if expected.cast_identity!=actual.cast_identity: return '当前读条身份已变化'
     if expected.event_baseline is not None and expected.event_baseline!=actual.event_baseline: return '施法事件序号在派发前已变化'
     return None
 
@@ -152,7 +166,7 @@ class SingleAttempt:
                 if any(isinstance(c,dict) and c.get('kind') in ('cdmBuff','cdmCooldown') for c in conditions.values()): return True
         return False
     def choose(self,fields,actions,now,verify_locked=False,runtime_state=None,trigger_policy=None,
-               trigger_namespace=None):
+               trigger_namespace=None,cast_expected=None):
         self.diagnostic=None
         if self.phase!='ARMED' and not (verify_locked and self.phase=='LOCKED' and self.attempted): return None
         if not isinstance(fields,dict) or type(now) not in (int,float) or not math.isfinite(now): self.reason='状态未知'; return None
@@ -161,8 +175,15 @@ class SingleAttempt:
         stamp=frame.get('observed_at'); session=frame.get('session'); tick=frame.get('tick')
         if type(stamp) not in (int,float) or not math.isfinite(stamp) or now<stamp or now-stamp>0.5 or type(session) is not int or not 1<=session<=0xffffffff or type(tick) is not int or not 0<=tick<=0xffffffff:
             self.reason='观察帧过期或身份未知'; return None
-        if any(type(fields.get(k)) is not int for k in ('职业','玩家存活','战斗','施法')) or fields.get('职业')!=CLASS_IDS.get(self.class_token) or fields.get('玩家存活')!=1 or fields.get('战斗') not in (0,1) or fields.get('施法')!=0:
+        if any(type(fields.get(k)) is not int for k in ('职业','玩家存活','战斗','施法')) or fields.get('职业')!=CLASS_IDS.get(self.class_token) or fields.get('玩家存活')!=1 or fields.get('战斗') not in (0,1):
             self.reason='职业、存活、战斗或施法状态未知／阻断'; return None
+        observed_cast=public_cast_identity(fields)
+        if cast_expected is not None:
+            # 尾部派发允许原读条已结束（公开页为空闲），但不允许换成另一条读条。
+            if observed_cast is not None and observed_cast!=cast_expected:
+                self.reason='当前读条身份已变化，不能尾部派发'; return None
+        elif fields.get('施法')!=0:
+            self.reason='当前施法中；不接受普通派发'; return None
         control=fields.get('游戏派发控制')
         if not isinstance(control,dict) or control.get('quality')!='VALID':
             self.reason='游戏端派发控制未知：'+str(control.get('reason') if isinstance(control,dict) else '控制区缺失'); return None
@@ -371,7 +392,8 @@ class SingleAttempt:
                 self.diagnostic={'stage':'技能资格复核','category':pass_category,
                                  'detail':'；'.join(pass_notes),'row_index':index,'spellID':sid}
             self.reason='候选已确认，等待输入保护复核'
-            return Decision(sid,token,binding,session,tick,stamp,control['revision'],index,self.source,event_baseline)
+            return Decision(sid,token,binding,session,tick,stamp,control['revision'],index,self.source,event_baseline,
+                            observed_cast if cast_expected is not None else None)
         self.reason='没有符合策略的增益'; return None
     def seal(self,decision):
         if self.phase!='ARMED' or self.attempted or not isinstance(decision,Decision): return False
@@ -388,11 +410,11 @@ class SingleAttempt:
 
 
 def attempt_once(run,fields,actions,now,protection,latest,clock,audit,runtime_state=None,before_send=None,
-                 trigger_policy=None,trigger_namespace=None,after_input_call=None):
+                 trigger_policy=None,trigger_namespace=None,after_input_call=None,cast_expected=None):
     """封存一次身份后才调用独立输入实例；失败与未知均锁定，不推测成功。"""
     run.diagnostic=None
     initial=run.choose(fields,actions,now,runtime_state=runtime_state,trigger_policy=trigger_policy,
-                       trigger_namespace=trigger_namespace)
+                       trigger_namespace=trigger_namespace,cast_expected=cast_expected)
     if initial is None: return None,run.reason
     initial_control=fields.get('游戏派发控制') if isinstance(fields,dict) else None
     semi_mode=isinstance(initial_control,dict) and initial_control.get('mode')=='semi'
@@ -420,7 +442,8 @@ def attempt_once(run,fields,actions,now,protection,latest,clock,audit,runtime_st
     latest_frame=latest()
     if not isinstance(latest_frame,tuple) or len(latest_frame)!=3 or latest_frame[0] not in ('VALID','OBSERVING') or not isinstance(latest_frame[2],dict): return None,'最新观察帧未知'
     fresh=latest_frame[2]; refreshed=run.choose(fresh,fresh.get('动作目录'),clock(),runtime_state=runtime_state,
-                                                trigger_policy=trigger_policy,trigger_namespace=trigger_namespace)
+                                                trigger_policy=trigger_policy,trigger_namespace=trigger_namespace,
+                                                cast_expected=cast_expected)
     difference=decision_difference(initial,refreshed)
     if refreshed is None or difference:
         run.diagnostic={'stage':'复核','category':diagnostic_category(run.reason) if refreshed is None else '运行状态变化','detail':run.reason if refreshed is None else difference}
@@ -450,7 +473,7 @@ def attempt_once(run,fields,actions,now,protection,latest,clock,audit,runtime_st
         run.reason='末次观察不可用，已锁定且未发送'; return False,run.reason
     final=final_frame[2]; final_now=clock(); final_decision=run.choose(
         final,final.get('动作目录'),final_now,verify_locked=True,runtime_state=runtime_state,
-        trigger_policy=trigger_policy,trigger_namespace=trigger_namespace)
+        trigger_policy=trigger_policy,trigger_namespace=trigger_namespace,cast_expected=cast_expected)
     difference=decision_difference(refreshed,final_decision)
     if final_decision is None or difference:
         run.diagnostic={'stage':'末次复核','category':diagnostic_category(run.reason) if final_decision is None else '运行状态变化','detail':run.reason if final_decision is None else difference,

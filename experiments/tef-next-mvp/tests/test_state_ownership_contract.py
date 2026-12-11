@@ -97,7 +97,8 @@ def test_lifecycle_diagnostics_do_not_become_gate_or_takeover():
     method = src.split('def update_lifecycle_notice', 1)[1].split('def _hud_game_mode', 1)[0]
     assert "'diagnostics'" in method and 'reader()' in method
     assert 'foreign_cast_observed' in method and '不自动暂停运行意图' in method
-    assert 'stopMacroSlot' in method and 'takeover' in method
+    # 阶段四后停止宏改由第十版 AP 的公开生命周期页发现；诊断仍是只读投影。
+    assert '停止宏' in method and '抢占停止宏' in method and '读条尾部' in method and 'takeover' in method
     for forbidden in ('pause_priority(', 'stop_priority(', 'persist_', '.resolve(', '.clear('):
         assert forbidden not in method
     capabilities = (tek / 'condition_capabilities.py').read_text(encoding='utf-8')

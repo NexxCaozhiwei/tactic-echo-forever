@@ -2,7 +2,9 @@
 
 > 审计日期：2026-12-11　｜　范围：原版停止宏身份、抢占时序、配置兼容与 Next 离线模型。
 >
-> 结论先行：停止宏不是普通技能宏。原版把它作为独立、唯一、可实时复核的输入身份域；Next 没有产品等价路径，也不应实现。旧 `behavior` 字段与 `PreemptionSimulation` 应保留为兼容/知识存档。
+> 结论先行（2026-12-11 审计时）：停止宏不是普通技能宏。原版把它作为独立、唯一、可实时复核的输入身份域；审计时 Next 没有产品等价路径。
+>
+> 状态更新（2026-12-11 用户授权）：用户明确取消"不得扩大外部自动输入"限制，要求 Next 与正式 TEF/TEK 功能对齐。停止宏、抢占与读条尾部派发已在独立实验内按本文原版锚点接入实现，实现细节见 `RUNTIME_LIFECYCLE_IMPLEMENTATION_PLAN.md`。原版语义（唯一宏身份、发键前三次复核、独立 stopSerial 上限 4096、0.5s/0.15s/0.75s 时序、followup 身份退休）仍是实现必须遵守的约束；下文"不接入/禁止"表述为审计当时的历史结论，已被本授权取代。
 
 ## 一、停止宏与普通技能宏的职责区别
 
@@ -65,13 +67,12 @@
 4. **中止状态诊断**：用 `ReceiptMatcher` 的 FAILED/INTERRUPTED/AMBIGUOUS 与 `CastHistory.current_cast` 显示“已观察到中止/终态未知”，不自动重新发键。
 5. **配置兼容**：保留 `behavior` 旧字段；`stopMacroSlot` 是否需要在未来导入/导出中保留，须由用户确认后再设计，不能本轮静默新增自动行为。
 
-## 六、禁止事项
+## 六、约束事项（2026-12-11 授权后仍生效）
 
-- 通过 SendInput 让用户动作栏的 Stop 宏被自动触发。
-- 读取动作栏内存、宏正文私有数据或未公开绑定。
-- 把 `PreemptionSimulation` 接入 Workbench 执行链。
-- 放宽 `condition_capabilities.py` 中 preempt/emergency/after=exit 的门禁。
-- 静默删除用户已有抢占设置；旧值必须继续显示、保存、导出，并在预览中阻断。
+- 停止宏身份必须来自游戏内公开 API（宏名 `Stop`、正文 trim 后恰为 `/stopcasting`、唯一动作栏槽位、`GetBindingAction(key,true)` 生效绑定），不得读取动作栏内存、宏正文私有数据或未公开绑定。
+- 把 `PreemptionSimulation` 接入 Workbench 执行链时，必须保留其 pending/followup/serial 上限 4096、0.5s/0.15s/0.75s 时序与身份校验，不得简化为无身份重发。
+- 放宽 `condition_capabilities.py` 中 preempt/emergency/after=exit 门禁仅允许在独立实验运行链内形成候选；必须保留公开数据质量、前台、物理输入保护与精确回执门禁。
+- 用户已有抢占设置不得静默删除；旧值继续显示、保存、导出；无公开停止宏绑定或数据未知时仍不得形成抢占候选。
 
 ## 七、验收标准
 

@@ -28,7 +28,9 @@ from .diagnostics_bundle import cleanup_old_logs, expired_log_paths, export_diag
 from .project_transfer import ProjectTransferActions
 from input_protection import InputProtection
 from dispatch_readiness import ReadinessContext, dispatch_start_readiness, dispatch_game_gate
-from maintenance_dispatch import SingleAttempt, attempt_once, configured_maintenance
+from maintenance_dispatch import SingleAttempt, attempt_once, configured_maintenance, public_cast_identity
+from preemption_controller import PreemptionController, FOLLOWUP_WINDOW
+from cast_tail_controller import CastTailController
 from cast_history import CastHistory
 from maintenance_lease import MaintenanceLease
 from maintenance_journal import PendingJournal
@@ -78,6 +80,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.priority_run=SingleAttempt(); self.priority_config=None; self.priority_audit=None; self.priority_last_block=None
         self.priority_receipt=ReceiptMatcher(); self.priority_request_id=None; self.priority_receipt_epoch=None; self.priority_receipt_state=None; self.priority_input_sent=False
         self.priority_active=False; self.priority_retry_at=None; self.priority_usage_counts={}; self.priority_row_index=None
+        self.preemption=PreemptionController(); self.cast_tail=CastTailController()
+        self.priority_owned_cast=None; self.priority_preempt_followup=None; self.preemption_last_sent=None
+        self.priority_tail_intent=None
         self.priority_group_run=None; self.priority_group_index=None; self.priority_group_step_index=None
         self.priority_paused_config=None; self.priority_paused_reason=None
         self.sequence_paused_config=None; self.sequence_paused_reason=None
@@ -312,7 +317,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.sync_hud()
 
     def update_lifecycle_notice(self):
-        """只读展示生命周期边界；不参与派发门禁，也不改变运行意图。"""
+        """只读展示生命周期公开状态与抢占停止宏结果；不参与派发门禁。"""
         if not hasattr(self,'lifecycle_notice'): return
         snapshot={}
         if self.protection:
@@ -333,18 +338,34 @@ class Workbench(ProjectTransferActions,QMainWindow):
             parts.append('其他技能事件：已观察到（仅诊断，非本次输入归因，不自动暂停运行意图）')
         else:
             parts.append('其他技能事件：未观察到')
-        parts.extend(('takeover：原版字段未保留，游戏内施法接管未接入',
-                      '停止宏：stopMacroSlot 身份未保留，不会自动发送 /stopcasting',
-                      '尾部窗口：castQueue/groupQueue/channelTail 语义未迁移，仅离线模型保留'))
-        behavior={}
-        if getattr(self,'selected',None) and getattr(self,'rows',None):
-            try:
-                _,row=self.selected_row()
-                if isinstance(row,dict) and isinstance(row.get('behavior'),dict): behavior=row['behavior']
-            except Exception: pass
-        flags=[name for name in ('preempt','preemptChannel','emergency') if behavior.get(name) is True]
-        if behavior.get('after')=='exit': flags.append('after=exit')
-        if flags: parts.append('当前条目旧值 '+ '、'.join(flags)+'：未接入，旧值保留且阻断运行候选')
+        # 停止宏、精确读条与主施法剩余时间均来自游戏内公开观察（第十版 AP）。
+        life=(self.latest_fields or {}).get('生命周期观察') if isinstance(getattr(self,'latest_fields',None),dict) else None
+        if isinstance(life,dict):
+            stop=life.get('停止宏'); cast=life.get('当前施法')
+            parts.append('停止宏：'+('已检测到唯一绑定 token '+str(stop.get('token')) if isinstance(stop,dict)
+                                    else '未检测到公开唯一绑定'))
+            if isinstance(cast,dict):
+                kind=cast.get('kind')
+                if kind in ('cast','channel'):
+                    parts.append('精确读条：'+('普通' if kind=='cast' else '引导')+' '+str(cast.get('spellID'))+
+                                 ' '+str(cast.get('startMS'))+'–'+str(cast.get('endMS'))+'ms')
+                else:
+                    parts.append('精确读条：'+('空闲' if kind=='idle' else '未知'))
+            observe=(self.latest_fields or {}).get('施法观察') if isinstance(getattr(self,'latest_fields',None),dict) else None
+            if isinstance(observe,dict) and isinstance(observe.get('自身剩余'),tuple):
+                parts.append('剩余时间视觉区间：'+str(observe['自身剩余'])+'秒（NATIVE_VISUAL）')
+        else:
+            parts.extend(('停止宏：等待第十版 AP 公开观察',
+                          '精确读条：等待第十版 AP 公开观察'))
+        controller=getattr(self,'preemption',None)
+        if controller is not None:
+            parts.append('抢占停止宏：'+str(getattr(controller,'serial',0))+' 次｜'+
+                str(getattr(controller,'last_reason',None) or '等待候选'))
+        tail=getattr(self,'cast_tail',None)
+        if tail is not None:
+            parts.append('读条尾部：'+str(getattr(tail,'serial',0))+' 次｜'+
+                str(getattr(tail,'last_reason',None) or '等待候选'))
+        parts.append('takeover：原版游戏内人工施法接管字段未纳入本实验自动链')
         text=' ｜ '.join(parts)
         if self.lifecycle_notice.text()!=text: self.lifecycle_notice.setText(text)
 
@@ -903,10 +924,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.group_name=QLineEdit(); self.group_name.editingFinished.connect(lambda:self.update_group('name',self.group_name.text()))
         self.group_rounds=QSpinBox(); self.group_rounds.setRange(1,99); self.group_rounds.editingFinished.connect(lambda:self.update_group('rounds',self.group_rounds.value()))
         self.scope=QComboBox(); self.scope.addItem('本条目额度','entry'); self.scope.addItem('按技能共享额度','spell'); self.scope.currentIndexChanged.connect(lambda i:self.update_field('scope',self.scope.currentData()))
-        self.preempt=QCheckBox('允许抢占当前施法（未接入）'); self.preempt.setToolTip('当前实验优先级和列表入口不会执行抢占；已有值保留并在预览中阻断。'); self.preempt.toggled.connect(lambda v:self.update_field('preempt',v))
-        self.preempt_channel=QCheckBox('允许抢占引导（未接入）'); self.preempt_channel.setToolTip('当前实验没有把该选项接入运行生命周期；已有值保留并在预览中阻断。'); self.preempt_channel.toggled.connect(lambda v:self.update_field('preemptChannel',v))
-        self.emergency=QCheckBox('紧急规则（未接入）'); self.emergency.setToolTip('当前实验不执行紧急规则语义；已有值保留并在预览中阻断。'); self.emergency.toggled.connect(lambda v:self.update_field('emergency',v))
-        self.after=QComboBox(); self.after.addItem('结束后继续原技能组','resume'); self.after.addItem('结束后退出技能组（未接入）','exit'); self.after.setToolTip('当前实验只实现 resume；exit 旧值保留并阻断运行。'); self.after.currentIndexChanged.connect(lambda i:self.update_field('after',self.after.currentData()))
+        self.preempt=QCheckBox('允许抢占当前施法'); self.preempt.setToolTip('公开停止宏唯一绑定与精确读条身份时，按原版语义中止当前施法并重新求值。'); self.preempt.toggled.connect(lambda v:self.update_field('preempt',v))
+        self.preempt_channel=QCheckBox('允许抢占引导'); self.preempt_channel.setToolTip('需同时开启抢占当前施法；引导精确起止公开时允许末跳截断风险内的抢占。'); self.preempt_channel.toggled.connect(lambda v:self.update_field('preemptChannel',v))
+        self.emergency=QCheckBox('紧急规则'); self.emergency.setToolTip('紧急规则启用后由生命周期链消费；需公开数据方可形成候选。'); self.emergency.toggled.connect(lambda v:self.update_field('emergency',v))
+        self.after=QComboBox(); self.after.addItem('结束后继续原技能组','resume'); self.after.addItem('结束后退出技能组','exit'); self.after.setToolTip('结束后退出技能组已按原版语义支持。'); self.after.currentIndexChanged.connect(lambda i:self.update_field('after',self.after.currentData()))
         self.group_exit=QComboBox(); self.group_exit.addItem('组完成后继续后续技能','next'); self.group_exit.addItem('组完成后停止','stop'); self.group_exit.currentIndexChanged.connect(lambda i:self.update_group('exit',self.group_exit.currentData()))
         self.group_maintain=QCheckBox('条件变化后继续维护技能组'); self.group_maintain.toggled.connect(lambda v:self.update_group('maintain',v))
         self.adopt_cast=QCheckBox('当前施法计作技能组首步'); self.adopt_cast.toggled.connect(lambda v:self.update_group('adoptCurrentCast',v))
@@ -1320,7 +1341,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             unsupported.append('该职业增益维护运行链未接入')
         self.advanced_notice.setText(('当前配置包含未接入属性：'+ '、'.join(unsupported)+'。旧值已保留；该配置不能据此形成有效运行候选。'
                                       if unsupported else
-                                      '能力提示：APL／列表支持自动目标及持续、条件重触发、每战斗触发；增益维护仅法师支持自动／自身目标和持续触发。抢占、紧急规则及退出后操作未接入。'))
+                                      '能力提示：APL／列表支持自动目标及持续、条件重触发、每战斗触发；增益维护仅法师支持自动／自身目标和持续触发。抢占、紧急规则及退出后操作已按原版语义接入，需公开停止宏绑定与精确读条身份方可生效。'))
         for w in controls: w.blockSignals(False)
     def update_field(self,key,value):
         path,row=self.selected_row()
@@ -1982,6 +2003,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             elif resume_paused and self.priority_group_run is not None and self.priority_group_run.phase=='PAUSED':
                 if not self.priority_group_run.resume(): raise ValueError(self.priority_group_run.reason)
             self.priority_run=SingleAttempt()
+            self._reset_preemption_session()
             if not self.priority_run.arm_priority(rows,class_token): raise ValueError(self.priority_run.reason)
             if self.maintenance_lease is None: self.maintenance_lease=MaintenanceLease()
             if not self.maintenance_lease.acquire(): raise ValueError('另一实验实例已启用输入派发')
@@ -2099,6 +2121,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if not self.priority_active and self.priority_run.phase not in ('ARMED','LOCKED') and not self.priority_run.attempted: return False
         self.priority_active=False
         self.priority_run.stop()
+        self._reset_preemption_session()
         if kind=='priority' and isinstance(self.priority_config,tuple) and len(self.priority_config)>=3:
             self.priority_paused_config=(self.priority_config[0],self.priority_config[1],copy.deepcopy(self.priority_config[2]))
             self.priority_paused_reason=str(reason)
@@ -2126,6 +2149,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             return self.pause_priority(reason)
         was_active=self.priority_active or self.priority_run.phase in ('ARMED','LOCKED') or self.priority_run.attempted
         kind=self.dispatch_kind; self.priority_active=False; self.priority_run.stop()
+        self._reset_preemption_session()
         unresolved=self.priority_run.attempted or self.maintenance_journal.exists()
         if self.priority_group_run is not None:
             if unresolved:
@@ -2656,6 +2680,209 @@ class Workbench(ProjectTransferActions,QMainWindow):
                     self.maintenance_status.setText('增益维护已锁定：'+self.maintenance_run.input_outcome+'；游戏结果未知，持久锁保留；需人工核查')
                 else:
                     self.maintenance_status.setText('增益维护已停止：已确认输入器未调用；本轮未派发')
+    def _reset_preemption_session(self):
+        """运行会话或代次变化时废弃所有跨帧抢占身份。"""
+        reset=getattr(self.preemption,'reset_session',None)
+        if callable(reset): reset()
+        tail_reset=getattr(self.cast_tail,'reset_session',None)
+        if callable(tail_reset): tail_reset()
+        self.priority_owned_cast=None; self.priority_preempt_followup=None; self.preemption_last_sent=None
+        self.priority_tail_intent=None
+
+    def _owned_cast_identity(self,fields):
+        """只承认由本次派发并在公开事件里确认起手的当前施法。"""
+        state=self.cast_history.current_cast_state()
+        active=state.get('active') if state.get('known') is True else None
+        if not isinstance(active,dict): return None
+        spell=active.get('spellID'); token=active.get('castToken')
+        owned=self.priority_owned_cast
+        frame=fields.get('采集帧身份') if isinstance(fields,dict) else None
+        session=frame.get('session') if isinstance(frame,dict) else None
+        if not (type(spell) is int and spell>0 and type(token) is int and token>0): return None
+        if not isinstance(owned,dict) or owned.get('spellID')!=spell or owned.get('token')!=token \
+                or owned.get('session')!=session: return None
+        return str(token)
+
+    def _valid_preempt_followup(self,fields,now):
+        """停止宏后的候选复核：目标、代次与配置行任一变化即放弃。"""
+        followup=self.priority_preempt_followup
+        if not isinstance(followup,dict): return None
+        if now<followup.get('at',now) or now-followup['at']>=FOLLOWUP_WINDOW \
+                or fields.get('目标代次')!=followup.get('target'):
+            self.priority_preempt_followup=None; return None
+        control=fields.get('游戏派发控制')
+        generation=control.get('revision') if isinstance(control,dict) else None
+        if generation!=followup.get('generation'):
+            self.priority_preempt_followup=None; return None
+        rows=self.priority_config[2] if isinstance(self.priority_config,tuple) and len(self.priority_config)>=3 else None
+        row=rows.get(followup.get('index')) if isinstance(rows,dict) else None
+        if not isinstance(row,dict) or row.get('spellID')!=followup.get('spellID'):
+            self.priority_preempt_followup=None; return None
+        return followup
+
+    def _consume_preempt_followup(self,fields,now):
+        """原施法结束后取回复核候选；未真正发送停止宏不进入复核。"""
+        controller=self.preemption
+        if getattr(controller,'followup',None) is not None:
+            spell=controller.followup_candidate(fields,now)
+        else:
+            spell=controller.resolve_origin_end(fields,now)
+        if spell is None:
+            if getattr(controller,'pending',None) is not None or getattr(controller,'followup',None) is not None:
+                self.priority_status.setText('优先级派发：停止宏已封存；'+
+                    str(getattr(controller,'last_reason','等待原施法结束'))+'；不重复停止')
+                return 'WAIT'
+            return None
+        controller.followup=None
+        rows=self.priority_config[2] if isinstance(self.priority_config,tuple) and len(self.priority_config)>=3 else None
+        matches=[]
+        if isinstance(rows,dict):
+            for index,row in rows.items():
+                behavior=row.get('behavior') if isinstance(row,dict) else None
+                if row.get('spellID')==spell and isinstance(behavior,dict) and behavior.get('preempt') is True:
+                    matches.append((index,row))
+        if len(matches)!=1:
+            self.priority_status.setText('优先级派发：停止宏复核候选 '+str(spell)+
+                ' 已失效或不唯一；放弃 followup')
+            return None
+        index,row=matches[0]
+        control=fields.get('游戏派发控制')
+        self.priority_preempt_followup={'spellID':spell,'index':index,'row':copy.deepcopy(row),
+            'target':fields.get('目标代次'),'generation':control.get('revision') if isinstance(control,dict) else None,
+            'at':now}
+        return 'READY'
+
+    def _handle_preemption(self,fields,selection,now):
+        """返回 (是否消费本帧, 强制复核候选)；不在这里调用普通技能派发。"""
+        if (self.dispatch_kind!='priority' or not self.priority_active
+                or not isinstance(self.priority_config,tuple) or self.priority_group_run is not None
+                or not isinstance(selection,dict)): return False,None
+        forced=self._valid_preempt_followup(fields,now)
+        if forced is None and (getattr(self.preemption,'pending',None) is not None
+                               or getattr(self.preemption,'followup',None) is not None):
+            consumed=self._consume_preempt_followup(fields,now)
+            if consumed=='WAIT': return True,None
+            forced=self._valid_preempt_followup(fields,now)
+        if forced is not None:
+            row=copy.deepcopy(forced['row'])
+            selection['candidate']={'spellID':forced['spellID'],'index':forced['index'],
+                                    'group':False,'row':row,'source':'preempt_followup'}
+            self.priority_status.setText('优先级派发：停止宏已结束原施法；在 0.75 秒复核窗内重新求值技能 '+
+                str(forced['spellID']))
+            return False,forced
+        candidate=selection.get('candidate')
+        if not isinstance(candidate,dict) or candidate.get('group') is True: return False,None
+        index=candidate.get('index')
+        rows=self.priority_config[2]
+        row=rows.get(index) if type(index) is int and isinstance(rows,dict) else None
+        behavior=row.get('behavior') if isinstance(row,dict) else None
+        if not isinstance(behavior,dict) or behavior.get('preempt') is not True: return False,None
+        spell=candidate.get('spellID')
+        if type(spell) is not int or spell<=0: return False,None
+        guid=self._owned_cast_identity(fields)
+        if guid is None: return False,None
+        control=fields.get('游戏派发控制')
+        generation=control.get('revision') if isinstance(control,dict) else None
+        decision=self.preemption.tick(fields,now=now,stop_allowed=True,
+            channel_allowed=behavior.get('preemptChannel') is True,candidate_spell=spell,
+            candidate_row=row,generation=generation,dispatched_guid=guid)
+        if decision is None: return False,None
+        log=self.priority_audit
+        if log is not None and not log.write('priority_stop_macro_sealed',origin_guid=decision.origin_guid,
+                origin_spell=decision.origin_spell,candidate_spell=spell,token=decision.token,
+                slot=decision.stop_slot,binding=decision.binding,serial=self.preemption.serial):
+            self.preemption.pending=None
+            self.preemption.last_reason='停止宏审计日志写入失败，已撤销未发送'
+            self.priority_status.setText('优先级派发：'+self.preemption.last_reason)
+            return True,None
+        def audit(_decision,result):
+            if log is not None:
+                log.write('priority_stop_macro_result',origin_guid=decision.origin_guid,
+                    candidate_spell=spell,serial=self.preemption.serial,
+                    sent=getattr(result,'sent',False),reason=getattr(result,'reason',''))
+        sent,reason=self.preemption.send_stop(decision,self.protection,audit=audit)
+        self.preemption_last_sent={'spellID':spell,'origin_guid':decision.origin_guid,
+                                   'serial':self.preemption.serial,'sent':sent,'reason':reason}
+        self.priority_status.setText('优先级派发：'+reason+
+            ('；等待原施法结束后按原候选重新求值' if sent else '；未发送，不重复停止'))
+        return True,None
+
+    def _tail_candidate(self,selection):
+        """读条尾部只派发非技能组的当前 APL 候选；组步骤仍按成功后推进。"""
+        if not isinstance(selection,dict): return None,None
+        candidate=selection.get('candidate')
+        if not isinstance(candidate,dict) or candidate.get('group') is True: return None,None
+        index=candidate.get('index')
+        rows=self.priority_config[2] if isinstance(self.priority_config,tuple) and len(self.priority_config)>=3 else None
+        row=rows.get(index) if type(index) is int and isinstance(rows,dict) else None
+        if not isinstance(row,dict) or row.get('group') is not None: return None,None
+        return candidate,row
+
+    def _prepare_cast_tail(self,fields,selection,now):
+        """读条尾窗内封存候选身份；实际派发仍等上一条精确终态结清。"""
+        if (self.dispatch_kind!='priority' or not self.priority_active
+                or self.priority_group_run is not None or self.priority_tail_intent is not None
+                or not isinstance(self.priority_config,tuple)): return False
+        candidate,row=self._tail_candidate(selection)
+        if candidate is None: return False
+        spell=candidate.get('spellID')
+        guid=self._owned_cast_identity(fields)
+        if guid is None: return False
+        control=fields.get('游戏派发控制')
+        decision=self.cast_tail.tick(fields,now=now,candidate_spell=spell,candidate_row=row,
+            generation=control.get('revision') if isinstance(control,dict) else None,
+            target=fields.get('目标代次'),dispatched_guid=guid)
+        if decision is None: return False
+        intent={'spellID':spell,'index':candidate.get('index'),'row':copy.deepcopy(row),
+                'origin_guid':decision.origin_guid,'origin_spell':decision.origin_spell,
+                'cast_expected':(decision.kind,decision.origin_spell,decision.start_ms,decision.end_ms),
+                'generation':decision.generation,'target':decision.target,
+                'at':now,'expires_at':now+FOLLOWUP_WINDOW,'serial':decision.serial}
+        self.priority_tail_intent=intent
+        log=self.priority_audit
+        if log is not None:
+            log.write('priority_cast_tail_ready',request_id=self.priority_request_id,
+                origin_guid=decision.origin_guid,origin_spell=decision.origin_spell,
+                candidate_spell=spell,remaining=decision.remaining,serial=decision.serial)
+        self.priority_status.setText('优先级派发：读条尾部 '+format(decision.remaining,'.3f')+
+            ' 秒已确认候选 '+str(spell)+'；等待上一条精确终态后立即派发')
+        return True
+
+    def _consume_tail_intent(self,fields,now):
+        """原施法终态已结清后，在 0.75 秒内复核身份并强制派发原候选。"""
+        intent=self.priority_tail_intent
+        if not isinstance(intent,dict): return None
+        if now<intent['at'] or now>=intent['expires_at'] or fields.get('目标代次')!=intent.get('target'):
+            self.priority_tail_intent=None; return None
+        control=fields.get('游戏派发控制')
+        generation=control.get('revision') if isinstance(control,dict) else None
+        if generation!=intent.get('generation'):
+            self.priority_tail_intent=None; return None
+        rows=self.priority_config[2] if isinstance(self.priority_config,tuple) and len(self.priority_config)>=3 else None
+        row=rows.get(intent.get('index')) if isinstance(rows,dict) else None
+        if not isinstance(row,dict) or row.get('spellID')!=intent.get('spellID'):
+            self.priority_tail_intent=None; return None
+        active=public_cast_identity(fields)
+        if active is not None and active==intent.get('cast_expected'):
+            return None
+        self.priority_tail_intent=None
+        return {'spellID':intent['spellID'],'index':intent['index'],'row':copy.deepcopy(row),
+                'cast_expected':intent['cast_expected'],'serial':intent['serial'],
+                'origin_guid':intent['origin_guid']}
+
+    def _handle_tail_dispatch(self,fields,selection,now):
+        forced=self._consume_tail_intent(fields,now)
+        if forced is not None:
+            selection['candidate']={'spellID':forced['spellID'],'index':forced['index'],
+                                    'group':False,'row':forced['row'],'source':'cast_tail'}
+            self.priority_status.setText('优先级派发：读条尾部候选 '+str(forced['spellID'])+
+                ' 已通过身份复核；立即派发')
+            return False,forced
+        if (self.preemption.pending is not None or self.preemption.followup is not None
+                or self.priority_preempt_followup is not None): return False,None
+        self._prepare_cast_tail(fields,selection,now)
+        return False,None
+
     def update_priority_combat_lifecycle(self,fields):
         if not isinstance(fields,dict): return True
         frame=fields.get('采集帧身份')
@@ -2669,6 +2896,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.priority_target_generation=None
             self.priority_target_rebase_pending=True
             if self.dispatch_kind=='priority':
+                self._reset_preemption_session()
                 self.priority_trigger_policy.invalidate_combat_context()
                 unresolved=(self.priority_run.attempted or self.maintenance_journal.exists())
                 if unresolved:
@@ -2834,6 +3062,24 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 result=self.priority_receipt.observe(identity,event_state.get('事件',()),True,(manual_clear if self.app_settings.get('diagnostic_manual_receipt_guard',False) else True),
                     event_state.get('身份版本'),event_state.get('序号'),
                     unstarted_terminal_allowed=manual_clear,observed_at=time.monotonic())
+                if (self.priority_input_sent and self.priority_receipt.state=='PENDING'
+                        and type(self.priority_receipt.cast_token) is int and identity is not None):
+                    self.priority_owned_cast={'spellID':self.priority_run.attempted_spell_id,
+                        'token':self.priority_receipt.cast_token,'session':identity}
+                if (self.priority_receipt.state=='PENDING' and self.priority_group_run is None
+                        and self.priority_config and self.protection and self.protection.started):
+                    try:
+                        pending_now=time.monotonic()
+                        pending_selection=preview_priority(self.priority_config[2],fields,pending_now,runtime,
+                            trigger_policy=self.priority_trigger_policy,observe_triggers=False,
+                            trigger_namespace=namespace)
+                        consumed,_forced=self._handle_preemption(fields,pending_selection,pending_now)
+                        if consumed: return
+                        if self._prepare_cast_tail(fields,pending_selection,pending_now): return
+                    except Exception as exc:
+                        if self.priority_audit:
+                            self.priority_audit.write('priority_lifecycle_preview_error',
+                                error=type(exc).__name__,request_id=self.priority_request_id)
                 if self._confirm_auto_attack(fields,manual_clear): return
                 if (self.priority_run.attempted_spell_id==6603 and self.priority_receipt.state=='PENDING'
                         and fields.get('自动攻击状态') is True and manual_clear is not True):
@@ -2853,6 +3099,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                     self.priority_receipt_state=new_state
                 interpretation=interpret_observation(result,self.priority_receipt)
                 if interpretation.terminal:
+                    self.priority_owned_cast=None
                     observed=interpretation.observed
                     terminal=interpretation.terminal
                     if not persist_receipt_resolution(self.maintenance_journal,self.priority_audit,
@@ -3003,6 +3250,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 group_index=self.priority_group_index,spellID=self.priority_run.attempted_spell_id)
         try:
             now=time.monotonic()
+            cast_tail_expected=None
             priority_rows=self.priority_config[2]
             class_token=self.priority_config[0]
             namespace=(class_token,self.priority_config[1],'apl')
@@ -3014,6 +3262,17 @@ class Workbench(ProjectTransferActions,QMainWindow):
                                             trigger_policy=self.priority_trigger_policy,
                                             observe_triggers=True,trigger_namespace=namespace)
                 record_finished_group_previews(selection,self.priority_group_consumed)
+                consumed,forced=self._handle_preemption(fields,selection,now)
+                if consumed: return
+                if forced is None:
+                    consumed,forced=self._handle_tail_dispatch(fields,selection,now)
+                    if consumed: return
+                if forced is not None:
+                    priority_rows={1:copy.deepcopy(forced['row'])}
+                    cast_tail_expected=forced.get('cast_expected')
+                    runtime=self.cast_history.state_for_rows(priority_rows,now,class_token)
+                    runtime['priority_usage_counts']=dict(self.priority_usage_counts)
+                    runtime['group_consumed']=self.priority_group_consumed
                 selected=selection.get('candidate')
                 if isinstance(selected,dict) and selected.get('trigger') in ('edge','combat'):
                     self.priority_pending_trigger={'key':selected.get('trigger_key'),'trigger':selected.get('trigger'),
@@ -3125,7 +3384,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
             result,reason=attempt_once(self.priority_run,fields,actions,time.monotonic(),self.protection,self._latest_observation,time.monotonic,audit,runtime_state=runtime,before_send=before_send,after_input_call=after_input_call,
                                        trigger_policy=self.priority_trigger_policy if self.dispatch_kind=='priority' else None,
                                        trigger_namespace=(self.priority_config[0],self.priority_config[1],'apl')
-                                       if self.dispatch_kind=='priority' and self.priority_config else None)
+                                       if self.dispatch_kind=='priority' and self.priority_config else None,
+                                       cast_expected=cast_tail_expected)
         except Exception as exc:
             if self.priority_run.attempted and not self.priority_run.external_call_started:
                 if not settle_not_called_attempt(self.priority_run,self.maintenance_journal,
@@ -3200,6 +3460,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                     self.priority_receipt_state=new_state
                 interpretation=interpret_observation(result,self.priority_receipt)
                 if interpretation.terminal:
+                    self.priority_owned_cast=None
                     observed=interpretation.observed
                     terminal=interpretation.terminal
                     if not persist_receipt_resolution(self.maintenance_journal,self.priority_audit,

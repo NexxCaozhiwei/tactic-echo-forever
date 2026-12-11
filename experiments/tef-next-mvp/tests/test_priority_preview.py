@@ -288,7 +288,7 @@ def test_priority_target_trigger_stays_unknown_without_stable_target_identity():
     result=preview_priority(rows,observed,5.1,trigger_policy=TriggerPolicyState())
     assert result['candidate'] is None and result['status']=='UNKNOWN'
     assert result['rows'][0]['result'] is None
-    assert '触发／抢占生命周期尚未接入' in result['rows'][0]['reason']
+    assert '触发字段取值未知' in result['rows'][0]['reason']
     # Format 10 目标代次只能标识目标选择世代，不能识别回到旧目标后的稳定目标身份。
 
 

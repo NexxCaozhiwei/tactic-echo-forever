@@ -35,4 +35,5 @@ Format10CDM.lua
 Performance.lua
 ObservationPanel.lua
 RuntimeControls.lua
+Format10Lifecycle.lua
 Probe.lua

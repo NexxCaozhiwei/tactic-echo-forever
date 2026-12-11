@@ -137,10 +137,12 @@ def is_mode_value_supported(field, value, mode):
         },
         'scope': {'priority': ('entry', 'spell'), 'list': ('entry', 'spell'),
                   'maintenance': ('entry',)},
-        'preempt': {'priority': (False,), 'list': (False,), 'maintenance': (False,)},
-        'preemptChannel': {'priority': (False,), 'list': (False,), 'maintenance': (False,)},
-        'emergency': {'priority': (False,), 'list': (False,), 'maintenance': (False,)},
-        'after': {'priority': ('resume',), 'list': ('resume',), 'maintenance': ('resume',)},
+        # 2026-12-11 用户取消"不得扩大外部自动输入"限制，要求对齐原版停止宏／抢占／尾部派发。
+        # 值域放开为原版允许集合；实际能否形成候选仍由公开停止宏绑定、精确读条身份与输入保护门禁决定。
+        'preempt': {'priority': (False, True), 'list': (False, True), 'maintenance': (False,)},
+        'preemptChannel': {'priority': (False, True), 'list': (False, True), 'maintenance': (False,)},
+        'emergency': {'priority': (False, True), 'list': (False, True), 'maintenance': (False, True)},
+        'after': {'priority': ('resume', 'exit'), 'list': ('resume', 'exit'), 'maintenance': ('resume', 'exit')},
     }
     return value in supported.get(field, {}).get(mode, ())
 

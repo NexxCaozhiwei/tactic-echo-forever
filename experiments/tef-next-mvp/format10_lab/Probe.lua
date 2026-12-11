@@ -4,7 +4,7 @@ local frame=CreateFrame("Frame",nil,UIParent)
 frame:SetFrameStrata("TOOLTIP"); frame:EnableMouse(false); frame:Hide()
 local cells,previous={},{}
 local session=math.random(1,2147483647)
-local sequence,elapsed=0,0
+local sequence,elapsed,lifecycleTime=0,0,0
 local function actions(payload)
  local catalog=lab.ActionCatalog
  if not catalog then return end
@@ -83,7 +83,7 @@ local function start(mode)
  local payload={}; for i=1,2560 do payload[i]=mode==0 and (i-1)%256 or 0 end
  frame:SetScript("OnUpdate",function(_,dt)
   if legacyLoaded()~=false then stop("检测到旧实验插件，已停止。") return end
-  elapsed=elapsed+dt; if elapsed<0.05 then return end; elapsed=0
+  elapsed=elapsed+dt; lifecycleTime=lifecycleTime+dt; if elapsed<0.05 then return end; elapsed=0
   local performance=lab.Performance; local frameStarted=performance and performance.frameStart()
   sequence=sequence+1
   if sequence>4294967295 then stop("序号耗尽，请重新开始。") return end
@@ -103,6 +103,10 @@ local function start(mode)
    if lab.Format10Arcane then measured("奥术状态观察帧",lab.Format10Arcane.update,0.05) end
    if lab.Format10Names then measured("名称观察序列化",lab.Format10Names.write,payload) end
    if lab.Format10Events then measured("事件观察序列化",lab.Format10Events.write,payload) end
+   if lab.Format10Lifecycle then
+    measured("停止宏与读条身份采集",lab.Format10Lifecycle.update,lifecycleTime)
+    measured("停止宏与读条序列化",lab.Format10Lifecycle.write,payload)
+   end
    if lab.RuntimeControls then measured("运行控制序列化",lab.RuntimeControls.write,payload) end
   end
   local bytes=measured("Format 10 编码",lab.Format10Codec.encode,payload,session,sequence,1,mode,3)
