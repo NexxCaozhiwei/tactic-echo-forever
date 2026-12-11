@@ -198,6 +198,50 @@ def waiting_preempt_receipt(s):
     now,at=s.get('now'),s.get('at')
     return type(now) in (int,float) and type(at) in (int,float) and math.isfinite(now) and math.isfinite(at) and at<=now<at+.75
 
+def adopted_cast_interleaving(s):
+    """离线镜像 SkillGroups.AdoptCurrentCast 与排队/抢占交错；不请求输入。
+
+    原版锚点：SkillGroups.lua:132-137 在 castQueue/preemption、目标代次、
+    战斗门禁存在时拒绝沿用；:169-175 再次核验身份与关联；:181 沿用后不重复发键。
+    """
+    if not isinstance(s,dict): return None
+    required=('intent','running','same_runtime','settings_closed','not_maintenance',
+              'identity_valid','adopt_enabled','first_step_valid','preempt_cast_valid',
+              'combat_allowed','association_valid')
+    if any(s.get(k) is not True for k in required): return None
+    if s.get('target_change_pending') is True or s.get('seen_observed_cast') is True: return None
+    if s.get('queued_cast') is True or s.get('preemption') is True: return None
+    guid=s.get('observed_guid')
+    if not isinstance(guid,str) or not guid: return None
+    spell=s.get('observed_spell'); first=s.get('first_step_spell')
+    if type(spell) is not int or spell<=0 or spell!=first: return None
+    if type(s.get('generation')) is not int or s.get('generation')!=s.get('observed_generation'): return None
+    if s.get('target') is None or s.get('target')!=s.get('observed_target'): return None
+    if s.get('target_serial')!=s.get('observed_target_serial'): return None
+    return {'guid':guid,'spellID':spell,'generation':s['generation']}
+
+def followup_preempt_target_boundary(s):
+    """离线判断抢发 followup 是否跨目标变化仍成立；不输出输入请求。
+
+    原版锚点：Dispatch.lua:185 followup_candidate 在 target 变化时清空 followup；
+    :197 waiting_preempt_receipt 要求 same_target，:150 packet_valid 要求 generation/target/entry 一致。
+    """
+    if not isinstance(s,dict): return None
+    followup=s.get('followup')
+    if not isinstance(followup,dict): return None
+    guid=followup.get('guid')
+    if not isinstance(guid,str) or not guid: return None
+    spell=followup.get('spellID')
+    if type(spell) is not int or spell<=0: return None
+    now,at=s.get('now'),followup.get('at')
+    if (type(now) not in (int,float) or type(at) not in (int,float)
+            or not math.isfinite(now) or not math.isfinite(at) or now<at or now-at>=.75): return None
+    if s.get('target') is None or s.get('target')!=followup.get('target'): return 'TARGET_CHANGED'
+    if s.get('generation')!=followup.get('generation'): return 'GENERATION_CHANGED'
+    if s.get('entry')!=followup.get('entry') or s.get('binding')!=followup.get('binding'): return 'BINDING_CHANGED'
+    if s.get('strategy_allowed') is not True: return 'STRATEGY_BLOCKED'
+    return spell
+
 def promote_queued_attempt(state,queue,origin_guid):
     """模拟当前精确成功后的队列接续；不输出输入。"""
     if not isinstance(state,dict) or not isinstance(queue,dict): return False

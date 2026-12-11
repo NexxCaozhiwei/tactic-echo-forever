@@ -61,3 +61,44 @@ def test_issue_snapshot_scope_declares_no_control_authority(tmp_path):
     c = IssueCollector(tmp_path / 'issues.json')
     snap = c.snapshot()
     assert '诊断归档' in snap['scope'] and '不修改或结清' in snap['scope']
+
+
+def test_receipt_interpretation_is_read_only_and_workbench_keeps_orchestration():
+    """契约4：回执解释纯函数只读，Workbench 仍是唯一编排权威。"""
+    from receipt_matcher import Attempt, ReceiptMatcher, interpret_observation
+
+    matcher = ReceiptMatcher()
+    assert matcher.begin(Attempt('所有权', 7, 10, 10157, 100.0))
+    assert matcher.observe(7, [{'status': 'EVENT', 'sequence': 11, 'kind': 3,
+                                'spellID': 10157, 'castToken': 5}], True, True, 2, 11) == []
+    matches = matcher.observe(7, [{'status': 'EVENT', 'sequence': 12, 'kind': 8,
+                                   'spellID': 10157, 'castToken': 5}], True, True, 2, 12)
+    before = (matcher.state, matcher.pending, matcher.cast_token, matcher.last_sequence,
+              matcher.failure_code, tuple(matcher.last_events))
+    detail = interpret_observation(matches, matcher)
+    assert detail.terminal == 'SUCCEEDED'
+    assert detail.resolved_request_id == '所有权'
+    assert (matcher.state, matcher.pending, matcher.cast_token, matcher.last_sequence,
+            matcher.failure_code, tuple(matcher.last_events)) == before
+
+    src = (tek / 'receipt_matcher.py').read_text(encoding='utf-8')
+    body = src.split('def interpret_observation', 1)[1].split('class ReceiptMatcher', 1)[0]
+    for forbidden in ('receipt.state=', 'receipt.pending=', 'receipt.cast_token=', '.reset(', '.begin('):
+        assert forbidden not in body
+    workbench = WORKBENCH
+    for tick in ('def tick_priority', 'def tick_sequence'):
+        section = workbench.split(tick, 1)[1].split('\n    def ', 1)[0]
+        assert 'interpret_observation(' in section
+
+
+def test_lifecycle_diagnostics_do_not_become_gate_or_takeover():
+    """契约5：生命周期诊断只读展示，不把其他技能事件变成接管或自动暂停。"""
+    src = (tek / 'qt_prototype' / 'workbench.py').read_text(encoding='utf-8')
+    method = src.split('def update_lifecycle_notice', 1)[1].split('def _hud_game_mode', 1)[0]
+    assert "'diagnostics'" in method and 'reader()' in method
+    assert 'foreign_cast_observed' in method and '不自动暂停运行意图' in method
+    assert 'stopMacroSlot' in method and 'takeover' in method
+    for forbidden in ('pause_priority(', 'stop_priority(', 'persist_', '.resolve(', '.clear('):
+        assert forbidden not in method
+    capabilities = (tek / 'condition_capabilities.py').read_text(encoding='utf-8')
+    assert 'interpret_observation' not in capabilities

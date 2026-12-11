@@ -1,5 +1,35 @@
 # TEF Next／TEK Next 当前状态
 
+## 2026-12-11 高级运行生命周期接入（阶段二／三）
+
+按 `docs/audits/2026-12-11/RUNTIME_LIFECYCLE_IMPLEMENTATION_PLAN.md` 完成阶段二与阶段三：在 `receipt_matcher.py` 新增只读 `interpret_observation()`，`Workbench.tick_priority/tick_sequence` 改为消费统一解释结构，原成功/失败/AMBIGUOUS 判据与各状态推进差异保持不变；`InputProtection.diagnostics()` 增加只读人工按键代次和观察帧新鲜度；诊断面板新增“运行生命周期诊断”，显示物理输入保护、`foreign_cast_observed`、`takeover`/停止宏/尾部窗口未接入及旧行为字段提示。没有新增服务、锁或自动输入路径，`condition_capabilities.py` 门禁未放宽。
+
+离线模型在 `offline_queue.py` 增加 `adopted_cast_interleaving()` 与 `followup_preempt_target_boundary()`，仅由测试消费；产品代码仍不 import `offline_queue.py`。新增用户指引 `docs/audits/2026-12-11/MANUAL_LIFECYCLE_GUIDE.md`。`takeover`/`stopMacroSlot` 原始值仍不保留/不执行，作为单独配置兼容决策项保持现状。
+
+定向离线回归 **1564 passed / 0 failed**（21 个文件，含 14 项新增用例）；实验项目全量离线回归 **2149 passed / 2 skipped / 25 warnings**（现有 Pillow 弃用警告）；构建脚本内 Qt 回归 **117 passed**，PyInstaller `onedir` 构建、构建信息写入与 `--smoke-test` 均通过。[最新Qt候选](../../../dist/tef-next-lifecycle-20261211/qt-candidate/TEK-Next-Qt-Workbench/TEK-Next-Qt-Workbench.exe) SHA-256 `401aaa17217e6adba0816c3b1a08da61bce7006abf747d53355459232fffae1a`（292 文件 / 281.9 MiB），未启动、未部署、未替换活动程序。
+
+本轮证据仅为合成状态、原版 Lua 差分、假输入器、Qt offscreen 与启动冒烟，不代表实机施法、真实 SendInput 或游戏端接管验收。
+
+## 2026-12-11 光环类型自动探测回填（配置面板一键）
+
+诊断「当前 QT 为何不派发奥术冲击(1239700)」：审计日志显示优先级方案停在 `没有明确候选；存在状态未知的条目 1,4`，条目1(奥术飞弹 10212)与条目4(奥术冲击 1239700)的光环层数条件均返回 `光环层数未知：来源或质量不符合要求`。根因是奥术冲击观察光环 400573 的四条阈值 filter 混杂（threshold 1=HARMFUL、2/3/4=HELPFUL），`aura_stack_state()` 判同一 spellID 身份冲突→UNKNOWN；按契约 UNKNOWN≠FALSE 且不可跳过，整个方案停等。不是冷却/策略问题，也非远端合并回归（远端只改环境页键兼容）。
+
+按用户选定「配置面板一键探测回填」施工：主线 `format10_lab` 新增 `AuraTypeDetect.lua`（由 TEF_State_Lab 探测模块移植，导出名仍为 `lab.AuraTypeProbe`）：`detect(spellID)` 用公开 `C_UnitAuras.GetPlayerAuraBySpellID().isHelpful` 经 `issecretvalue` 严格校验判定 HELPFUL/HARMFUL，任何受限/缺失/身份不符/不可见一律 UNKNOWN；新增 `unifyFilter(profile,spellID,filter)` 只把同一 spellID 全部阈值 filter 统一为探测值、不改 mode/threshold/unit、经完整 profile 校验。观察配置面板增加「自动探测类型」按钮：探测当前 spellID 成功后把该光环全部阈值 filter 统一到**配置草稿**，仍需用户显式暂存并保存；探测失败保持配置不变。探测值属 PUBLIC，只服务配置录入，不写运行时观察、不改 NATIVE_VISUAL／OBSERVATION_ONLY 标签、不参与资格判定。
+
+新增 `tests/test_format10_aura_type_probe.py`(7项) 与 `tests/test_format10_probe_panel_integration.py`(2项)；全量回归 **2128 passed / 2 skipped**。为规避 `Probe.lua` 子串匹配脆弱点，模块文件名用 `AuraTypeDetect.lua`（导出表名不变）。
+
+主线插件已部署到 `C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\TEF_Format10_Probe`，33 文件逐文件 SHA-256 一致（含新模块与更新后的 TOC）；部署前备份于 `dist/deployment-backups/TEF_Format10_Probe/20261211-probe-type-before`。[最新Qt候选](../../../dist/tef-next-probe-type-20261211/qt-candidate/TEK-Next-Qt-Workbench/TEK-Next-Qt-Workbench.exe) 已构建、写构建信息(2.5.0)、冒烟通过，SHA-256 `EF046365DAAF34CBEA097B69731A910A245EE680852A3AAD3E7385871B2744C2`（294 文件/288.4 MB），已启动 PID 952，旧实验候选已关闭、正式 TEK 未运行。
+
+**实机待办**：客户端仍在运行，未 `/reload`。重载后打开观察配置面板(`/tef10probe obsui`)，在奥冲条目填 ID 400573 并点「自动探测类型」→暂存→保存，即可把四条 filter 统一（若奥冲当前在玩家身上且公开可探测）。探测要求光环此刻在玩家身上；否则返回 UNKNOWN、不改配置。奥术冲击恢复派发仍需实机验证。
+
+## 2026-12-11 合并远端后候选（构建并启动）
+
+拉取并快进合并远端 3 个提交至 `2d529fc`（TEFN 游戏内 UI 重设、Qt 工作台 UI 改造第三至三阶段、Qt 稳定性与 Format10 距离审计）。其中改动了 `strategy_preview.py`、`inline_condition.py`、`workbench.py` 等光环层数相关文件，构建前定向回归 `test_aura_stacks.py`／`test_aura_type_probe.py`／`test_qt_workspace.py` 共 130 项通过，构建脚本内置 Qt 回归 116 项通过，无回归。
+
+[最新Qt候选](../../../dist/tef-next-candidate-20261211/qt-candidate/TEK-Next-Qt-Workbench/TEK-Next-Qt-Workbench.exe) 已构建、写入构建信息（版本 2.5.0）并通过启动冒烟，SHA-256 `7CF971CB256D44A3A8E39DB2C3E3D5002E8878AE82C892C49B7A7D60410DBF45`（294 个文件、288.4 MB，含 `tools/CASCConsole`）。已启动为实验候选 PID 20828，仅操作本项目候选，未关闭或修改正式 TEK，也未覆盖其他实验候选。
+
+游戏端主线插件 `TEF_Format10_Probe` 已由源码目录 `format10_lab` 部署到 `C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\TEF_Format10_Probe`，32 个文件逐文件 SHA-256 一致（覆盖 `ObservationPanel.lua`、`RuntimeControls.lua`、`AssetCatalog.lua`、`Format10Assets.lua`、`TEF_Format10_Probe.toc`，新增 `ConfigCatalog.lua`，其余 26 个本已一致）；部署前旧版备份于 `dist/deployment-backups/TEF_Format10_Probe/20261211-ui-redesign-before`（31 文件）。未触碰旧 `TEF_State_Lab` 及正式插件，只保留一个实验 AP 信号源。部署时游戏客户端仍在运行（PID 29312），未执行 `/reload`，新 UI 与派发行为尚未在游戏会话加载；实机派发与游戏内 UI 仍需用户重载后验证。
+
 ## 2026-12-10 通用光环层数候选
 
 按用户「开始施工」落地通用光环层数（详见 [设计稿](UNIVERSAL_AURA_STACKS_DESIGN_2026-12-10.md)）：`auraPresence` 扩 min/max 参数且不限职业；新增 `aura_stack_state()` 把同 spellID 的连续阈值 1..N 聚合为精确层数，前缀真值成立、全灭为 0，缺层／乱序／重复／来源质量不符／过期均保持 UNKNOWN；QT 条件采用双模（填层数走范围、不填走存在性，旧配置兼容）。新增 `test_aura_stacks.py` 15 项。全量回归 `2051 passed / 2 skipped`，无 Lua 改动。

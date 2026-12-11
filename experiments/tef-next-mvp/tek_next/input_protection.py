@@ -220,12 +220,19 @@ class InputProtection:
         return True,'输入异常状态已由用户核查并恢复'
 
     def diagnostics(self):
+        """只读保护快照；供诊断面板展示，不参与派发门禁。"""
+        now=self.clock()
+        fresh=(self.last_advance is not None and type(now) in (int,float)
+               and math.isfinite(now) and now>=self.last_advance and now-self.last_advance<=0.5)
         return {'error_locked':self.error_locked,
                 'dispatch_failures':self.failure_tracker.snapshot(),
                 'rate_limiter':self.rate_limiter.snapshot(),
                 'last_dispatch_outcome':self.last_dispatch_outcome,
                 'last_dispatch_reason':self.last_dispatch_reason,
-                'monitor_health':self.monitor.health_reason() if self.started else '未启动'}
+                'monitor_health':self.monitor.health_reason() if self.started else '未启动',
+                'manual_epoch':self.guard.epoch() if self.guard else None,
+                'frame_session':self.session,
+                'frame_fresh':fresh}
 
     def stop(self):
         ok,reason=self.recover()

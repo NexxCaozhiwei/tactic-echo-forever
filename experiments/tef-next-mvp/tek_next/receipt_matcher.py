@@ -10,6 +10,37 @@ class Attempt:
     spell_id: int
     issued_at: float
 
+@dataclass(frozen=True)
+class ObservationInterpretation:
+    """对 observe() 批次的只读解释；不持有运行权威，也不推进任何状态。"""
+    terminal: str | None = None
+    basis: str | None = None
+    ambiguous_reason: str | None = None
+    resolved_request_id: str | None = None
+    observed: dict | None = None
+    reason: str | None = None
+
+def interpret_observation(matches, receipt):
+    """把回执批次解释为统一结构；纯函数，不修改 receipt/matches。"""
+    for item in matches or ():
+        if not isinstance(item, dict): continue
+        status = item.get('status')
+        if status not in ('OBSERVED_SUCCEEDED', 'OBSERVED_FAILED'): continue
+        return ObservationInterpretation(
+            terminal='SUCCEEDED' if status == 'OBSERVED_SUCCEEDED' else 'FAILED',
+            basis=item.get('basis'),
+            resolved_request_id=item.get('request_id'),
+            observed=item,
+            reason=None,
+        )
+    state = getattr(receipt, 'state', None)
+    if state == 'AMBIGUOUS':
+        return ObservationInterpretation(
+            ambiguous_reason=getattr(receipt, 'failure_code', None) or getattr(receipt, 'reason', None),
+            reason=getattr(receipt, 'reason', None),
+        )
+    return ObservationInterpretation(reason=getattr(receipt, 'reason', None))
+
 class ReceiptMatcher:
     def __init__(self):
         self.pending=None; self.state='IDLE'; self.reason='无在途请求'

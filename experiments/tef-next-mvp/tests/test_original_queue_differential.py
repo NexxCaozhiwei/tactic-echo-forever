@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from lupa.lua51 import LuaRuntime
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tek_next'))
-from offline_queue import cast_queue_candidate, channel_tail_allowed, preempt_origin, preempt_cast_matches, preempt_candidate, PreemptionSimulation, waiting_preempt_receipt, promote_queued_attempt, select_apl_preparation
+from offline_queue import cast_queue_candidate, channel_tail_allowed, preempt_origin, preempt_cast_matches, preempt_candidate, PreemptionSimulation, waiting_preempt_receipt, promote_queued_attempt, select_apl_preparation, adopted_cast_interleaving, followup_preempt_target_boundary
 
 @pytest.mark.parametrize('now,combat,channel,expected',[(2.9,True,False,2),(2.7,True,False,None),(3.0,True,False,None),(2.9,False,False,None),(2.9,True,True,None)])
 def test_cast_tail_window_matches_original(now,combat,channel,expected):
@@ -390,3 +390,53 @@ def test_queued_success_before_origin_is_retired_like_original():
     d.Event(d,'UNIT_SPELLCAST_SUCCEEDED','player',143,'next'); assert run.queued_early_result(143,'next')
     assert d.castQueue is None and 'next' in run.seen_guids and tef.engine.seen['next']=='retired'
     assert tef.engine.index==run.index==1
+
+
+def _adopt_state(**changes):
+    state={k:True for k in ('intent','running','same_runtime','settings_closed','not_maintenance',
+                            'identity_valid','adopt_enabled','first_step_valid','preempt_cast_valid',
+                            'combat_allowed','association_valid')}
+    state.update(observed_guid='cast',observed_spell=205,observed_generation=7,
+                 first_step_spell=205,generation=7,target='target',observed_target='target',
+                 target_serial=0,observed_target_serial=0,sealed=False)
+    state.update(changes)
+    return state
+
+@pytest.mark.parametrize('changes,expected',[
+    ({},{'guid':'cast','spellID':205,'generation':7}),
+    ({'queued_cast':True},None),
+    ({'preemption':True},None),
+    ({'target_change_pending':True},None),
+    ({'observed_target':'other'},None),
+    ({'observed_generation':8},None),
+    ({'first_step_spell':143},None),
+    ({'seen_observed_cast':True},None),
+])
+def test_adopted_cast_interleaving_stays_offline_and_blocks_queued_cast(changes,expected):
+    """沿用公开起手不得与排队/抢占交错；只产生离线身份，无输入请求。"""
+    assert adopted_cast_interleaving(_adopt_state(**changes))==expected
+
+@pytest.mark.parametrize('changes,expected',[
+    ({},143),
+    ({'target':'changed'},'TARGET_CHANGED'),
+    ({'generation':8},'GENERATION_CHANGED'),
+    ({'binding':'other'},'BINDING_CHANGED'),
+    ({'strategy_allowed':False},'STRATEGY_BLOCKED'),
+    ({'now':10.75},None),
+])
+def test_followup_preempt_target_boundary_stays_offline(changes,expected):
+    """followup 与目标变化交叠时只返回只读原因，不重发停止或候选。"""
+    followup={'guid':'follow','spellID':143,'at':10,'target':'target',
+              'generation':7,'entry':'entry','binding':'binding'}
+    state={'followup':followup,'now':10.1,'target':'target','generation':7,
+           'entry':'entry','binding':'binding','strategy_allowed':True}
+    state.update(changes)
+    assert followup_preempt_target_boundary(state)==expected
+
+def test_new_offline_boundaries_are_not_imported_by_product_code():
+    tek=Path(__file__).resolve().parents[1]/'tek_next'
+    sources=[p for p in tek.rglob('*.py') if 'qt_prototype' not in p.parts]
+    for path in sources:
+        text=path.read_text(encoding='utf-8')
+        if path.name=='offline_queue.py': continue
+        assert 'offline_queue' not in text

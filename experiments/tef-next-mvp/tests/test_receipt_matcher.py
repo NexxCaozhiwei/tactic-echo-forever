@@ -1,7 +1,7 @@
 import sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tek_next'))
-from receipt_matcher import Attempt, ReceiptMatcher
+from receipt_matcher import Attempt, ObservationInterpretation, ReceiptMatcher, interpret_observation
 
 def attempt(): return Attempt('请求1',7,10,10157,100.0)
 
@@ -167,3 +167,34 @@ def test_known_cast_identity_still_matches_late_terminal_during_other_manual_inp
     result=matcher.observe(7,[event(12,kind=8)],True,True,2,12,
         unstarted_terminal_allowed=False,observed_at=125.0)
     assert matcher.state=='SUCCEEDED' and result[0]['castToken']==5
+
+
+def test_interpret_observation_is_pure_and_exposes_unified_fields():
+    matcher=ReceiptMatcher(); assert matcher.begin(attempt())
+    assert matcher.observe(7,[event()],True,True,2,11)==[]
+    matches=matcher.observe(7,[event(11),event(12,kind=8)],True,True,2,12)
+    state=(matcher.state,matcher.pending,matcher.cast_token,matcher.last_sequence)
+    detail=interpret_observation(matches,matcher)
+    assert detail==ObservationInterpretation(
+        terminal='SUCCEEDED',basis='MATCHED_CASTGUID_TERMINAL',
+        ambiguous_reason=None,resolved_request_id='请求1',observed=matches[-1],reason=None)
+    assert (matcher.state,matcher.pending,matcher.cast_token,matcher.last_sequence)==state
+    assert len(matches)==1 and matches[-1]['sequence']==12
+
+
+def test_interpret_observation_separates_failed_ambiguous_and_pending():
+    failed=ReceiptMatcher(); assert failed.begin(attempt())
+    matches=failed.observe(7,[event(11),event(12,kind=10)],True,True,2,12)
+    detail=interpret_observation(matches,failed)
+    assert detail.terminal=='FAILED' and detail.basis=='MATCHED_CASTGUID_TERMINAL'
+    assert detail.resolved_request_id=='请求1' and detail.observed==matches[-1]
+    assert interpret_observation([],failed).terminal is None  # 已结清后不再重复产出终态
+
+    ambiguous=ReceiptMatcher(); assert ambiguous.begin(attempt())
+    ambiguous.observe(8,[event()],True,True,2,11)
+    detail=interpret_observation([],ambiguous)
+    assert detail.terminal is None and detail.ambiguous_reason=='SESSION_MISMATCH'
+    assert detail.resolved_request_id is None and detail.observed is None
+
+    pending=ReceiptMatcher(); assert pending.begin(attempt())
+    assert interpret_observation([],pending)==ObservationInterpretation(reason='等待公开施法事件')

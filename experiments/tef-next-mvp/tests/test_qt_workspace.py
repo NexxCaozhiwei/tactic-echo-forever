@@ -55,6 +55,19 @@ def test_qt_observation_does_not_create_input_or_overwrite_draft(app,tmp_path):
     assert w.protection is None and w.maintenance_run.phase=='STOPPED'
     w.workspace.saved=w.workspace.data.copy(); w.close()
 
+def test_lifecycle_notice_reports_read_only_boundaries_without_gate_side_effects(app,tmp_path):
+    w=Workbench(tmp_path,observe=False)
+    text=w.lifecycle_notice.text()
+    assert '物理输入保护：未启动' in text
+    assert 'takeover' in text and 'stopMacroSlot' in text
+    assert 'castQueue/groupQueue/channelTail' in text
+    assert not w.priority_active
+    w.priority_receipt.foreign_cast_observed=True
+    w.update_lifecycle_notice()
+    assert '其他技能事件：已观察到（仅诊断，非本次输入归因，不自动暂停运行意图）' in w.lifecycle_notice.text()
+    assert not w.priority_active
+    w.close()
+
 def test_global_dispatch_toggle_starts_and_stops_the_selected_plan(app,tmp_path):
     import copy
     from maintenance_journal import PendingJournal

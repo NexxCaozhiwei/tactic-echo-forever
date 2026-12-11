@@ -42,6 +42,17 @@ def setup():
     assert p.start(); assert not p.observe_frame(1,254,True,source_bounds=(0,0,100,100)); now[0]+=.05; assert p.observe_frame(1,255,True,source_bounds=(0,0,100,100))
     return p,now,monitor,foreground,dispatcher
 
+def test_diagnostics_expose_read_only_manual_epoch_and_frame_freshness():
+    p,now,_,_,_=setup()
+    snap=p.diagnostics()
+    assert snap['manual_epoch']==p.guard.epoch()
+    assert snap['frame_fresh'] is True
+    assert snap['frame_session']==1
+    now[0]+=1
+    assert p.diagnostics()['frame_fresh'] is False
+    assert p.guard.epoch()==snap['manual_epoch']  # 诊断本身不改变人工输入状态
+
+
 def test_foreground_manual_input_freshness_and_pre_dispatch_recheck():
     p,now,monitor,foreground,_=setup(); permit,_=p.preflight('ALT+1'); assert permit
     foreground.changed=True; assert not p.recheck(permit)[0]; foreground.changed=False

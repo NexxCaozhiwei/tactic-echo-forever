@@ -21,13 +21,17 @@ Next 同时存在游戏端控制区、Python 进程内状态、磁盘账本三�
 | 6 | 持久化状态 | `PendingJournal`（权威在途，磁盘） | `sync_dispatch_toggle`、`exists()` 门控 | 有界轮转／归档（不删除） | 用问题库/日志替代权威账本判断在途 |
 | 7 | HUD 推荐 | `hud_recommendation`（只读独立快照） | `ObservationHud` | 方案封存副本变化 | 让 HUD 快照反向修改配置或意图 |
 | 8 | 问题收集 | `IssueCollector`（诊断副本） | 问题按钮、诊断包导出 | 归档／滚动 | 让问题计数参与派发门禁或资格 |
+| 9 | 回执批次解释 | `ReceiptMatcher.observe()` 是唯一写入权威；`interpret_observation()` 为只读解释 | `Workbench.tick_priority/tick_sequence`、生命周期诊断面板 | AMBIGUOUS／精确终态／新一轮请求 | 让解释函数改写 matcher、账本、运行意图或把其他技能事件当作接管 |
+| 10 | 输入保护诊断 | `InputProtection.diagnostics()` 为只读快照来源 | 生命周期诊断面板、派发就绪提示 | 监控停止／人工输入变化／异常锁定 | 用诊断文案替代 preflight/recheck 门禁，或据此自动暂停运行意图 |
 
 ## 3. 契约测试（`tests/test_state_ownership_contract.py`）
 
-固化三条可判定规则：
+固化五条可判定规则：
 1. **门控只读账本**：派发就绪判定只调用 `journal.exists()`，不得写入/清除账本；诊断副本问题数不参与派发就绪。
 2. **运行意图单一权威**：游戏门禁判定只读取 `latest_fields['游戏派发控制']`，不改写任何本地意图字段；本地派发开关与游戏意图分离表达。
 3. **只读快照不回写**：`hud_recommendation` 与 `IssueCollector.snapshot()` 为只读，消费方不产生权威状态变更。
+4. **回执解释只读**：`interpret_observation()` 只读取回执批次和 matcher 快照；`Workbench` 仍是编排权威，解释结果不得反向改写 matcher 或账本。
+5. **诊断不成为门禁**：生命周期诊断面板只读消费 `InputProtection.diagnostics()` 与 `foreign_cast_observed`；其他技能事件只标注“非本次输入归因”，不得自动暂停运行意图或扩大自动输入。
 
 ## 4. 新增/修改状态的流程（写入约束）
 

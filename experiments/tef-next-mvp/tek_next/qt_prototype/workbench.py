@@ -32,7 +32,7 @@ from maintenance_dispatch import SingleAttempt, attempt_once, configured_mainten
 from cast_history import CastHistory
 from maintenance_lease import MaintenanceLease
 from maintenance_journal import PendingJournal
-from receipt_matcher import Attempt as ReceiptAttempt, ReceiptMatcher
+from receipt_matcher import Attempt as ReceiptAttempt, ReceiptMatcher, interpret_observation
 from dispatch_records import (persist_before_input_call, persist_input_outcome,
                               persist_receipt_state, persist_receipt_resolution,
                               settle_not_called_attempt)
@@ -307,8 +307,46 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.dispatch_reset_button.setEnabled(not pending and
                 (priority_active or self.priority_paused_config is not None or self.sequence_paused_config is not None))
         self.dispatch_toggle.blockSignals(False)
+        self.update_lifecycle_notice()
         if hasattr(self,'hud'):
             self.sync_hud()
+
+    def update_lifecycle_notice(self):
+        """只读展示生命周期边界；不参与派发门禁，也不改变运行意图。"""
+        if not hasattr(self,'lifecycle_notice'): return
+        snapshot={}
+        if self.protection:
+            reader=getattr(self.protection,'diagnostics',None)
+            if callable(reader):
+                try: snapshot=reader() or {}
+                except Exception: snapshot={}
+        health=snapshot.get('monitor_health'); locked=snapshot.get('error_locked') is True
+        if not snapshot: protection='未启动'
+        elif locked: protection='异常锁定，需人工核查'
+        elif health=='未启动': protection='未启动'
+        elif health is None: protection='正常'
+        else: protection='监控异常：'+str(health)
+        parts=['物理输入保护：'+protection,
+               '人工按键代次：'+str(snapshot.get('manual_epoch')),
+               '观察帧：'+('新鲜' if snapshot.get('frame_fresh') is True else '未就绪或过期')]
+        if getattr(self.priority_receipt,'foreign_cast_observed',False):
+            parts.append('其他技能事件：已观察到（仅诊断，非本次输入归因，不自动暂停运行意图）')
+        else:
+            parts.append('其他技能事件：未观察到')
+        parts.extend(('takeover：原版字段未保留，游戏内施法接管未接入',
+                      '停止宏：stopMacroSlot 身份未保留，不会自动发送 /stopcasting',
+                      '尾部窗口：castQueue/groupQueue/channelTail 语义未迁移，仅离线模型保留'))
+        behavior={}
+        if getattr(self,'selected',None) and getattr(self,'rows',None):
+            try:
+                _,row=self.selected_row()
+                if isinstance(row,dict) and isinstance(row.get('behavior'),dict): behavior=row['behavior']
+            except Exception: pass
+        flags=[name for name in ('preempt','preemptChannel','emergency') if behavior.get(name) is True]
+        if behavior.get('after')=='exit': flags.append('after=exit')
+        if flags: parts.append('当前条目旧值 '+ '、'.join(flags)+'：未接入，旧值保留且阻断运行候选')
+        text=' ｜ '.join(parts)
+        if self.lifecycle_notice.text()!=text: self.lifecycle_notice.setText(text)
 
     @staticmethod
     def _hud_game_mode(fields):
@@ -879,11 +917,20 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.advanced_area=QWidget(); advanced_layout=QFormLayout(self.advanced_area); advanced_layout.setContentsMargins(8,2,8,2)
         advanced_layout.addRow('使用额度范围',self.scope); advanced_layout.addRow(self.preempt); advanced_layout.addRow(self.preempt_channel); advanced_layout.addRow(self.emergency); advanced_layout.addRow('紧急后操作',self.after); advanced_layout.addRow('技能组退出',self.group_exit); advanced_layout.addRow(self.group_maintain); advanced_layout.addRow(self.adopt_cast); self.advanced_area.setVisible(False); rv.addWidget(self.advanced_area)
         self.advanced_toggle=advanced_toggle
+        # 只读诊断/预览文本较长，常驻会稀释策略属性编辑区。折叠到「探测预览」按钮下按需展开。
+        self.diagnostic_toggle=QToolButton(); self.diagnostic_toggle.setText('探测预览'); self.diagnostic_toggle.setCheckable(True)
+        self.diagnostic_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon); self.diagnostic_toggle.setArrowType(Qt.ArrowType.RightArrow)
+        self.diagnostic_toggle.toggled.connect(lambda checked:(self.diagnostic_toggle.setArrowType(Qt.ArrowType.DownArrow if checked else Qt.ArrowType.RightArrow),self.diagnostic_area.setVisible(checked)))
+        rv.addWidget(self.diagnostic_toggle)
+        self.diagnostic_area=QWidget(); diagnostic_layout=QVBoxLayout(self.diagnostic_area); diagnostic_layout.setContentsMargins(8,2,8,2)
         self.advanced_notice=QLabel('能力提示：APL／列表已接入持续、条件重触发和每战斗触发；目标触发、抢占及紧急规则尚未接入。可用性、资源、范围、目标关系和冷却状态未知时按约束放行但保留未知诊断；只有明确冷却中才阻断。目标方式只透传动作栏按键，不自动选目标或点地。')
-        self.advanced_notice.setWordWrap(True); self.advanced_notice.setObjectName('muted'); rv.addWidget(self.advanced_notice)
-        self.strategy=QLabel('所有“使用”策略组都必须满足；任一“跳过”策略组满足时就跳过该技能。组内条件全部满足才算该组满足。'); self.strategy.setWordWrap(True); rv.addWidget(self.strategy)
-        self.qualification_diagnostic=QLabel('默认技能资格：请选择技能'); self.qualification_diagnostic.setWordWrap(True); rv.addWidget(self.qualification_diagnostic)
-        self.strategy_preview=QLabel('策略条件预览：等待公开观察'); self.strategy_preview.setWordWrap(True); rv.addWidget(self.strategy_preview)
+        self.advanced_notice.setWordWrap(True); self.advanced_notice.setObjectName('muted'); diagnostic_layout.addWidget(self.advanced_notice)
+        self.lifecycle_notice=QLabel('运行生命周期诊断：等待输入保护状态')
+        self.lifecycle_notice.setWordWrap(True); self.lifecycle_notice.setObjectName('muted'); diagnostic_layout.addWidget(self.lifecycle_notice)
+        self.strategy=QLabel('所有“使用”策略组都必须满足；任一“跳过”策略组满足时就跳过该技能。组内条件全部满足才算该组满足。'); self.strategy.setWordWrap(True); diagnostic_layout.addWidget(self.strategy)
+        self.qualification_diagnostic=QLabel('默认技能资格：请选择技能'); self.qualification_diagnostic.setWordWrap(True); diagnostic_layout.addWidget(self.qualification_diagnostic)
+        self.strategy_preview=QLabel('策略条件预览：等待公开观察'); self.strategy_preview.setWordWrap(True); diagnostic_layout.addWidget(self.strategy_preview)
+        self.diagnostic_area.setVisible(False); rv.addWidget(self.diagnostic_area)
         self.strategy_model=QStandardItemModel(self); self.strategy_tree=QTreeView(); self.strategy_tree.setModel(self.strategy_model); self.strategy_tree.setHeaderHidden(True); self.strategy_tree.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers); self.strategy_tree.setMinimumHeight(150); rv.addWidget(self.strategy_tree)
         self.inline_area=QScrollArea(); self.inline_area.setWidgetResizable(True); self.inline_area.setMaximumHeight(220); rv.addWidget(self.inline_area)
         self.strategy_tree.selectionModel().currentChanged.connect(self.select_condition)
@@ -2804,9 +2851,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
                             event_state.get('序号'))
                         return
                     self.priority_receipt_state=new_state
-                if result:
-                    observed=result[-1]
-                    terminal='SUCCEEDED' if observed['status']=='OBSERVED_SUCCEEDED' else 'FAILED'
+                interpretation=interpret_observation(result,self.priority_receipt)
+                if interpretation.terminal:
+                    observed=interpretation.observed
+                    terminal=interpretation.terminal
                     if not persist_receipt_resolution(self.maintenance_journal,self.priority_audit,
                             self.priority_request_id,terminal,observed,'priority_attempt_resolved',
                             row_index=self.priority_row_index,group_index=self.priority_group_index,
@@ -3150,9 +3198,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
                             event_state.get('序号'))
                         return
                     self.priority_receipt_state=new_state
-                if result:
-                    observed=result[-1]
-                    terminal='SUCCEEDED' if observed['status']=='OBSERVED_SUCCEEDED' else 'FAILED'
+                interpretation=interpret_observation(result,self.priority_receipt)
+                if interpretation.terminal:
+                    observed=interpretation.observed
+                    terminal=interpretation.terminal
                     if not persist_receipt_resolution(self.maintenance_journal,self.priority_audit,
                             self.priority_request_id,terminal,observed,'list_attempt_resolved',
                             index=self.priority_row_index):
