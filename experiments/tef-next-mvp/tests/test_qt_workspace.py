@@ -2440,3 +2440,40 @@ def test_qt_priority_sends_stop_macro_then_followup_candidate(app,tmp_path):
         getattr(w.preemption,'last_reason',None),w.priority_preempt_followup)
     assert w.priority_run.phase=='LOCKED' and w.priority_input_sent
     w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
+
+
+def test_qt_auto_attack_hud_uses_live_mainhand_icon(app,tmp_path):
+    import time
+    from PySide6.QtGui import QIcon,QPixmap,QColor
+    class FakeAssets:
+        def __init__(self): self.calls=[]
+        def icon(self,category,object_id,*a,**k):
+            self.calls.append(('icon',category,object_id)); return QIcon()
+        def icon_file(self,file_id):
+            self.calls.append(('icon_file',file_id)); return QIcon()
+        def class_icon(self,token): return QIcon()
+        def close(self): return True
+    w=Workbench(tmp_path,observe=False)
+    w.assets=FakeAssets()
+    w.observation_status='VALID'
+    fields={'观察帧时间':time.monotonic(),'自动攻击图标':
+        {'质量':'PUBLIC','图标ID':135999,'物品ID':17237,'来源':'PUBLIC'}}
+    w.latest_fields=fields
+    # 让推荐报告直接给出 6603 候选，隔离图标选择逻辑。
+    w._hud_recommendation_report=lambda f,now:{'status':'CANDIDATE','candidate':{'spellID':6603},'rows':[]}
+    w.sync_hud()
+    assert ('icon_file',135999) in w.assets.calls
+    assert not any(c[0]=='icon' and c[1]=='spell' and c[2]==6603 for c in w.assets.calls)
+
+    # 未知图标或过期帧都不得用实时图标替换。
+    w.assets.calls.clear()
+    fields['自动攻击图标']['质量']='UNKNOWN'
+    w.sync_hud()
+    assert not any(c[0]=='icon_file' for c in w.assets.calls)
+    w.assets.calls.clear()
+    w.observation_status='INVALID'
+    fields['自动攻击图标']['质量']='PUBLIC'
+    w.sync_hud()
+    assert not any(c[0]=='icon_file' for c in w.assets.calls)
+    w.close()
+

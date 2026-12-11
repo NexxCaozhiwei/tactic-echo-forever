@@ -501,7 +501,15 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if action: candidate['binding']=binding_from_token(action['key'])
         sid=candidate.get('spellID') if isinstance(candidate,dict) else None
         if sid:
-            self.hud.set_recommendation(self.assets.icon('spell',sid),self._hud_spell_name(sid))
+            live_icon=None
+            # 自动攻击按钮显示的是当前主手武器图标；仅在公开实时图标新鲜且有效时使用，
+            # 未知或过期仍用清单映射，不用固定图标猜测武器。
+            if sid==6603 and fresh:
+                live=(fields or {}).get('自动攻击图标')
+                if isinstance(live,dict) and live.get('质量')=='PUBLIC' and live.get('图标ID'):
+                    live_icon=live['图标ID']
+            hud_icon=self.assets.icon_file(live_icon) if live_icon else self.assets.icon('spell',sid)
+            self.hud.set_recommendation(hud_icon,self._hud_spell_name(sid))
         else:
             self.hud.set_recommendation(self.assets.class_icon(self.current_class if fresh and recommendation_status=='NO_CANDIDATE' else None),
                 '职业图标' if recommendation_status=='NO_CANDIDATE' else '推荐未知')

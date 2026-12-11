@@ -1,5 +1,17 @@
 # TEF Next／TEK Next 当前状态
 
+## 2026-12-11 自动攻击图标改为实时主手武器图标
+
+用户指出各职业近战自动攻击图标均为其主手武器图标、每职业不同，要求以实时获取为准。此前工作台 HUD 对 6603 使用清单里的固定法术图标（`spell 6603 → fileDataID 135642`，蓝色拳套），与游戏内实际动作按钮图标不一致。本轮按公开 API 修正：
+
+- 新增 `format10_lab/Format10AutoAttack.lua`：以 `GetInventoryItemID("player",16)` + `C_Item.GetItemIconByID` 读取当前主手武器图标 fileDataID，Secret／接口未知时保持 `UNKNOWN`，空手才回落 6603 默认公开图标；写入 Format 10 零基公开区 `p[1496..1505]`（标记 240）。已加入 TOC 与 `Probe.lua` 采集链。
+- `AssetCatalog.lua`：`icon("spell",6603)` 优先采用实时主手图标，使资源清单里的 6603 指向真实图标，桌面“同步缺失图标资源”可缓存对应 PNG；`Format10Assets.lua` 把图标 revision 纳入清单重建判定，换武器后自动重新导出清单。
+- 桌面 `format10_observer.py` 解码标记 240 页为 `fields['自动攻击图标']`（PUBLIC／UNKNOWN，不伪造图标）；`assets.py` 新增 `icon_file(fileDataID)` 按实时 fileDataID 直接取缓存图标；`workbench.py` 仅在候选为 6603、公开图标有效且观察帧新鲜时用实时主手图标，未知或过期仍回退清单映射。
+
+验证：实验项目全量离线回归 **2184 passed / 2 skipped / 25 warnings**；构建脚本内 Qt 回归 **120 passed**；新增 Lua 采集／编码、观察者解码、HUD 图标选择测试全部通过。构建信息写入版本 2.5.0，`--smoke-test` 通过。最新候选 `dist/tek-next-qt-workbench/TEK-Next-Qt-Workbench/TEK-Next-Qt-Workbench.exe` SHA-256 `8a030e15ff33a10feaa6a5af96c89410c34db1f3f336d54b12299ec3d82bbfd7`。
+
+游戏端 5 个文件（含新模块、TOC）已备份后部署到 `C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\TEF_Format10_Probe`，源／目标 SHA-256 逐文件一致；备份在 `dist/deployment-backups/TEF_Format10_Probe/20261211-autoattack-icon-before`。部署时游戏进程 PID 13624 仍在运行，未执行 `/reload`，因此新图标逻辑尚未在游戏会话加载；需脱战后 `/reload` 并在游戏内重新导出资源清单、于工作台点“同步缺失图标资源”后，才能实机看到主手武器图标。本轮为公开状态观察与图标显示，没有改变输入门禁或新增输入路径；实机图标一致性待用户重载后确认。
+
 ## 2026-12-11 高级运行生命周期接入（阶段二／三）
 
 按 `docs/audits/2026-12-11/RUNTIME_LIFECYCLE_IMPLEMENTATION_PLAN.md` 完成阶段二与阶段三：在 `receipt_matcher.py` 新增只读 `interpret_observation()`，`Workbench.tick_priority/tick_sequence` 改为消费统一解释结构，原成功/失败/AMBIGUOUS 判据与各状态推进差异保持不变；`InputProtection.diagnostics()` 增加只读人工按键代次和观察帧新鲜度；诊断面板新增“运行生命周期诊断”，显示物理输入保护、`foreign_cast_observed`、`takeover`/停止宏/尾部窗口未接入及旧行为字段提示。没有新增服务、锁或自动输入路径，`condition_capabilities.py` 门禁未放宽。

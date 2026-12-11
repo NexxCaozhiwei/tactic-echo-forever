@@ -339,10 +339,10 @@ class AssetService(QObject):
         if isinstance(result,dict) and isinstance(result.get('fileHashes'),dict):
             self.file_hashes={int(key):value for key,value in result['fileHashes'].items() if type(key) is int and isinstance(value,str)}
         self.generation+=1; self.missing.clear(); self.changed.emit(); self.sync_finished.emit(result)
-    def icon(self,category,object_id,cdm_category=None,spell_id=None):
-        kind='spell' if category=='macro' else category
-        map_key=('cdm',cdm_category,object_id,spell_id) if kind=='cdm' else (kind,object_id)
-        file_id=self.mapping.get(map_key); file_hash=self.file_hashes.get(file_id) if file_id else None
+    def icon_file(self,file_id):
+        """按 fileDataID 直接取图标；用于游戏实时报告的主手武器图标，不经清单映射。"""
+        file_id=file_id if type(file_id) is int and file_id>=1 else None
+        file_hash=self.file_hashes.get(file_id) if file_id else None
         image_path=cache_png_path(self.cache,file_id,self.file_hashes) if file_id else self.cache/'missing.png'
         key=f'tefqt:{self.cache}:{self.generation}:{file_id or 0}:{file_hash or ""}'
         pix=QPixmapCache.find(key)
@@ -356,6 +356,10 @@ class AssetService(QObject):
                 painter=QPainter(pix); painter.setPen(QColor('#738398')); painter.drawText(pix.rect(),0x84,'?'); painter.end()
                 QPixmapCache.insert(placeholder,pix)
         return QIcon(pix)
+    def icon(self,category,object_id,cdm_category=None,spell_id=None):
+        kind='spell' if category=='macro' else category
+        map_key=('cdm',cdm_category,object_id,spell_id) if kind=='cdm' else (kind,object_id)
+        return self.icon_file(self.mapping.get(map_key))
     def class_icon(self,class_token):
         cell=CLASS_ICON_CELLS.get(class_token)
         if cell is None: return self.icon('placeholder',0)

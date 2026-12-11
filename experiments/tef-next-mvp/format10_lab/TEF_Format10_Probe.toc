@@ -36,4 +36,5 @@ Performance.lua
 ObservationPanel.lua
 RuntimeControls.lua
 Format10Lifecycle.lua
+Format10AutoAttack.lua
 Probe.lua

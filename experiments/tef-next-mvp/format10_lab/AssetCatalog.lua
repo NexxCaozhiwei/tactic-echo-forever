@@ -11,6 +11,12 @@ local function id(value)
  if n and n>=1 and n<=2147483647 and n%1==0 then return n end
 end
 local function icon(kind,object)
+ -- 自动攻击 6603：游戏内按钮显示当前主手武器图标，实时数据优先于固定法术图标，
+ -- 使清单里的 6603 指向真实图标，桌面同步资源时可正确缓存该 PNG。
+ if kind=="spell" and object==6603 and lab.Format10AutoAttack then
+  local live=lab.Format10AutoAttack.fileDataID
+  if live then return live end
+ end
  if kind=="spell" and type(C_Spell)=="table" and type(C_Spell.GetSpellInfo)=="function" then
   if lab.Performance then lab.Performance.count("法术图标资源API",1) end
   local ok,raw=pcall(C_Spell.GetSpellInfo,object); local info=ok and public(raw,"table")

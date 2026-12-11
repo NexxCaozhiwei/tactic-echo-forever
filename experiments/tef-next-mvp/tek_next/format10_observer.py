@@ -227,6 +227,18 @@ class Format10Observer:
                 cast=None
             fields['生命周期观察']={'质量':quality,'停止宏':stop_macro,'当前施法':cast,
                                  '说明':'停止宏身份由游戏内公开宏名与生效绑定校验；施法起止为公开 API 数值，未知或冲突不授权输入'}
+        # 自动攻击图标页：标记 240，零基 p[1496..1505]。自动攻击按钮显示当前主手武器图标，
+        # 由游戏内公开 GetInventoryItemID + GetItemIconByID 实时取得，未知不回退猜测图标。
+        if p[1496]==240:
+            item_id=int.from_bytes(p[1498:1502],'big')
+            file_id=int.from_bytes(p[1502:1506],'big')
+            icon_quality='PUBLIC' if p[1497]==1 and file_id>=1 else 'UNKNOWN'
+            fields['自动攻击图标']={
+                '质量':icon_quality,
+                '物品ID':item_id if 1<=item_id<=16777215 else None,
+                '图标ID':file_id if 1<=file_id<=2147483647 else None,
+                '来源':'PUBLIC',
+                '说明':'游戏内自动攻击按钮显示当前主手武器图标；由公开物品与图标接口实时取得，未知不使用固定图标猜测'}
         if p[28]==1:
             auras=[]
             for i in range(16):
