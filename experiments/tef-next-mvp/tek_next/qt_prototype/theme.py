@@ -49,6 +49,9 @@ QPushButton#primary {{ background: {PRIMARY}; border-color: {PRIMARY}; color: wh
 QPushButton#secondary {{ background: #ffffff; border-color: {BORDER_STRONG}; color: {TEXT_SUB}; }}
 QPushButton#danger {{ background: transparent; border-color: transparent; color: {DANGER}; }}
 QPushButton#danger:hover {{ background: {DANGER_LIGHT}; border-color: {DANGER}; }}
+/* 危险操作的描边变体：用于工具条中与描边按钮并排的清空/删除，保持对齐与一致边界 */
+QPushButton#danger-outline {{ background: #ffffff; border: 1px solid {DANGER}; color: {DANGER}; }}
+QPushButton#danger-outline:hover {{ background: {DANGER_LIGHT}; border-color: {DANGER}; }}
 QPushButton#dispatchToggle {{ background: {PRIMARY}; border-color: {PRIMARY}; color: white; font-weight: 700; min-width: 150px; min-height: 24px; }}
 QPushButton#dispatchToggle:checked {{ background: {SUCCESS}; border-color: {SUCCESS}; color: white; }}
 QPushButton#dispatchToggle:disabled {{ background: #edf0f4; border-color: {BORDER}; color: {UNKNOWN}; }}

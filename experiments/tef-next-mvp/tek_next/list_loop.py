@@ -13,7 +13,7 @@ from offline_priority import check as check_row
 from maintenance_preview import evaluate_row
 from plan_model import sequence
 from strategy_preview import (action_key_conflicts, action_public_state, public_state,
-                              select_direct_spell_action)
+                              select_direct_spell_action, runtime_dispatch_context)
 from trigger_policy import TriggerPolicyState
 from qualification_policy import unknown_qualification_passes, target_mode_decision, cooldown_qualification_passes
 from skill_eligibility import unit_range_eligibility
@@ -614,6 +614,8 @@ class ListLoopRun:
         state = self._state(fields, now, runtime_state)
         if state is None:
             return "UNKNOWN", "等待有效且新鲜的公开状态", None
+        row, state, resolve_note = runtime_dispatch_context(actions, row, state)
+        sid = row.get("spellID")
         strategy, strategy_reason = evaluate_row(row, state)
         trigger_result, trigger_key, trigger, trigger_epoch = self._trigger_ready(
             row, index, strategy, group_run)
@@ -702,6 +704,8 @@ class ListLoopRun:
                 candidate_reason += "；" + target_note
             if identity_note:
                 candidate_reason += "；" + identity_note
+            if resolve_note:
+                candidate_reason += "；" + resolve_note
             return "CANDIDATE", candidate_reason, {
                 "index": index, "parent_index": self.index, "spellID": sid, "key": key,
                 "action_identity_note": identity_note,

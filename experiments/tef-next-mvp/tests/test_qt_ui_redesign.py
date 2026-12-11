@@ -30,6 +30,7 @@ def test_theme_tokens_and_no_hardcoded_old_colors(app):
     assert 'font-size: 11pt' not in theme.STYLE
     assert 'QMenuBar' in theme.STYLE and 'QMenu::item:selected' in theme.STYLE
     assert 'QPushButton#danger' in theme.STYLE and 'QLineEdit:focus' in theme.STYLE
+    assert 'QPushButton#danger-outline' in theme.STYLE
     assert 'QLabel#stateChipOk' in theme.STYLE and 'QLabel#dispatchReadiness' in theme.STYLE
     # 旧的两处内联硬编码色值不得残留
     assert '#c5ccd4' not in theme.STYLE and '#263442' not in theme.STYLE

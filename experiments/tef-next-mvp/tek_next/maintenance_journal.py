@@ -185,6 +185,42 @@ class PendingJournal:
         if not self._replace(updated): return False
         self.last_request_id=identifier; return True
 
+    def transfer_in(self,source,request_id):
+        """把预派发账本的在途记录接管到主账本；源记录同步结清，避免双活。"""
+        if source is None or not isinstance(request_id,str) or not request_id: return False
+        reader=getattr(source,'_read',None)
+        replacer=getattr(source,'_replace',None)
+        if not callable(reader) or not callable(replacer): return False
+        source_data=reader()
+        if not isinstance(source_data,dict) or source_data.get('version')!=2: return False
+        active=source_data.get('active')
+        if (not isinstance(active,dict) or active.get('status')!='PENDING'
+                or active.get('request_id')!=request_id): return False
+        data=self._read()
+        if data is None or data.get('version')!=2: return False
+        if isinstance(data.get('active'),dict) and data['active'].get('status')=='PENDING': return False
+        record=copy.deepcopy(active)
+        history=list(data.get('history',[]))
+        if not self._replace({'version':2,'history':self._bounded_history(history),'active':record}): return False
+        transferred=dict(active,status='NOT_SENT',stage='RESOLVED',
+                         resolution='预派发尝试已提升为主在途尝试',request_id=request_id+':transferred')
+        source_history=list(source_data.get('history',[]))+[transferred]
+        return replacer({'version':2,
+                         'history':self._bounded_history(source_history) if hasattr(self,'_bounded_history') else source_history[-MAX_HISTORY:],
+                         'active':None})
+
+    def resolve_transferred(self,request_id):
+        """调用方已把在途记录接管到另一本账本；本账本不再持有活动记录。"""
+        data=self._read()
+        active=data.get('active') if isinstance(data,dict) else None
+        if (not isinstance(active,dict) or active.get('status')!='PENDING'
+                or active.get('request_id')!=request_id): return False
+        resolved=dict(active,status='NOT_SENT',stage='RESOLVED',
+                      resolution='预派发尝试已由调用方接管到主尝试账本')
+        return self._replace({'version':2,
+                              'history':self._bounded_history(list(data.get('history',[]))+[resolved]),
+                              'active':None})
+
     def mark_input_calling(self,request_id):
         """在调用系统输入器前持久化可能发生外部操作的阶段。"""
         if not isinstance(request_id,str) or not request_id: return False

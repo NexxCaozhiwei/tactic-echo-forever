@@ -69,7 +69,7 @@ class ReceiptMatcher:
         self.pending=attempt; self.state='PENDING'; self.reason='等待公开施法事件'
         self.last_sequence=attempt.event_baseline; self.cast_token=None; return True
 
-    def observe(self,session,events,continuity,manual_clear,identity_version=2,latest_sequence=None,*,unstarted_terminal_allowed=True,observed_at=None):
+    def observe(self,session,events,continuity,manual_clear,identity_version=2,latest_sequence=None,*,unstarted_terminal_allowed=True,observed_at=None,ignore_unstarted_tokens=None):
         if self.state!='PENDING': return []
         self.failure_code=None
         batch_events=[]
@@ -139,6 +139,11 @@ class ReceiptMatcher:
                     return self._ambiguous('MULTIPLE_CAST_GUID_IDENTITIES','同一尝试出现多个 castGUID 身份')
                 continue
             if kind in (8,9,10,11):
+                # 同技能预派发时，原施法的同名终态仍属于前一条尝试；
+                # 预派发必须等自己的新 castGUID 起手，不能抢先结清。
+                if self.cast_token is None and ignore_unstarted_tokens \
+                        and token in ignore_unstarted_tokens:
+                    continue
                 if self.cast_token is None:
                     if (kind in (9,11) or self.pending.spell_id==6603 and kind==8) and (unstarted_terminal_allowed is not True or (observed_at is not None and
                             (type(observed_at) not in (int,float) or not math.isfinite(observed_at) or not 0<=observed_at-self.pending.issued_at<=.75))):

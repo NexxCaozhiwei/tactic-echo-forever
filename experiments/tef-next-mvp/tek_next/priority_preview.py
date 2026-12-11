@@ -6,7 +6,7 @@ from offline_priority import check as check_row
 from maintenance_preview import evaluate_row
 from plan_model import sequence
 from strategy_preview import (action_key_conflicts, action_public_state, public_state,
-                              select_direct_spell_action)
+                              select_direct_spell_action, runtime_dispatch_context)
 from trigger_policy import TriggerPolicyState
 from strategy_validation import clean_behavior, clean_strategies
 from qualification_policy import UNKNOWN_PASS_FIELDS, target_mode_decision, cooldown_qualification_passes
@@ -137,6 +137,8 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
             continue
         if type(sid) is not int or sid<=0:
             trace.append({'index':index,'result':None,'reason':'技能 ID 未知'}); unknown.append(index); continue
+        row,state,resolve_note=runtime_dispatch_context(actions,row,state)
+        sid=row.get('spellID')
         matches=by_spell.get(sid,[])
         action,identity_note=select_direct_spell_action(actions,sid)
         if action is None:
@@ -371,7 +373,8 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
               'effect_relation':normalized.get('effect_relation'),
               'self_effect_only':normalized.get('self_effect_only'),
               'range_eligibility':range_status,'raw_in_range':normalized.get('in_range'),
-              'passive':normalized.get('passive'),'action_identity_note':identity_note}
+              'passive':normalized.get('passive'),'action_identity_note':identity_note,
+              'runtime_resolution':resolve_note}
         if outcome is True:
             item['key']=action.get('key'); item['binding']=binding
             if candidate is None:

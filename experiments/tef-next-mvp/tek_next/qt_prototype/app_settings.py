@@ -1,5 +1,6 @@
 """TEK Next Qt 独立软件设置的安全读写。"""
 import json
+import math
 import os
 import tempfile
 from pathlib import Path
@@ -13,6 +14,7 @@ DEFAULTS = {
     "auto_start_observation": True,
     "log_retention_days": 30,
     "log_file_size_mb": 2,
+    "predispatch_lead": 0.2,
 }
 
 
@@ -36,6 +38,11 @@ def normalize_settings(value):
     size = source.get("log_file_size_mb")
     if type(size) is int and 1 <= size <= 10:
         result["log_file_size_mb"] = size
+    lead = source.get("predispatch_lead")
+    if type(lead) in (int, float) and math.isfinite(lead):
+        rounded = round(float(lead), 1)
+        if 0.1 <= rounded <= 0.5 and abs(rounded - float(lead)) < 1e-9:
+            result["predispatch_lead"] = rounded
     return result
 
 

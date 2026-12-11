@@ -48,9 +48,19 @@ class SoftwareSettingsDialog(QDialog):
         self.poll_interval.setCurrentIndex(max(0, index))
         self.auto_observe = QCheckBox("启动工作台后自动开始只读观察")
         self.auto_observe.setChecked(settings.get("auto_start_observation", True) is True)
+        self.predispatch_lead = QComboBox()
+        for tenths in (1, 2, 3, 4, 5):
+            self.predispatch_lead.addItem(f"{tenths / 10:.1f} 秒", tenths)
+        selected = settings.get("predispatch_lead", 0.2)
+        selected_tenths = round(float(selected) * 10) if type(selected) in (int, float) else 2
+        self.predispatch_lead.setCurrentIndex(max(0, self.predispatch_lead.findData(selected_tenths)))
         form.addRow("工作台界面刷新", self.poll_interval)
         form.addRow("启动行为", self.auto_observe)
+        form.addRow("预派发提前量", self.predispatch_lead)
         layout.addLayout(form)
+        note = QLabel("预派发只在当前施法剩余时间不大于所选值时尝试下一跳，且只消费第十版公开精确读条身份。已发出的按键会继续跟踪精确回执，不因前一条施法失败而撤销。")
+        note.setWordWrap(True)
+        layout.addWidget(note)
         layout.addStretch(1)
         self.tabs.addTab(page, "常规")
 
@@ -187,4 +197,5 @@ class SoftwareSettingsDialog(QDialog):
                 "capture_backend": self.capture_backend.currentData(),
                 "auto_start_observation": self.auto_observe.isChecked(),
                 "log_retention_days": int(self.retention.currentData()),
-                "log_file_size_mb": self.log_size.value()}
+                "log_file_size_mb": self.log_size.value(),
+                "predispatch_lead": round(int(self.predispatch_lead.currentData()) / 10, 1)}

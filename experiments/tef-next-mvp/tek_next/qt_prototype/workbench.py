@@ -10,8 +10,9 @@ from PySide6.QtCore import Qt, QTimer, QSortFilterProxyModel, QSettings, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QShortcut, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QFormLayout,
     QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton, QSpinBox, QSplitter, QDialog, QDialogButtonBox,
-    QTreeView, QVBoxLayout, QWidget, QDoubleSpinBox, QInputDialog, QPlainTextEdit, QDockWidget, QScrollArea, QToolButton, QProgressDialog, QFileDialog, QFrame)
+    QTreeView, QVBoxLayout, QWidget, QDoubleSpinBox, QInputDialog, QPlainTextEdit, QDockWidget, QScrollArea, QToolButton, QProgressDialog, QFileDialog, QFrame, QSizePolicy)
 from bridge import Observer, key_label, library as plan_library
+from spell_name_catalog import get_catalog as get_spell_name_catalog
 from plan_model import set_fields, set_behavior, set_internal_cd, replace_group, replace_strategies, sequence
 from .condition_dialog import ConditionDialog, KINDS
 from .hud import ObservationHud
@@ -27,7 +28,9 @@ from .software_settings import SoftwareSettingsDialog
 from .diagnostics_bundle import cleanup_old_logs, expired_log_paths, export_diagnostic_bundle, runtime_diagnostic_snapshot
 from .project_transfer import ProjectTransferActions
 from input_protection import InputProtection
-from dispatch_readiness import ReadinessContext, dispatch_start_readiness, dispatch_game_gate
+from tek.src.physical_input import SemiAutoTrigger
+from dispatch_readiness import (ReadinessContext, dispatch_start_readiness, dispatch_game_gate,
+                                DISPATCH_MODES, MODE_LABELS, dispatch_mode_gate, dispatch_mode_auto_action)
 from maintenance_dispatch import SingleAttempt, attempt_once, configured_maintenance, public_cast_identity
 from preemption_controller import PreemptionController, FOLLOWUP_WINDOW
 from cast_tail_controller import CastTailController
@@ -41,7 +44,7 @@ from dispatch_records import (persist_before_input_call, persist_input_outcome,
 from diagnostics import SessionLog
 from issue_collector import (IssueCollector,IssueLog,classify_observation_state,
     normalize_observation_reason,observation_ingestable,OBS_PERSISTENT_SECONDS)
-from strategy_preview import preview_row, configured_cdm_page
+from strategy_preview import preview_row, configured_cdm_page, plan_bar_rank_preview
 from priority_preview import (preview_priority, reset_combat_usage_on_entry,
                               reconcile_group_consumed_target, record_finished_group_previews,
                               observe_priority_edges)
@@ -72,6 +75,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.issue_collector=IssueCollector(self.root/'issues'/'issues-v1.json')
         self.app_settings_store=AppSettingsStore(self.root/'app-settings.json'); self.app_settings=self.app_settings_store.load()
         self.current_class=None; self.historical_class=None; self.browse='自动'; self.plans=[]; self.selected=None; self.actions=[]; self.action_signature=None; self.history=[]; self.future=[]; self.latest_fields=None
+        # 本机运行模式（游戏端门禁已旁路）：manual/auto/semi/stop 全部由 QT 决定何时编排。
+        self.dispatch_mode='manual'; self.dispatch_semi_key=None
+        self.auto_paused=False; self.auto_last_combat=None
+        self._spell_name_dirty=False
         self.observation_status='DISCONNECTED'; self.observation_reason='等待观察'
         self._observation_state_class=None; self._observation_degraded_since=None; self._last_issue_observation=None
         self.protection=None; self.maintenance_run=SingleAttempt(); self.maintenance_config=None; self.maintenance_lease=None; self.maintenance_audit=None; self.maintenance_journal=PendingJournal(); self.maintenance_last_block=None
@@ -80,9 +87,17 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.priority_run=SingleAttempt(); self.priority_config=None; self.priority_audit=None; self.priority_last_block=None
         self.priority_receipt=ReceiptMatcher(); self.priority_request_id=None; self.priority_receipt_epoch=None; self.priority_receipt_state=None; self.priority_input_sent=False
         self.priority_active=False; self.priority_retry_at=None; self.priority_usage_counts={}; self.priority_row_index=None
-        self.preemption=PreemptionController(); self.cast_tail=CastTailController()
+        self.preemption=PreemptionController()
+        self.cast_tail=CastTailController(lead=self.app_settings.get('predispatch_lead',0.2))
+        # 提前发出的按键与当前在途尝试同时存在：用独立的尝试账本与回执匹配器，
+        # 避免占用主账本唯一的在途槽，也不把预派发结果误记成当前施法的回执。
+        try:
+            self.predispatch_journal=PendingJournal(path=Path(self.maintenance_journal.path).with_name('predispatch-pending-v1.json'))
+        except Exception:
+            self.predispatch_journal=PendingJournal()
+        self.predispatch=None; self.predispatch_last_block=None
         self.priority_owned_cast=None; self.priority_preempt_followup=None; self.preemption_last_sent=None
-        self.priority_tail_intent=None
+        self.priority_tail_intent=None; self.priority_predispatch_step=None
         self.priority_group_run=None; self.priority_group_index=None; self.priority_group_step_index=None
         self.priority_paused_config=None; self.priority_paused_reason=None
         self.sequence_paused_config=None; self.sequence_paused_reason=None
@@ -146,7 +161,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.hud_foreground=WindowsForegroundDetector(allowed_process_names=('wow.exe','wowb.exe','wowclassic.exe','wowclassicb.exe','world of warcraft.exe'))
         self.hud_enabled=True
         self.hud_visibility_timer=QTimer(self); self.hud_visibility_timer.timeout.connect(self.sync_hud_visibility); self.hud_visibility_timer.start(100)
-        self.performance_timer=QTimer(self); self.performance_timer.timeout.connect(self.performance.sample_process); self.performance_timer.start(1000)
+        self.performance_timer=QTimer(self); self.performance_timer.timeout.connect(self._tick_performance_and_name_catalog); self.performance_timer.start(1000)
         if self.observer and self.app_settings['auto_start_observation']:
             self.observer.start()
         elif hasattr(self,'observe_action'):
@@ -204,16 +219,75 @@ class Workbench(ProjectTransferActions,QMainWindow):
         control=fields.get('游戏派发控制') if isinstance(fields,dict) else None
         return dispatch_game_gate(control,fields)
 
+    def _dispatch_semi_key_value(self):
+        return self.dispatch_semi_key if self.dispatch_mode=='semi' else None
+
+    def _apply_semi_key(self):
+        if self.protection is None: return
+        configure=getattr(self.protection,'configure_semi_auto',None)
+        if callable(configure): configure(self._dispatch_semi_key_value())
+
+    def set_dispatch_semi_key(self):
+        if not hasattr(self,'semi_key_combo') or not hasattr(self,'dispatch_state'): return
+        self.dispatch_semi_key=self.semi_key_combo.currentData()
+        self._apply_semi_key(); self.sync_dispatch_toggle()
+
+    def set_dispatch_mode(self):
+        if not hasattr(self,'dispatch_mode_combo') or not hasattr(self,'dispatch_state'): return
+        mode=self.dispatch_mode_combo.currentData()
+        if mode not in DISPATCH_MODES: mode='manual'
+        self.dispatch_mode=mode
+        # 游戏端 semi_key 只作为首次默认值；之后完全由 QT 下拉框控制。
+        if mode=='semi' and not self.dispatch_semi_key:
+            control=(self.latest_fields.get('游戏派发控制') if isinstance(self.latest_fields,dict) else None)
+            default=(control.get('semi_key') if isinstance(control,dict) and control.get('quality')=='VALID' else None)
+            if default in SemiAutoTrigger.KEYS:
+                index=self.semi_key_combo.findData(default)
+                if index>=0:
+                    self.semi_key_combo.blockSignals(True); self.semi_key_combo.setCurrentIndex(index); self.semi_key_combo.blockSignals(False)
+        self.semi_key_combo.setEnabled(mode=='semi')
+        if mode=='stop': self.stop_current_dispatch()
+        self.auto_paused=False; self.auto_last_combat=None
+        self._apply_semi_key(); self.sync_dispatch_toggle()
+
+    def _drive_auto_mode(self,fields,journal_pending=False):
+        """自动启动模式：进战斗自动开始，脱战暂停并保留进度。"""
+        if self.dispatch_mode!='auto': return
+        combat=1 if isinstance(fields,dict) and fields.get('战斗')==1 else 0
+        active=bool(self.maintenance_active or self.priority_active)
+        if combat!=self.auto_last_combat:
+            self.auto_last_combat=combat; self.auto_paused=False
+            if combat!=1 and active:
+                if self.maintenance_active: self.stop_maintenance('自动模式：脱战暂停')
+                else: self.pause_priority('自动模式：脱战暂停')
+            return
+        ready,_=self._dispatch_start_readiness(journal_pending)
+        action,reason=dispatch_mode_auto_action('auto',combat,active,ready,self.auto_paused)
+        if action=='start':
+            kind=self.selected[0] if self.selected else None
+            try:
+                if kind=='增益与紧急': self.arm_maintenance()
+                elif kind=='优先级推荐': self.arm_priority_once()
+                elif kind=='列表循环': self.arm_sequence()
+            except Exception as exc:
+                self.statusBar().showMessage('自动启动失败：'+str(exc),5000)
+        elif action=='pause':
+            if self.maintenance_active: self.stop_maintenance(reason)
+            elif self.priority_active: self.pause_priority(reason)
+
     def sync_dispatch_toggle(self,journal_exists=None):
         # journal_exists 由 _poll_once 传入本帧已取的本地副本；无参调用仍自行读取，兼容既有入口。
         if not hasattr(self,'dispatch_toggle'): return
         pending=self.maintenance_journal.exists() if journal_exists is None else journal_exists
         ready,reason=self._dispatch_start_readiness(pending)
+        mode_ok,mode_reason=dispatch_mode_gate(self.dispatch_mode,self._dispatch_semi_key_value())
         selected_kind=self.selected[0] if self.selected else None
         error_locked=bool(self.protection and getattr(self.protection,'error_locked',False))
         maintenance_active=bool(self.maintenance_active)
         priority_active=bool(self.priority_active)
         active=maintenance_active or priority_active
+        if hasattr(self,'semi_key_combo') and self.semi_key_combo.isEnabled()!=(self.dispatch_mode=='semi'):
+            self.semi_key_combo.setEnabled(self.dispatch_mode=='semi')
         self.dispatch_toggle.blockSignals(True)
         self.dispatch_toggle.setChecked(active)
         if maintenance_active:
@@ -257,15 +331,20 @@ class Workbench(ProjectTransferActions,QMainWindow):
         else:
             label='先选择可派发方案'; short_state='请选择增益与紧急、APL 或列表循环方案'
             tooltip=reason
+        if not mode_ok:
+            label='停止模式' if self.dispatch_mode=='stop' else mode_reason
+            short_state=mode_reason
+            tooltip=mode_reason+'；游戏端门禁已旁路，运行模式由本机管理。'
         self.dispatch_toggle.setText(label)
         self.dispatch_toggle.setToolTip(tooltip)
-        self.dispatch_toggle.setEnabled(active or ready)
+        self.dispatch_toggle.setEnabled(mode_ok and (active or ready))
         self.dispatch_state.setText('工作台：'+short_state)
         gate=self._dispatch_game_gate()
         if hasattr(self,'dispatch_readiness'):
-            self.dispatch_readiness.setText('本地启停：'+('运行中' if active else ('可启动（'+reason+'）' if ready else '不可启动（'+reason+'）'))+
+            self.dispatch_readiness.setText('模式：'+MODE_LABELS.get(self.dispatch_mode,self.dispatch_mode)+
+                                             '  ｜  本地启停：'+('运行中' if active else ('可启动（'+reason+'）' if ready else '不可启动（'+reason+'）'))+
                                              '  ｜  游戏门禁：'+gate)
-            tip='“本地启停”表示是否已手动启动工作台实验；所有模式均检查观察新鲜度、人工按键占用、按键恢复和魔兽前台目标；半自动模式另需实体触发键授权。SendInput 仅在完整保护复核通过后调用。'
+            tip='游戏端门禁已旁路为常开（静态许可）；何时开始/暂停由本机模式决定。所有模式均检查观察新鲜度、人工按键占用、按键恢复和魔兽前台目标；半自动模式另需实体触发键授权。SendInput 仅在完整保护复核通过后调用。'
             diagnostics=getattr(self.protection,'diagnostics',None)
             if callable(diagnostics):
                 try:
@@ -363,8 +442,13 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 str(getattr(controller,'last_reason',None) or '等待候选'))
         tail=getattr(self,'cast_tail',None)
         if tail is not None:
-            parts.append('读条尾部：'+str(getattr(tail,'serial',0))+' 次｜'+
+            parts.append('读条尾部/预派发：提前 '+format(getattr(tail,'lead',0.2),'.1f')+' 秒｜'+
+                str(getattr(tail,'serial',0))+' 次｜'+
                 str(getattr(tail,'last_reason',None) or '等待候选'))
+        pending=getattr(self,'predispatch',None)
+        parts.append('预派发在途：'+('技能 '+str(pending.get('spellID'))
+            +'，独立回执 '+str(getattr(pending.get('receipt'),'state','IDLE'))
+            if isinstance(pending,dict) else '无'))
         parts.append('takeover：原版游戏内人工施法接管字段未纳入本实验自动链')
         text=' ｜ '.join(parts)
         if self.lifecycle_notice.text()!=text: self.lifecycle_notice.setText(text)
@@ -452,6 +536,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if self.observation_status=='DISCONNECTED': return 'Format 10 观察未启动'
             return self.observation_reason or '等待新鲜观察帧'
         if not self.maintenance_active and not self.priority_active: return '无'
+        mode_ok,mode_reason=dispatch_mode_gate(self.dispatch_mode,self._dispatch_semi_key_value())
+        if not mode_ok: return mode_reason
         gate=self._dispatch_game_gate()
         if gate.startswith(('阻断：','未知：')): return gate
         if self.maintenance_active:
@@ -593,13 +679,16 @@ class Workbench(ProjectTransferActions,QMainWindow):
             elif kind=='优先级推荐': self.arm_priority_once()
             elif kind=='列表循环': self.arm_sequence()
             else: self.statusBar().showMessage('请先选择优先级推荐或列表循环方案。',5000)
-        elif self.maintenance_active:
-            self.stop_maintenance('从工作台开关停止')
-        elif self.priority_active:
-            self.pause_priority('手动暂停')
+        else:
+            if self.dispatch_mode=='auto': self.auto_paused=True
+            if self.maintenance_active:
+                self.stop_maintenance('从工作台开关停止')
+            elif self.priority_active:
+                self.pause_priority('手动暂停')
         self.sync_dispatch_toggle()
 
     def stop_current_dispatch(self):
+        if self.dispatch_mode=='auto': self.auto_paused=True
         if self.maintenance_active:
             self.stop_maintenance('用户结束运行意图')
         elif self.priority_active or self.priority_paused_config is not None or self.sequence_paused_config is not None:
@@ -764,6 +853,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
         except OSError as exc:
             QMessageBox.warning(self,'设置保存失败',type(exc).__name__+'：'+str(exc)); return
         self.timer.setInterval(self.app_settings['poll_interval_ms'])
+        if getattr(self,'cast_tail',None) is not None:
+            self.cast_tail.set_lead(self.app_settings['predispatch_lead'])
         if self.observer:
             self.observer.capture_backend=self.app_settings['capture_backend']
             self.observer.log_max_bytes=self.app_settings['log_file_size_mb']*1024*1024
@@ -775,7 +866,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.hud.set_scale(int(dialog.hud_scale.currentData())/100)
         self.settings.setValue('hud/mode',self.hud.display_mode); self.settings.setValue('hud/position',self.hud.pos()); self.settings.setValue('hud/mini',self.hud.mini)
         self.settings.setValue('hud/locked',self.hud.locked); self.settings.setValue('hud/scale',self.hud.scale); self.settings.sync()
-        note='工作台刷新设置已立即应用。'
+        note='工作台刷新设置已立即应用；预派发提前量 '+format(self.cast_tail.lead,'.1f')+' 秒已生效。'
         if old_backend!=self.app_settings['capture_backend']:
             note+='采集后端在下次观察启动时生效。'
         note+='自动观察开关在下次启动工作台时生效；日志设置作用于新日志段。'
@@ -868,6 +959,24 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.dispatch_toggle=QPushButton('启动当前方案'); self.dispatch_toggle.setObjectName('dispatchToggle'); self.dispatch_toggle.setCheckable(True)
         self.dispatch_toggle.setToolTip('启动或暂停当前选中的优先级推荐或列表循环。暂停会保留运行进度。')
         self.dispatch_toggle.toggled.connect(self.toggle_dispatch); top.addWidget(self.dispatch_toggle)
+        # 运行模式紧随派发按钮：游戏端门禁已旁路，何时开始/暂停全部由本机模式决定。
+        self.dispatch_mode_combo=QComboBox(); self.dispatch_mode_combo.setObjectName('dispatchMode')
+        self.dispatch_mode_combo.blockSignals(True)
+        for label,value in (('手动启停','manual'),('自动启动','auto'),('半自动','semi'),('停止','stop')):
+            self.dispatch_mode_combo.addItem(label,value)
+        self.dispatch_mode_combo.setToolTip('手动启停：点派发按钮；自动启动：进战斗自动开始、脱战暂停；半自动：需真实按住触发键；停止：不发起派发。')
+        self.dispatch_mode_combo.currentIndexChanged.connect(self.set_dispatch_mode)
+        self.dispatch_mode_combo.blockSignals(False)
+        top.addWidget(self.dispatch_mode_combo)
+        self.semi_key_combo=QComboBox(); self.semi_key_combo.setObjectName('dispatchSemiKey')
+        self.semi_key_combo.blockSignals(True)
+        self.semi_key_combo.addItem('半自动键：未设置',None)
+        for key in SemiAutoTrigger.KEYS: self.semi_key_combo.addItem('半自动键：'+key,key)
+        self.semi_key_combo.setEnabled(False)
+        self.semi_key_combo.setToolTip('仅半自动模式可用；只接受真人实体按键，注入按键不算授权。')
+        self.semi_key_combo.currentIndexChanged.connect(self.set_dispatch_semi_key)
+        self.semi_key_combo.blockSignals(False)
+        top.addWidget(self.semi_key_combo)
         self.dispatch_stop_button=QPushButton('结束运行'); self.dispatch_stop_button.clicked.connect(self.stop_current_dispatch); top.addWidget(self.dispatch_stop_button)
         self.dispatch_reset_button=QPushButton('重置进度'); self.dispatch_reset_button.clicked.connect(self.reset_dispatch_progress); top.addWidget(self.dispatch_reset_button)
         top.addStretch()
@@ -908,20 +1017,31 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.shortcuts=[]
         for sequence,callback in (('Ctrl+D',self.copy_row),('Delete',self.delete_row)):
             shortcut=QShortcut(QKeySequence(sequence),self.rows); shortcut.setContext(Qt.ShortcutContext.WidgetShortcut); shortcut.activated.connect(callback); self.shortcuts.append(shortcut)
-        plan_controls=QHBoxLayout()
-        for label,callback in (('重命名方案',self.rename_plan),('启用 / 停用方案',self.toggle_plan),('设为选用方案',self.select_active_plan)):
-            button=QPushButton(label); button.clicked.connect(callback); plan_controls.addWidget(button)
-        mv.addLayout(plan_controls)
-        plan_manage=QHBoxLayout()
-        for label,callback in (('复制到其他方案',self.copy_plan),('清空方案',self.clear_plan)):
-            button=QPushButton(label); button.clicked.connect(callback); plan_manage.addWidget(button)
-        mv.addLayout(plan_manage); controls=QHBoxLayout()
-        for label,callback in (('添加技能 ID',self.add_id),('以选中技能新建组',self.add_group),('复制技能',self.copy_row),('删除技能',self.delete_row),('上移',lambda:self.move_row(-1)),('下移',lambda:self.move_row(1))):
-            button=QPushButton(label); button.clicked.connect(callback); controls.addWidget(button)
-        mv.addLayout(controls)
+        def _compact_bar(label,specs):
+            """紧凑工具条：行首分组标签 + 按内容宽度的按钮，左对齐不拉伸。"""
+            bar=QHBoxLayout(); bar.setSpacing(SPACE_XS); bar.setContentsMargins(0,0,0,0)
+            tag=QLabel(label); tag.setObjectName('muted'); tag.setFixedWidth(34); bar.addWidget(tag)
+            for item in specs:
+                text,callback,style=item[:3]; tip=item[3] if len(item)>3 else None
+                button=QPushButton(text); button.clicked.connect(callback)
+                button.setSizePolicy(QSizePolicy.Policy.Fixed,QSizePolicy.Policy.Fixed)
+                if style: button.setObjectName(style)
+                if tip: button.setToolTip(tip)
+                bar.addWidget(button)
+            bar.addStretch(1); return bar
+        mv.addLayout(_compact_bar('方案',(
+            ('重命名方案',self.rename_plan,''),('启用 / 停用方案',self.toggle_plan,''),
+            ('设为选用方案',self.select_active_plan,'primary','设为选用方案时会同时启用该方案；仅作用于草稿，保存后生效。'),
+            ('复制到其他方案',self.copy_plan,''),('清空方案',self.clear_plan,'danger-outline'))))
+        mv.addLayout(_compact_bar('技能',(
+            ('添加技能 ID',self.add_id,''),('以选中技能新建组',self.add_group,''),
+            ('复制技能',self.copy_row,''),('删除技能',self.delete_row,'danger-outline'),
+            ('上移',lambda:self.move_row(-1),''),('下移',lambda:self.move_row(1),''),
+            ('按动作栏校准等级',self.calibrate_plan_bar_ranks,'','以技能名为锚点，把方案里旧技能ID替换为动作栏当前已学等级；仅改spellID，保留策略与观察ID，可在保存前撤销。'))))
         self.rows.header().setStretchLastSection(True); split.addWidget(middle)
         right=QScrollArea(); right.setWidgetResizable(True); right.setFrameShape(QScrollArea.Shape.NoFrame)
-        inspector=QWidget(); rv=QVBoxLayout(inspector); rv.addWidget(QLabel('策略属性')); self.row_title=QLabel('请选择条目'); self.row_title.setObjectName('section'); self.row_title.setWordWrap(True); rv.addWidget(self.row_title)
+        # 策略属性表单折叠到「高级设置」内按需展开，右侧常驻只保留选中条目提示与策略条件树。
+        inspector=QWidget(); rv=QVBoxLayout(inspector); self.row_title=QLabel('请选择条目'); self.row_title.setObjectName('section'); self.row_title.setWordWrap(True); rv.addWidget(self.row_title)
         form=QFormLayout(); self.enabled=QCheckBox(); self.enabled.toggled.connect(lambda v:self.update_field('enabled',v))
         self.repeat=QSpinBox(); self.repeat.setRange(1,99); self.repeat.editingFinished.connect(lambda:self.update_field('repeatCount',self.repeat.value()))
         self.repeat_label=QLabel('固定序列／技能组步骤次数')
@@ -941,9 +1061,11 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.adopt_cast=QCheckBox('当前施法计作技能组首步'); self.adopt_cast.toggled.connect(lambda v:self.update_group('adoptCurrentCast',v))
         form.addRow('启用',self.enabled); form.addRow(self.repeat_label,self.repeat); form.addRow('固定序列不可用跳过',self.skip); form.addRow('目标方式',self.target); form.addRow('触发方式',self.trigger); form.addRow('人工内置 CD',self.cd)
         self.skill_form=form
-        form.addRow('技能组名称',self.group_name); form.addRow('技能组循环次数',self.group_rounds); rv.addLayout(form)
-        advanced_toggle=QToolButton(); advanced_toggle.setText('高级触发与技能组设置'); advanced_toggle.setCheckable(True); advanced_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon); advanced_toggle.setArrowType(Qt.ArrowType.RightArrow); advanced_toggle.toggled.connect(lambda checked:(advanced_toggle.setArrowType(Qt.ArrowType.DownArrow if checked else Qt.ArrowType.RightArrow),self.advanced_area.setVisible(checked))); rv.addWidget(advanced_toggle)
-        self.advanced_area=QWidget(); advanced_layout=QFormLayout(self.advanced_area); advanced_layout.setContentsMargins(8,2,8,2)
+        form.addRow('技能组名称',self.group_name); form.addRow('技能组循环次数',self.group_rounds)
+        # 原「策略属性」基础表单并入「高级设置」折叠区；控件、信号、setRowVisible 语义不变，仅改变呈现层级。
+        advanced_toggle=QToolButton(); advanced_toggle.setText('高级设置'); advanced_toggle.setCheckable(True); advanced_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon); advanced_toggle.setArrowType(Qt.ArrowType.RightArrow); advanced_toggle.toggled.connect(lambda checked:(advanced_toggle.setArrowType(Qt.ArrowType.DownArrow if checked else Qt.ArrowType.RightArrow),self.advanced_area.setVisible(checked))); rv.addWidget(advanced_toggle)
+        self.advanced_area=QWidget(); advanced_holder=QVBoxLayout(self.advanced_area); advanced_holder.setContentsMargins(0,0,0,0); advanced_holder.addLayout(form)
+        advanced_layout=QFormLayout(); advanced_layout.setContentsMargins(8,2,8,2); advanced_holder.addLayout(advanced_layout)
         advanced_layout.addRow('使用额度范围',self.scope); advanced_layout.addRow(self.preempt); advanced_layout.addRow(self.preempt_channel); advanced_layout.addRow(self.emergency); advanced_layout.addRow('紧急后操作',self.after); advanced_layout.addRow('技能组退出',self.group_exit); advanced_layout.addRow(self.group_maintain); advanced_layout.addRow(self.adopt_cast); self.advanced_area.setVisible(False); rv.addWidget(self.advanced_area)
         self.advanced_toggle=advanced_toggle
         # 只读诊断/预览文本较长，常驻会稀释策略属性编辑区。折叠到「探测预览」按钮下按需展开。
@@ -960,6 +1082,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.qualification_diagnostic=QLabel('默认技能资格：请选择技能'); self.qualification_diagnostic.setWordWrap(True); diagnostic_layout.addWidget(self.qualification_diagnostic)
         self.strategy_preview=QLabel('策略条件预览：等待公开观察'); self.strategy_preview.setWordWrap(True); diagnostic_layout.addWidget(self.strategy_preview)
         self.diagnostic_area.setVisible(False); rv.addWidget(self.diagnostic_area)
+        strategy_title=QLabel('策略条件列表'); strategy_title.setObjectName('section'); rv.addWidget(strategy_title)
+        strategy_hint=QLabel('选中左侧技能后在此添加／编辑条件；空白表示尚未添加条件。'); strategy_hint.setObjectName('muted'); strategy_hint.setWordWrap(True); rv.addWidget(strategy_hint)
         self.strategy_model=QStandardItemModel(self); self.strategy_tree=QTreeView(); self.strategy_tree.setModel(self.strategy_model); self.strategy_tree.setHeaderHidden(True); self.strategy_tree.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers); self.strategy_tree.setMinimumHeight(150); rv.addWidget(self.strategy_tree)
         self.inline_area=QScrollArea(); self.inline_area.setWidgetResizable(True); self.inline_area.setMaximumHeight(220); rv.addWidget(self.inline_area)
         self.strategy_tree.selectionModel().currentChanged.connect(self.select_condition)
@@ -1103,9 +1227,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
         try:
             db=copy.deepcopy(self.workspace.data); enabled=(db.get('enabledPlans') or {}).get(source,{})
             if not isinstance(enabled,dict) or type(enabled.get(scene,scene=='single')) is not bool: raise ValueError('方案启用状态未知')
-            if not enabled.get(scene,scene=='single'): raise ValueError('请先启用该方案')
             selected=db.setdefault('selectedPlans',{})
             if not isinstance(selected,dict): raise ValueError('方案选择配置未知')
+            # 选用即启用：设为选用方案时同步把该方案置为启用，避免"先启用再选用"两步操作。
+            enabled[scene]=True; db.setdefault('enabledPlans',{})[source]=enabled
             selected[source]=scene; self.checkpoint(); self.workspace.data=db; self.refresh_plans()
         except (ValueError,TypeError,AttributeError) as e: QMessageBox.warning(self,'无法选择方案',str(e))
     def clear_plan(self):
@@ -1113,6 +1238,52 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if QMessageBox.question(self,'清空方案','清空当前方案的全部技能条目？可在保存前撤销。',
                 QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No)!=QMessageBox.StandardButton.Yes: return
         self.checkpoint(); self.selected[3].clear(); self.refresh_plans()
+    def calibrate_plan_bar_ranks(self):
+        """以技能名为锚点，把方案里旧等级ID替换为动作栏当前已学等级（对齐原版 RankAlignment）。"""
+        if not self.selected or self.selected[0] not in ('列表循环','优先级推荐'):
+            return
+        fields=self.latest_fields
+        actions=fields.get('动作目录') if isinstance(fields,dict) else None
+        if not isinstance(actions,list) or not actions:
+            QMessageBox.information(self,'按动作栏校准等级','未取得有效动作栏观察，请等待游戏帧稳定后重试。')
+            return
+        catalog=get_spell_name_catalog()
+        try:
+            changes=plan_bar_rank_preview(self.selected[3],actions,catalog)
+        except (ValueError,TypeError,AttributeError) as e:
+            QMessageBox.warning(self,'按动作栏校准等级','检测失败：'+str(e)); return
+        summary='可替换 %d 项。'%len(changes)
+        details=['第%s项：%s → %s（%s）'%('／'.join(map(str,item['path'])),item['old'],item['new'],item['name'])
+                 for item in changes]
+        if not changes:
+            QMessageBox.information(self,'按动作栏校准等级',
+                '未发现需要校准的条目。\n说明：仅当条目技能名唯一对应动作栏上另一个已学、主动、有绑定的技能时才替换；当前已精确匹配或无法可靠识别的条目保持原样。')
+            return
+        if QMessageBox.question(self,'按动作栏校准等级',
+                summary+'仅改技能ID，策略与显式观察ID保留；可在保存前撤销。\n明细：\n'+'\n'.join(details[:12]),
+                QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No)!=QMessageBox.StandardButton.Yes:
+            return
+        # 二次复核：帧身份与每一项的旧ID→新ID仍成立才写入，防止确认期间动作栏变化。
+        latest=self.latest_fields
+        current_actions=latest.get('动作目录') if isinstance(latest,dict) else None
+        recheck=plan_bar_rank_preview(self.selected[3],current_actions,catalog)
+        if {(i['path'],i['old'],i['new']) for i in recheck}!={(i['path'],i['old'],i['new']) for i in changes}:
+            QMessageBox.information(self,'按动作栏校准等级','动作栏在确认期间已变化，请重新检测后再校准。')
+            return
+        self.checkpoint()
+        for item in recheck:
+            outer,inner=item['path']
+            target=self.selected[3].get(outer) if isinstance(self.selected[3],dict) else None
+            if not isinstance(target,dict): continue
+            if inner is None:
+                target['spellID']=item['new']
+            else:
+                group=target.get('group'); steps=group.get('steps') if isinstance(group,dict) else None
+                if isinstance(steps,dict) and inner in steps and isinstance(steps[inner],dict):
+                    steps[inner]['spellID']=item['new']
+        if catalog.save(): self._spell_name_dirty=False
+        self.statusBar().showMessage('草稿未保存：已按动作栏校准 %d 项技能等级。'%len(recheck),6000)
+        self.refresh_rows()
     def copy_plan(self):
         if not self.selected or self.selected[0] not in ('列表循环','优先级推荐'): return
         kind,cls,scene,rows=self.selected
@@ -2125,6 +2296,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.sync_dispatch_toggle()
     def pause_priority(self,reason='手动暂停'):
         """暂停派发并保留相同配置下的额度、成功历史与技能组游标。"""
+        self._release_predispatch('暂停时预派发按键未取得精确回执：'+str(reason))
         kind=self.dispatch_kind
         if not self.priority_active and self.priority_run.phase not in ('ARMED','LOCKED') and not self.priority_run.attempted: return False
         self.priority_active=False
@@ -2155,6 +2327,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
     def stop_priority(self,reason='手动停止',*,preserve_group=False):
         if preserve_group:
             return self.pause_priority(reason)
+        self._release_predispatch('停止时预派发按键未取得精确回执：'+str(reason))
         was_active=self.priority_active or self.priority_run.phase in ('ARMED','LOCKED') or self.priority_run.attempted
         kind=self.dispatch_kind; self.priority_active=False; self.priority_run.stop()
         self._reset_preemption_session()
@@ -2690,6 +2863,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                     self.maintenance_status.setText('增益维护已停止：已确认输入器未调用；本轮未派发')
     def _reset_preemption_session(self):
         """运行会话或代次变化时废弃所有跨帧抢占身份。"""
+        self._release_predispatch('会话或控制代次变化，预派发按键结果改为待核查')
         reset=getattr(self.preemption,'reset_session',None)
         if callable(reset): reset()
         tail_reset=getattr(self.cast_tail,'reset_session',None)
@@ -2815,23 +2989,132 @@ class Workbench(ProjectTransferActions,QMainWindow):
             ('；等待原施法结束后按原候选重新求值' if sent else '；未发送，不重复停止'))
         return True,None
 
-    def _tail_candidate(self,selection):
-        """读条尾部只派发非技能组的当前 APL 候选；组步骤仍按成功后推进。"""
-        if not isinstance(selection,dict): return None,None
+    def _tail_candidate(self,selection,fields,now):
+        """求下一跳候选。技能组用状态副本模拟当前步骤成功后取下一项，不改真实组进度。"""
+        group=self.priority_group_run
+        if group is not None:
+            if self.priority_group_step_index is None: return None,None,None
+            try:
+                trial=copy.deepcopy(group)
+                if not trial.succeeded(self.priority_group_step_index): return None,None,None
+                if trial.phase!='ARMED': return None,None,None
+                class_token=self.priority_config[0] if isinstance(self.priority_config,tuple) else None
+                runtime=self.cast_history.state_for_rows(trial.rows,now,class_token)
+                runtime['priority_usage_counts']=trial.usage_counts()
+                report=trial.prepare(fields,self.actions,now,runtime)
+            except Exception:
+                return None,None,None
+            if report.get('status')!='CANDIDATE': return None,None,None
+            candidate=report['candidate']
+            dispatch_rows=candidate.get('dispatch_rows'); dispatch_index=candidate.get('dispatch_index')
+            row=dispatch_rows.get(dispatch_index) if isinstance(dispatch_rows,dict) else None
+            if not isinstance(row,dict) or row.get('group') is not None: return None,None,None
+            info={'group':True,'dispatch_rows':copy.deepcopy(dispatch_rows),
+                  'dispatch_index':dispatch_index,'context_rows':copy.deepcopy(candidate.get('context_rows',())),
+                  'target_generation':candidate.get('target_generation'),
+                  'event_sequence':candidate.get('event_sequence')}
+            return candidate,row,info
+        if not isinstance(selection,dict): return None,None,None
         candidate=selection.get('candidate')
-        if not isinstance(candidate,dict) or candidate.get('group') is True: return None,None
+        if not isinstance(candidate,dict) or candidate.get('group') is True: return None,None,None
         index=candidate.get('index')
         rows=self.priority_config[2] if isinstance(self.priority_config,tuple) and len(self.priority_config)>=3 else None
         row=rows.get(index) if type(index) is int and isinstance(rows,dict) else None
-        if not isinstance(row,dict) or row.get('group') is not None: return None,None
-        return candidate,row
+        if not isinstance(row,dict) or row.get('group') is not None: return None,None,None
+        return candidate,row,{'group':False,'index':index}
+
+    def _predispatch_block(self,reason):
+        block=('predispatch',str(reason))
+        if block==self.predispatch_last_block: return
+        log=self.priority_audit
+        if log is not None: log.write('predispatch_blocked',reason=str(reason))
+        self.predispatch_last_block=block
+
+    def _issue_predispatch(self,fields,decision,row,info,now,cast_expected):
+        """在尾窗真正发下一跳按键；当前在途尝试和主账本完全不动。"""
+        if self.predispatch is not None or not isinstance(self.priority_config,tuple): return False
+        class_token=self.priority_config[0]
+        run=SingleAttempt()
+        group=bool(info and info.get('group'))
+        if group:
+            armed=run.arm_sequence(info['dispatch_rows'],class_token,info['dispatch_index'],
+                info.get('context_rows',()),info.get('target_generation'),info.get('event_sequence'))
+            usage=dict(self.priority_group_run.usage_counts()) if self.priority_group_run is not None else {}
+        else:
+            armed=run.arm_priority({1:copy.deepcopy(row)},class_token)
+            original_index=info.get('index') if isinstance(info,dict) else None
+            usage={1:self.priority_usage_counts.get(original_index,0)} if type(original_index) is int else {}
+        if not armed:
+            self._predispatch_block('预派发尝试封存失败：'+run.reason); return False
+        request_id=uuid.uuid4().hex
+        receipt=ReceiptMatcher(); journal=self.predispatch_journal; epoch={'value':None}
+        decision_snapshot={'value':None}
+        log=self.priority_audit
+        def audit(dec):
+            value=self.protection.guard.epoch() if self.protection and self.protection.guard else None
+            if type(value) is not int: return False
+            if not receipt.begin(ReceiptAttempt(request_id,dec.session,dec.event_baseline,
+                    dec.spell_id,time.monotonic())): return False
+            if not journal.seal(dec,request_id): return False
+            epoch['value']=value; decision_snapshot['value']=copy.deepcopy(dec)
+            return log is not None and log.write('predispatch_attempt_sealed',request_id=request_id,
+                spellID=dec.spell_id,row_index=dec.row_index,ap_session=dec.session,
+                ap_tick=dec.tick,event_baseline=dec.event_baseline,manual_epoch=value,group=group,
+                origin_guid=decision.origin_guid,remaining=decision.remaining,serial=decision.serial)
+        def before_send(dec):
+            return persist_before_input_call(journal,log,request_id,'predispatch_input_calling',
+                row_index=dec.row_index,spellID=dec.spell_id,group=group)
+        def after_input_call(outcome,detail):
+            return persist_input_outcome(journal,log,request_id,'predispatch_input_outcome',
+                outcome,detail,row_index=run.attempted_row_index,
+                spellID=run.attempted_spell_id,group=group)
+        runtime=self.cast_history.state_for_rows(run.rows,now,class_token)
+        runtime['priority_usage_counts']=usage
+        if group and self.priority_group_run is not None:
+            runtime['group_consumed']=set(self.priority_group_consumed)
+        try:
+            observed_actions=fields.get('动作目录') if isinstance(fields,dict) else None
+            if not isinstance(observed_actions,list): observed_actions=self.actions
+            result,reason=attempt_once(run,fields,observed_actions,now,self.protection,
+                self._latest_observation,time.monotonic,audit,runtime_state=runtime,
+                before_send=before_send,after_input_call=after_input_call,
+                trigger_policy=None if group else self.priority_trigger_policy,
+                trigger_namespace=None if group else (class_token,self.priority_config[1],'apl'),
+                cast_expected=cast_expected)
+        except Exception as exc:
+            if run.attempted and not run.external_call_started:
+                settle_not_called_attempt(run,journal,request_id,'预派发期间异常且输入器未调用')
+            self._predispatch_block('预派发内部异常：'+type(exc).__name__); return False
+        if not run.attempted or not run.external_call_started:
+            if run.attempted: settle_not_called_attempt(run,journal,request_id,str(reason))
+            self._predispatch_block('预派发未发出：'+str(reason)); return False
+        origin_token=int(decision.origin_guid) if isinstance(decision.origin_guid,str) \
+            and decision.origin_guid.isdigit() else None
+        self.predispatch={'run':run,'receipt':receipt,'journal':journal,'request_id':request_id,
+            'receipt_epoch':epoch['value'],'receipt_state':None,'group':group,
+            'origin_token':origin_token,
+            'info':copy.deepcopy(info) if isinstance(info,dict) else None,
+            'row_index':run.attempted_row_index,'spellID':run.attempted_spell_id,
+            'issued_at':now,'serial':decision.serial,'origin_guid':decision.origin_guid,
+            'cast_expected':cast_expected,'generation':decision.generation,'target':decision.target,
+            'candidate_index':info.get('index') if isinstance(info,dict) else None,
+            'decision_snapshot':decision_snapshot['value']}
+        self.predispatch_last_block=None
+        if log is not None:
+            log.write('predispatch_issued',request_id=request_id,spellID=run.attempted_spell_id,
+                candidate_index=self.predispatch['candidate_index'],group=group,
+                origin_guid=decision.origin_guid,origin_spell=decision.origin_spell,
+                remaining=decision.remaining,lead=self.cast_tail.lead,serial=decision.serial,
+                interface_accepted=result is True,reason=reason)
+        self.priority_status.setText('优先级派发：读条剩余 '+format(decision.remaining,'.3f')+
+            ' 秒已提前发出候选 '+str(run.attempted_spell_id)+'；独立跟踪回执')
+        return True
 
     def _prepare_cast_tail(self,fields,selection,now):
-        """读条尾窗内封存候选身份；实际派发仍等上一条精确终态结清。"""
+        """尾窗内提前请求下一跳；失败时保留旧的“终态后派发”候选作为回退。"""
         if (self.dispatch_kind!='priority' or not self.priority_active
-                or self.priority_group_run is not None or self.priority_tail_intent is not None
-                or not isinstance(self.priority_config,tuple)): return False
-        candidate,row=self._tail_candidate(selection)
+                or self.priority_tail_intent is not None or not isinstance(self.priority_config,tuple)): return False
+        candidate,row,info=self._tail_candidate(selection,fields,now)
         if candidate is None: return False
         spell=candidate.get('spellID')
         guid=self._owned_cast_identity(fields)
@@ -2841,11 +3124,16 @@ class Workbench(ProjectTransferActions,QMainWindow):
             generation=control.get('revision') if isinstance(control,dict) else None,
             target=fields.get('目标代次'),dispatched_guid=guid)
         if decision is None: return False
+        cast_expected=(decision.kind,decision.origin_spell,decision.start_ms,decision.end_ms)
+        if self.predispatch is None:
+            self._issue_predispatch(fields,decision,row,info,now,cast_expected)
+        if self.predispatch is not None:
+            return True
         intent={'spellID':spell,'index':candidate.get('index'),'row':copy.deepcopy(row),
                 'origin_guid':decision.origin_guid,'origin_spell':decision.origin_spell,
-                'cast_expected':(decision.kind,decision.origin_spell,decision.start_ms,decision.end_ms),
-                'generation':decision.generation,'target':decision.target,
-                'at':now,'expires_at':now+FOLLOWUP_WINDOW,'serial':decision.serial}
+                'cast_expected':cast_expected,'generation':decision.generation,'target':decision.target,
+                'at':now,'expires_at':now+FOLLOWUP_WINDOW,'serial':decision.serial,
+                'group':bool(info and info.get('group')),'info':info}
         self.priority_tail_intent=intent
         log=self.priority_audit
         if log is not None:
@@ -2853,7 +3141,148 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 origin_guid=decision.origin_guid,origin_spell=decision.origin_spell,
                 candidate_spell=spell,remaining=decision.remaining,serial=decision.serial)
         self.priority_status.setText('优先级派发：读条尾部 '+format(decision.remaining,'.3f')+
-            ' 秒已确认候选 '+str(spell)+'；等待上一条精确终态后立即派发')
+            ' 秒已确认候选 '+str(spell)+'；提前派发不可用，等待上一条精确终态后派发')
+        return True
+
+    def _release_predispatch(self,reason):
+        """停止或暂停时结清独立预派发记录；已发出的输入只记为待核查。"""
+        pending=self.predispatch
+        if not isinstance(pending,dict): return True
+        log=self.priority_audit
+        if pending['receipt'].state in ('SUCCEEDED','FAILED'):
+            self._settle_predispatch_orphan()
+            return self.predispatch is None
+        if pending['run'].external_call_started:
+            deferred=pending['journal'].defer_unconfirmed(pending['request_id'],reason,
+                {'failure_code':pending['receipt'].failure_code,
+                 'receipt':pending['receipt'].diagnostic_fields()})
+            if not deferred: return False
+        elif not settle_not_called_attempt(pending['run'],pending['journal'],
+                pending['request_id'],reason):
+            return False
+        if log is not None:
+            log.write('predispatch_released',request_id=pending['request_id'],reason=reason,
+                spellID=pending['spellID'])
+        self.predispatch=None; return True
+
+    def _observe_predispatch(self,fields,event_state,identity,now):
+        """预派发回执独立观察；前序未结清前绝不接管主状态。"""
+        pending=self.predispatch
+        if not isinstance(pending,dict): return
+        receipt=pending['receipt']
+        if receipt.state in ('SUCCEEDED','FAILED','AMBIGUOUS'):
+            self._settle_predispatch_orphan(); return
+        if receipt.state!='PENDING' or not isinstance(event_state,dict) or not isinstance(identity,int): return
+        epoch=(self.protection.guard.epoch() if self.protection and self.protection.guard else None)
+        manual_clear=type(epoch) is int and epoch==pending['receipt_epoch']
+        log=self.priority_audit
+        try:
+            matches=receipt.observe(identity,event_state.get('事件',()),True,
+                (manual_clear if self.app_settings.get('diagnostic_manual_receipt_guard',False) else True),
+                event_state.get('身份版本'),event_state.get('序号'),
+                unstarted_terminal_allowed=manual_clear,observed_at=now,
+                ignore_unstarted_tokens={pending['origin_token']} if pending.get('origin_token') else None)
+        except Exception:
+            return
+        new_state=(receipt.state,receipt.reason)
+        if new_state!=pending['receipt_state']:
+            persist_receipt_state(log,'predispatch_receipt_state',request_id=pending['request_id'],
+                state=new_state[0],reason=new_state[1],matches=matches,
+                manual_input_unchanged=manual_clear,**receipt.diagnostic_fields())
+            pending['receipt_state']=new_state
+        interpretation=interpret_observation(matches,receipt)
+        if interpretation.terminal:
+            pending['terminal']=(interpretation.terminal,interpretation.observed)
+            if log is not None:
+                log.write('predispatch_terminal_before_promotion',request_id=pending['request_id'],
+                    terminal=interpretation.terminal,spellID=pending['spellID'],
+                    basis=interpretation.basis)
+
+    def _settle_predispatch_orphan(self):
+        """已发出但未能接管主状态的按键仍结清回执，不留未核查记录。"""
+        pending=self.predispatch
+        if not isinstance(pending,dict): return
+        receipt=pending['receipt']; log=self.priority_audit
+        if receipt.state in ('SUCCEEDED','FAILED'):
+            status=receipt.state
+            observed=pending.get('terminal',(None,None))[1] or {'status':'OBSERVED_'+status,
+                'spellID':pending['spellID'],'basis':'PRE_DISPATCH_ORPHAN'}
+            settled=persist_receipt_resolution(pending['journal'],log,pending['request_id'],
+                status,observed,'predispatch_resolved',spellID=pending['spellID'],
+                group=pending['group'],orphan=True)
+            if settled and status=='SUCCEEDED' and self.priority_config:
+                self.cast_history.mark_strategy_success(self.priority_config[0],pending['spellID'])
+            if settled:
+                if log is not None:
+                    log.write('predispatch_orphan_cleared',request_id=pending['request_id'],
+                        terminal=status,spellID=pending['spellID'],group=pending['group'])
+                self.predispatch=None
+            return
+        if receipt.state=='AMBIGUOUS':
+            deferred=pending['journal'].defer_unconfirmed(pending['request_id'],
+                receipt.reason,{'failure_code':receipt.failure_code,'receipt':receipt.diagnostic_fields()})
+            if log is not None:
+                log.write('predispatch_ambiguous',request_id=pending['request_id'],
+                    reason=receipt.reason,deferred=deferred)
+            if deferred: self.predispatch=None
+
+    def _promote_predispatch(self,fields,now):
+        """前序终态结清后，把预派发尝试提升为主在途尝试；失败时仍继续独立跟踪。"""
+        pending=self.predispatch
+        if not isinstance(pending,dict): return False
+        receipt=pending['receipt']; log=self.priority_audit
+        if receipt.state!='PENDING':
+            self._settle_predispatch_orphan(); return False
+        control=fields.get('游戏派发控制')
+        generation=control.get('revision') if isinstance(control,dict) else None
+        if fields.get('目标代次')!=pending['target'] or generation!=pending['generation']:
+            if log is not None:
+                log.write('predispatch_orphan_reason',request_id=pending['request_id'],
+                    reason='目标或控制代次已变化，预派发按键继续跟踪但不接管策略')
+            pending['orphan']=True; return False
+        rows=pending['info'].get('dispatch_rows') if isinstance(pending.get('info'),dict) else None
+        if isinstance(rows,dict):
+            row=rows.get(pending['info'].get('dispatch_index'))
+        else:
+            configured=self.priority_config[2] if isinstance(self.priority_config,tuple) else None
+            row=configured.get(pending['candidate_index']) if isinstance(configured,dict) else None
+        if not isinstance(row,dict) or row.get('spellID')!=pending['spellID']:
+            if log is not None:
+                log.write('predispatch_orphan_reason',request_id=pending['request_id'],
+                    reason='候选配置行已变化，预派发按键继续跟踪但不接管策略')
+            pending['orphan']=True; return False
+        transferred=False
+        try:
+            transfer=getattr(self.maintenance_journal,'transfer_in',None)
+            if callable(transfer):
+                transferred=transfer(pending['journal'],pending['request_id']) is True
+            else:
+                snapshot=pending.get('decision_snapshot')
+                transferred=(snapshot is not None and self.maintenance_journal.seal(
+                    snapshot,pending['request_id']) is True)
+                if transferred:
+                    mark=getattr(pending['journal'],'resolve_transferred',None)
+                    if callable(mark): mark(pending['request_id'])
+        except Exception:
+            transferred=False
+        if not transferred:
+            if log is not None:
+                log.write('predispatch_transfer_failed',request_id=pending['request_id'],
+                    reason='预派发尝试无法接管主尝试账本，继续独立跟踪')
+            pending['orphan']=True; return False
+        self.priority_run=pending['run']; self.priority_receipt=receipt
+        self.priority_request_id=pending['request_id']
+        self.priority_receipt_epoch=pending['receipt_epoch']
+        self.priority_receipt_state=pending['receipt_state']
+        self.priority_row_index=pending['row_index']; self.priority_input_sent=True
+        self.priority_predispatch_step=(pending['info'] or {}).get('dispatch_index') if pending['group'] else None
+        self.predispatch=None; self.predispatch_last_block=None
+        if log is not None:
+            log.write('predispatch_promoted',request_id=self.priority_request_id,
+                spellID=self.priority_run.attempted_spell_id,row_index=self.priority_row_index,
+                group=pending['group'],origin_guid=pending['origin_guid'],serial=pending['serial'])
+        self.priority_status.setText('优先级派发：预派发按键 '+str(self.priority_run.attempted_spell_id)+
+            ' 已接管在途回执，等待精确终态')
         return True
 
     def _consume_tail_intent(self,fields,now):
@@ -2866,8 +3295,13 @@ class Workbench(ProjectTransferActions,QMainWindow):
         generation=control.get('revision') if isinstance(control,dict) else None
         if generation!=intent.get('generation'):
             self.priority_tail_intent=None; return None
-        rows=self.priority_config[2] if isinstance(self.priority_config,tuple) and len(self.priority_config)>=3 else None
-        row=rows.get(intent.get('index')) if isinstance(rows,dict) else None
+        info=intent.get('info') if isinstance(intent.get('info'),dict) else None
+        if info and info.get('group'):
+            rows=info.get('dispatch_rows')
+            row=rows.get(info.get('dispatch_index')) if isinstance(rows,dict) else None
+        else:
+            rows=self.priority_config[2] if isinstance(self.priority_config,tuple) and len(self.priority_config)>=3 else None
+            row=rows.get(intent.get('index')) if isinstance(rows,dict) else None
         if not isinstance(row,dict) or row.get('spellID')!=intent.get('spellID'):
             self.priority_tail_intent=None; return None
         active=public_cast_identity(fields)
@@ -2876,7 +3310,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.priority_tail_intent=None
         return {'spellID':intent['spellID'],'index':intent['index'],'row':copy.deepcopy(row),
                 'cast_expected':intent['cast_expected'],'serial':intent['serial'],
-                'origin_guid':intent['origin_guid']}
+                'origin_guid':intent['origin_guid'],'group':bool(info and info.get('group'))}
 
     def _handle_tail_dispatch(self,fields,selection,now):
         forced=self._consume_tail_intent(fields,now)
@@ -3070,6 +3504,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 result=self.priority_receipt.observe(identity,event_state.get('事件',()),True,(manual_clear if self.app_settings.get('diagnostic_manual_receipt_guard',False) else True),
                     event_state.get('身份版本'),event_state.get('序号'),
                     unstarted_terminal_allowed=manual_clear,observed_at=time.monotonic())
+                self._observe_predispatch(fields,event_state,identity,time.monotonic())
                 if (self.priority_input_sent and self.priority_receipt.state=='PENDING'
                         and type(self.priority_receipt.cast_token) is int and identity is not None):
                     self.priority_owned_cast={'spellID':self.priority_run.attempted_spell_id,
@@ -3127,7 +3562,13 @@ class Workbench(ProjectTransferActions,QMainWindow):
                     group_index=self.priority_group_index
                     group_finished=False; group_completed=False
                     if terminal=='SUCCEEDED' and had_group:
-                        if not self.priority_group_run.succeeded(self.priority_group_step_index):
+                        adopted_step=getattr(self,'priority_predispatch_step',None)
+                        if adopted_step is not None and adopted_step!=self.priority_group_step_index:
+                            # 前序失败时预派发按键仍按用户口径继续跟踪；它的成功不推进技能组序号。
+                            self.priority_audit.write('priority_predispatch_orphan_success',
+                                spellID=observed.get('spellID'),adopted_step=adopted_step,
+                                current_step=self.priority_group_step_index)
+                        elif not self.priority_group_run.succeeded(self.priority_group_step_index):
                             self.priority_active=False
                             self.priority_audit.write('priority_group_progress_error',reason=self.priority_group_run.reason,
                                 group_index=self.priority_group_index,step_index=self.priority_group_step_index)
@@ -3174,11 +3615,17 @@ class Workbench(ProjectTransferActions,QMainWindow):
                             self.apply_priority_target_boundary()
                         return
                     self.priority_input_sent=False
+                    self.priority_predispatch_step=None
+                    if (self.predispatch is not None and self.priority_active
+                            and self.dispatch_kind=='priority'):
+                        if self._promote_predispatch(fields,time.monotonic()):
+                            self.priority_retry_at=None
+                            return
                     can_continue=False
                     if (self.priority_active and self.dispatch_kind=='priority'
                             and self.saved_run_configuration_matches('priority')
                             and self.protection and self.protection.started):
-                        self.priority_run=SingleAttempt()
+                        self.priority_run=SingleAttempt(); self.priority_predispatch_step=None
                         can_continue=self.priority_run.arm_priority(self.priority_config[2],self.priority_config[0])
                     if can_continue:
                         self.priority_receipt=ReceiptMatcher(); self.priority_request_id=uuid.uuid4().hex
@@ -3761,6 +4208,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
         started=time.perf_counter()
         try: return self._poll_once()
         finally: self.performance.record('TEK状态轮询更新毫秒',(time.perf_counter()-started)*1000)
+    def _tick_performance_and_name_catalog(self):
+        self.performance.sample_process()
+        if self._spell_name_dirty and get_spell_name_catalog().save():
+            self._spell_name_dirty=False
     def _poll_once(self):
         # 一帧只读一次待核查账本状态，供本帧各消费点复用，避免重复 exists()/snapshot()。
         journal_pending=self.maintenance_journal.exists()
@@ -3775,6 +4226,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if status in ('VALID','OBSERVING') and isinstance(fields,dict):
             fields=self._decorate_observation((status,reason,fields))[2]
             self.latest_fields=fields
+            # 累积 spellID→技能名历史目录：旧等级ID离开动作栏后仍可反查，供运行时解析与手动校准使用。
+            if get_spell_name_catalog().observe_fields(fields):
+                self._spell_name_dirty=True
         else:
             self.latest_fields=None
         if status not in ('VALID','OBSERVING') and self.priority_active:
@@ -3785,17 +4239,17 @@ class Workbench(ProjectTransferActions,QMainWindow):
             else:
                 self.priority_status.setText('优先级派发：观察暂不可用，运行意图保留'+waiting+'；恢复后重新校验')
         control=fields.get('游戏派发控制') if isinstance(fields,dict) else None
-        if self.protection:
-            semi_key=(control.get('semi_key') if isinstance(control,dict) and control.get('quality')=='VALID'
-                      and control.get('mode')=='semi' else None)
-            configure_semi=getattr(self.protection,'configure_semi_auto',None)
-            if callable(configure_semi): configure_semi(semi_key)
+        # 半自动键只由本机模式决定；游戏端 semi_key 仅在切到 semi 模式时作为一次性默认值。
+        self._apply_semi_key()
+        # 本机自动启动模式：进战斗开始、脱战暂停；游戏端门禁已固定常开。
+        if status in ('VALID','OBSERVING'): self._drive_auto_mode(fields,journal_pending)
         if isinstance(control,dict):
             control_hint=(' · 游戏控制 '+control.get('mode','未知')+'／意图'+('开' if control.get('intent') else '关')+
                           '／门禁'+str(control.get('gate','未知'))+
                           ('／半自动键'+str(control.get('semi_key') or '未设置') if control.get('mode')=='semi' else '')
                           if control.get('quality')=='VALID' else ' · 游戏控制 '+control.get('reason','未知'))
         else: control_hint=''
+        if isinstance(control,dict) and control.get('quality')=='VALID': control_hint+='（门禁旁路）'
         token=public_class(status,fields)
         frame_identity=fields.get('采集帧身份') if isinstance(fields,dict) else None
         catalog_session=(frame_identity.get('session'),token) if isinstance(frame_identity,dict) and token else None
@@ -3830,8 +4284,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if self.diag_text.toPlainText()!=text: self.diag_text.setPlainText(text)
         actions=fields.get('动作目录',[]) if status in ('VALID','OBSERVING') and isinstance(fields,dict) else []
         signature=tuple((a.get('kind'),a.get('id'),a.get('name'),a.get('key')) for a in actions if isinstance(a,dict))
-        if signature!=self.action_signature: self.actions=actions; self.action_signature=signature; self.refresh_library()
-        else: self.actions=actions
+        if signature!=self.action_signature:
+            self.actions=actions; self.action_signature=signature; self.refresh_library()
+        else:
+            self.actions=actions
         if status in ('VALID','OBSERVING') and isinstance(fields,dict):
             self.tick_maintenance(fields,actions); self.tick_priority(fields,actions); self.tick_sequence(fields,actions)
         _,row=self.selected_row()
@@ -3863,6 +4319,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.performance_timer.stop(); self.performance.sample_process()
         self.icon_timer.stop()
         self.issue_timer.stop()  # 问题计数定时器随窗口关闭一并停止，避免关闭后回调污染后续实例
+        if self._spell_name_dirty:
+            get_spell_name_catalog().save(); self._spell_name_dirty=False
         if self.observer:
             self.observer.stop()
             if self.observer.thread: self.observer.thread.join(timeout=1)

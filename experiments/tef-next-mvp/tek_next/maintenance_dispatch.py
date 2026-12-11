@@ -5,7 +5,8 @@ import copy
 import math
 from maintenance_preview import evaluate_row, cdm_state
 from strategy_preview import (action_key_conflicts, action_public_state,
-                              public_state as format10_public_state, select_direct_spell_action)
+                              public_state as format10_public_state, select_direct_spell_action,
+                              runtime_dispatch_context)
 from plan_model import sequence
 from binding_codes import binding_from_token
 from tek.src.input_planner import plan_binding
@@ -298,6 +299,9 @@ class SingleAttempt:
                     self.reason='触发或抢占语义尚未支持'; return None
             sid=row.get('spellID')
             if type(sid) is not int or sid<=0: self.reason='精确技能身份无效'; return None
+            row,row_state,resolve_note=runtime_dispatch_context(actions,row,state)
+            state=row_state
+            sid=row.get('spellID')
             allowed,reason=evaluate_row(row,state)
             if allowed is False: continue
             if allowed is not True: self.reason='条目 %s（技能 ID %s）：%s' % (index,sid,reason); return None
@@ -385,6 +389,7 @@ class SingleAttempt:
             if target_note:
                 pass_notes.append(target_note)
             if identity_note: pass_notes.append(identity_note)
+            if resolve_note: pass_notes.append(resolve_note)
             if pass_notes:
                 pass_category=('未知资格按约束放行'
                                if passed_unknown or '未知' in target_note

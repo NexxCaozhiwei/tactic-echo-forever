@@ -9,8 +9,22 @@ import time
 
 from preemption_controller import read_lifecycle
 
-TAIL_LEAD = 0.5          # 原版 TimingWindow 上限：不公开客户端 CVar 时取保守上限
+TAIL_LEAD = 0.2          # 预派发默认提前量；本机设置允许 0.1-0.5 秒、步进 0.1
+TAIL_LEAD_MIN = 0.1
+TAIL_LEAD_MAX = 0.5
 TAIL_SERIAL_MAX = 4096   # 与抢占停止宏一致的会话控制容量
+
+
+def normalize_lead(value):
+    """只接受设置页给出的离散提前量；非法值退回默认值。"""
+    if type(value) not in (int, float) or not math.isfinite(value):
+        return TAIL_LEAD
+    rounded = round(float(value), 1)
+    if rounded < TAIL_LEAD_MIN or rounded > TAIL_LEAD_MAX:
+        return TAIL_LEAD
+    if abs(rounded - float(value)) > 1e-9:
+        return TAIL_LEAD
+    return rounded
 
 
 @dataclass(frozen=True)
@@ -32,8 +46,13 @@ class CastTailController:
     """同一原施法至多采纳一次尾部候选；未知、冲突、过期一律阻断。"""
     def __init__(self, clock=time.monotonic, lead=TAIL_LEAD):
         self.clock = clock
-        self.lead = lead if type(lead) in (int, float) and math.isfinite(lead) and 0 < lead <= TAIL_LEAD else TAIL_LEAD
+        self.lead = normalize_lead(lead)
         self.reset_session()
+
+    def set_lead(self, lead):
+        """软件设置保存后热更新提前量；不影响已建立的会话代次。"""
+        self.lead = normalize_lead(lead)
+        return self.lead
 
     def reset_session(self):
         self.serial = 0
@@ -60,8 +79,10 @@ class CastTailController:
         if self.serial >= TAIL_SERIAL_MAX:
             self.last_reason = '控制编号已达上限，需重载'
             return None
+        # 同技能连续施法属于合法客户端排队场景：寒冰箭接寒冰箭也必须提前发键。
+        # 只拒绝明确的保护技能；同一原施法仍由 queued_guid 保证最多采纳一次。
         if type(candidate_spell) is not int or candidate_spell <= 0 \
-                or candidate_spell == cast.spell_id or candidate_spell in (5019, 6603, 75):
+                or candidate_spell in (5019, 6603, 75):
             self.last_reason = '没有可尾部派发的候选技能'
             return None
         if not isinstance(candidate_row, dict) or candidate_row.get('spellID') != candidate_spell:

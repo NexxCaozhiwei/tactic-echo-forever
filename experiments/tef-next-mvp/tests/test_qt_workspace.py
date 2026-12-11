@@ -1873,11 +1873,28 @@ def test_inspector_controls_remain_separate_when_advanced_open(app,tmp_path):
     w=Workbench(tmp_path,observe=False); w.resize(1180,800); w.show()
     w.class_box.setCurrentIndex(w.class_box.findData('MAGE'))
     w.add_skill(116,None); w.advanced_toggle.setChecked(True); app.processEvents()
-    controls=(w.target,w.trigger,w.cd,w.group_name,w.group_rounds,w.advanced_toggle,w.scope)
+    # 策略属性基础表单已并入「高级设置」折叠区：按钮在上，表单字段与高级字段依次在其下。
+    controls=(w.advanced_toggle,w.target,w.trigger,w.cd,w.group_name,w.group_rounds,w.scope)
     positions=[control.mapToGlobal(control.rect().topLeft()).y() for control in controls]
     assert positions==sorted(positions)
     for previous,current in zip(controls,controls[1:]):
         assert previous.mapToGlobal(previous.rect().bottomLeft()).y()<current.mapToGlobal(current.rect().topLeft()).y()
+    w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
+
+def test_strategy_properties_fold_into_advanced_settings(app,tmp_path):
+    """策略属性表单默认收起在「高级设置」内；按钮改名与策略树标题仅为呈现层，不破坏字段语义。"""
+    w=Workbench(tmp_path,observe=False); w.resize(1180,800); w.show()
+    assert w.advanced_toggle.text()=='高级设置'
+    assert not w.advanced_area.isVisible() and not w.target.isVisible()
+    w.advanced_toggle.setChecked(True); app.processEvents()
+    assert w.advanced_area.isVisible() and w.target.isVisible() and w.group_name.isVisible()
+    w.advanced_toggle.setChecked(False); app.processEvents()
+    assert not w.advanced_area.isVisible() and not w.target.isVisible()
+    # 策略条件树保留常驻，并有明确标题与空白提示，避免被误认为无意义空白块。
+    from PySide6.QtWidgets import QLabel
+    assert w.strategy_tree.isVisible()
+    labels=[label.text() for label in w.findChildren(QLabel)]
+    assert '策略条件列表' in labels and any('尚未添加条件' in text for text in labels)
     w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
 
 def test_new_apl_plan_copy_select_clear_and_undo(app,tmp_path,monkeypatch):
@@ -2281,7 +2298,7 @@ def test_arcane_stack_probe_reads_bits_and_logs_only_on_change(app,tmp_path):
 
 
 def test_qt_priority_prepares_cast_tail_then_dispatches_after_receipt(app,tmp_path):
-    """读条尾窗先封存候选，上一条精确终态结清后才真正发键。"""
+    """读条尾窗提前发下一跳键，当前施法终态结清后由预派发尝试接管在途回执。"""
     import copy,time
     from types import SimpleNamespace
     from receipt_matcher import Attempt, ReceiptMatcher
@@ -2348,8 +2365,10 @@ def test_qt_priority_prepares_cast_tail_then_dispatches_after_receipt(app,tmp_pa
     w.priority_owned_cast={'spellID':133,'token':71,'session':3}
     w.observer.latest=('OBSERVING','ok',fields)
     w.tick_priority(fields,fields['动作目录'])
-    assert w.priority_tail_intent is not None and w.cast_tail.serial==1
-    assert protection.dispatcher.sent==[] and '读条尾部' in w.priority_status.text()
+    assert w.cast_tail.serial==1 and w.priority_tail_intent is None
+    assert w.predispatch is not None and len(protection.dispatcher.sent)==1
+    assert '提前发出' in w.priority_status.text()
+    issued_request=w.predispatch['request_id']
     ended=copy.deepcopy(fields); ended['施法']=0
     ended['生命周期观察']['当前施法']={'kind':'idle','spellID':None,'startMS':None,'endMS':None,'quality':'PUBLIC'}
     stamp2=time.monotonic(); ended['采集帧身份'].update(tick=42,observed_at=stamp2); ended['观察帧时间']=stamp2
@@ -2359,10 +2378,12 @@ def test_qt_priority_prepares_cast_tail_then_dispatches_after_receipt(app,tmp_pa
     w.observer.latest=('OBSERVING','ok',ended)
     w.tick_priority(ended,ended['动作目录'])
     assert w.maintenance_journal.resolved==['SUCCEEDED']
-    w.priority_retry_at=0
-    w.tick_priority(ended,ended['动作目录'])
-    assert len(protection.dispatcher.sent)==1, w.priority_status.text()
+    assert w.predispatch is None and w.priority_request_id==issued_request
     assert w.priority_run.phase=='LOCKED' and w.priority_input_sent
+    w.priority_retry_at=0
+    sent_after_promotion=len(protection.dispatcher.sent)
+    w.tick_priority(ended,ended['动作目录'])
+    assert len(protection.dispatcher.sent)==sent_after_promotion, w.priority_status.text()
     w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
 
 
@@ -2476,4 +2497,37 @@ def test_qt_auto_attack_hud_uses_live_mainhand_icon(app,tmp_path):
     w.sync_hud()
     assert not any(c[0]=='icon_file' for c in w.assets.calls)
     w.close()
+
+def test_plan_toolbar_is_compact_and_semantic(app,tmp_path):
+    from PySide6.QtWidgets import QPushButton, QSizePolicy, QLabel
+    w=Workbench(tmp_path,observe=False)
+    buttons={button.text():button for button in w.findChildren(QPushButton)}
+    select=buttons['设为选用方案']; clear=buttons['清空方案']; remove=buttons['删除技能']
+    assert select.objectName()=='primary' and '选用' in select.toolTip() and '启用' in select.toolTip()
+    assert clear.objectName()=='danger-outline' and remove.objectName()=='danger-outline'
+    for name in ('重命名方案','启用 / 停用方案','设为选用方案','复制到其他方案','清空方案',
+                 '添加技能 ID','以选中技能新建组','复制技能','删除技能','上移','下移'):
+        policy=buttons[name].sizePolicy()
+        assert policy.horizontalPolicy()==QSizePolicy.Policy.Fixed
+        assert policy.verticalPolicy()==QSizePolicy.Policy.Fixed
+    muted=[label.text() for label in w.findChildren(QLabel) if label.objectName()=='muted']
+    assert '方案' in muted and '技能' in muted
+    w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
+
+def test_select_active_plan_also_enables_disabled_plan(app,tmp_path,monkeypatch):
+    from PySide6.QtWidgets import QInputDialog,QMessageBox
+    w=Workbench(tmp_path,observe=False)
+    w.class_box.setCurrentIndex(w.class_box.findData('MAGE'))
+    w.add_skill(116,None)
+    monkeypatch.setattr(QInputDialog,'getItem',lambda *a,**k:('方案二',True))
+    monkeypatch.setattr(QMessageBox,'question',lambda *a,**k:QMessageBox.StandardButton.Yes)
+    w.copy_plan()
+    index=next(i for i,p in enumerate(w.plans) if p[:3]==('优先级推荐','MAGE:base','multi'))
+    w.plan_tree.setCurrentIndex(w.plan_model.index(index,0))
+    # 复制出的 multi 方案默认未启用，选用时应当同时启用。
+    assert w.workspace.data.get('enabledPlans',{}).get('apl',{}).get('multi',False) is False
+    w.select_active_plan()
+    assert w.workspace.data['enabledPlans']['apl']['multi'] is True
+    assert w.workspace.data['selectedPlans']['apl']=='multi'
+    w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
 

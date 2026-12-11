@@ -97,3 +97,42 @@ def dispatch_game_gate(control, fields):
     if control.get('mode') == 'auto' and (not isinstance(fields, dict) or fields.get('战斗') != 1):
         return '阻断：自动模式需要公开战斗状态'
     return '已放行；普通派发仅在采集对应的魔兽窗口为前台时发键'
+
+
+# ---------------------------------------------------------------------------
+# 本机运行模式（TEK QT 侧权威）
+#
+# 游戏端门禁常开后，intent/gate/mode 退化为静态许可，不再表达"什么时候跑"。
+# 下面的纯函数只判断本机编排策略，不读游戏端控制区、不写任何状态。
+# ---------------------------------------------------------------------------
+DISPATCH_MODES = ('manual', 'auto', 'semi', 'stop')
+MODE_LABELS = {'manual': '手动启停', 'auto': '自动启动', 'semi': '半自动', 'stop': '停止'}
+
+
+def dispatch_mode_gate(mode, semi_key=None):
+    """返回 (本机模式是否放行, 说明)。只判断模式本身的可用性。"""
+    if mode not in DISPATCH_MODES:
+        return False, '未知：本机运行模式无效'
+    if mode == 'stop':
+        return False, '停止模式：不发起派发'
+    if mode == 'semi' and not isinstance(semi_key, str):
+        return False, '半自动模式：请先设置实体触发键'
+    return True, MODE_LABELS.get(mode, mode) + '：本机模式放行'
+
+
+def dispatch_mode_auto_action(mode, combat, active, ready, paused):
+    """自动模式的每帧动作：返回 (start / pause / none, 说明)。
+
+    paused 表示本场战斗中用户手动暂停过；脱战即清除，下一场战斗重新自动启动。
+    """
+    if mode != 'auto':
+        return 'none', ''
+    if combat != 1:
+        return ('pause', '自动模式：脱战暂停') if active else ('none', '自动模式：等待进入战斗')
+    if paused:
+        return 'none', '自动模式：本场战斗已手动暂停'
+    if active:
+        return 'none', '自动模式：运行中'
+    if not ready:
+        return 'none', '自动模式：本地就绪不足'
+    return 'start', '自动模式：进战斗且本地就绪'

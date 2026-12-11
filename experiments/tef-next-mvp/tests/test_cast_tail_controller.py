@@ -49,10 +49,19 @@ def test_same_origin_adopts_only_one_tail_candidate():
     assert c.tick(fields(end_ms=10600), **BASE) is not None
 
 
+def test_tail_allows_same_spell_continuous_queue():
+    c = CastTailController()
+    decision = c.tick(fields(end_ms=10600), **dict(BASE, candidate_spell=133,
+        candidate_row={'spellID': 133}))
+    assert decision is not None
+    assert decision.origin_spell == 133 and decision.candidate_spell == 133
+
+
 def test_tail_rejects_candidate_identity_and_trigger_mismatch():
     c = CastTailController()
     assert c.tick(fields(end_ms=10600), **dict(BASE, dispatched_guid=None)) is None
-    assert c.tick(fields(end_ms=10600), **dict(BASE, candidate_spell=133)) is None
+    assert c.tick(fields(end_ms=10600), **dict(BASE, candidate_spell=133,
+        candidate_row={'spellID': 143})) is None
     assert c.tick(fields(end_ms=10600), **dict(BASE,
         candidate_row={'spellID': 143, 'behavior': {'trigger': 'edge'}})) is None
     assert c.tick(fields(end_ms=10600), **dict(BASE,

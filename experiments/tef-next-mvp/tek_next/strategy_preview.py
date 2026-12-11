@@ -123,6 +123,182 @@ def select_direct_spell_action(actions, spell_id):
     return None,'精确技能存在，但没有可用绑定'
 
 
+def resolve_runtime_spell_id(actions, row, catalog=None):
+    """把方案条目声明的 spellID 解析成动作栏当前 spellID（运行时身份解析，不改方案）。
+
+    技能升级后游戏把动作栏该技能的 spellID 换成新等级 ID，而方案（含用户 APL）
+    里存的仍是旧 ID；所有资格字典、策略条件与精确派发都按 spellID 索引，旧 ID
+    在每一环都会落空。本函数以「技能名」为稳定锚点：只要声明 ID 在动作栏仍有
+    精确身份就原样返回（原行为零回归）；否则用技能名在当前动作栏里找
+    已学、主动（非被动）、有可用绑定、且技能名唯一的法术，返回它的当前 ID。
+
+    技能名来源优先级：条目自身 name → 持久化 spell_name_catalog 反查旧 ID。
+    APL 导入的方案条目往往没有 name，旧 ID 又已离开动作栏，必须靠历史名字目录
+    才能反查到名字（等价原版 C_Spell.GetSpellInfo 的离线持久化替代）。
+
+    返回 (runtime_id, note)：
+    - runtime_id 是下游派发链真正使用的 spellID；找不到可靠替代时原样返回声明 ID，
+      保持原有失败语义，绝不猜测身份。
+    - note 为诊断说明（含旧→新映射）或 None。
+    纯函数：不改 row、不访问 Qt、不触发输入；catalog 为只读依赖，缺省惰性取常驻单例。
+    """
+    declared = row.get('spellID') if isinstance(row, dict) else None
+    if type(declared) is not int or declared <= 0:
+        return declared, None
+    action_list = actions if isinstance(actions, list) else []
+    # 精确身份仍在动作栏（不论绑定）：交给原链路判断，行为完全不变。
+    if any(isinstance(a, dict) and a.get('id') == declared
+           and a.get('kind') in ('spell', 'macro') for a in action_list):
+        return declared, None
+    name = row.get('name') if isinstance(row, dict) else None
+    if not isinstance(name, str) or not name or name == '名称未知':
+        if catalog is None:
+            from spell_name_catalog import get_catalog
+            catalog = get_catalog()
+        name = catalog.name_of(declared) if catalog is not None else None
+    if not isinstance(name, str) or not name or name == '名称未知':
+        return declared, None
+    resolved = set()
+    for action in action_list:
+        if not isinstance(action, dict) or action.get('kind') != 'spell':
+            continue
+        if action.get('name') != name or action.get('learned') is not True:
+            continue
+        if action.get('passive') is True:
+            continue
+        token = action.get('key')
+        if type(token) is not int or token <= 0 or not binding_from_token(token):
+            continue
+        sid = action.get('id')
+        if type(sid) is int and sid > 0:
+            resolved.add(sid)
+    # 技能名唯一且指向同一个新 ID 才采用；多义或无候选一律不猜测。
+    if len(resolved) == 1:
+        current = next(iter(resolved))
+        if current != declared:
+            return current, '技能名锚点解析：%s → %s（技能名「%s」）' % (declared, current, name)
+    return declared, None
+
+
+_MIRROR_QUALIFICATION_FIELDS = ('usable', 'power_ok', 'in_range', 'range_eligibility',
+                                'target_profile', 'effect_relation', 'self_effect_only',
+                                'passive', 'learned', 'cooldown_active',
+                                'loss_control_clear', 'succeeded')
+
+
+def mirror_state_for_runtime_id(state, declared, current):
+    """把声明 spellID 名下的状态项镜像到当前 spellID 键（纯函数，不改入参）。
+
+    资格字典按动作栏当前 ID 建立，策略条件却按方案声明 ID 查询；技能升级后
+    声明 ID 在这些字典里不存在。把声明 ID 的值复制到当前 ID 键（仅当当前键
+    缺失），使运行时 row（spellID 已换成当前 ID）能在同一份状态里读到原本按
+    声明 ID 记录的值，包括人工内置 CD 的 (sid, threshold) 复合键。
+    """
+    if (not isinstance(state, dict) or type(declared) is not int
+            or type(current) is not int or declared == current):
+        return state
+    mirrored = dict(state)
+    for field in _MIRROR_QUALIFICATION_FIELDS:
+        table = mirrored.get(field)
+        if isinstance(table, dict) and declared in table and current not in table:
+            updated = dict(table)
+            updated[current] = table[declared]
+            mirrored[field] = updated
+    readiness = mirrored.get('internal_cooldown_ready')
+    if isinstance(readiness, dict):
+        additions = {}
+        for key, value in readiness.items():
+            if (isinstance(key, tuple) and len(key) == 2 and key[0] == declared
+                    and (current, key[1]) not in readiness):
+                additions[(current, key[1])] = value
+        if additions:
+            updated = dict(readiness)
+            updated.update(additions)
+            mirrored['internal_cooldown_ready'] = updated
+    return mirrored
+
+
+def runtime_dispatch_context(actions, row, state, catalog=None):
+    """运行时身份解析的统一入口：返回 (运行时 row, 运行时 state, 解析说明)。
+
+    仅当声明 spellID 在动作栏缺失且技能名锚点唯一命中当前 ID 时，构造一份
+    spellID 已替换的 row 副本并镜像状态；否则原样返回。方案/APL 数据不受影响，
+    所有改动只作用于本次求值。catalog 为持久化名字目录，缺省惰性取常驻单例。
+    """
+    declared = row.get('spellID') if isinstance(row, dict) else None
+    current, note = resolve_runtime_spell_id(actions, row, catalog)
+    if (not isinstance(row, dict) or type(declared) is not int or current == declared):
+        return row, state, note
+    runtime_row = dict(row)
+    runtime_row['spellID'] = current
+    return runtime_row, mirror_state_for_runtime_id(state, declared, current), note
+
+
+def plan_bar_rank_preview(rows, actions, catalog=None):
+    """手动校准检测：返回可替换项，语义对齐原版 DetectPlanBarRanks。
+
+    每项为 {'path': (外层序号, 组内序号或 None), 'old', 'new', 'name'}。
+    对每个声明 spellID：精确身份仍在动作栏则跳过；否则从条目 name 或持久化目录
+    反查技能名，在当前动作栏找已学、主动、有绑定、同名的唯一技能。多义、未知、
+    无候选一律跳过（保守，不改错）。rows 可为 dict(index->row) 或 list[row]。
+    """
+    if catalog is None:
+        from spell_name_catalog import get_catalog
+        catalog = get_catalog()
+    action_list = actions if isinstance(actions, list) else []
+    changes = []
+
+    def resolve(declared, name):
+        if any(isinstance(a, dict) and a.get('id') == declared
+               and a.get('kind') in ('spell', 'macro') for a in action_list):
+            return None
+        if (not isinstance(name, str) or not name or name == '名称未知') and catalog is not None:
+            name = catalog.name_of(declared)
+        if not isinstance(name, str) or not name or name == '名称未知':
+            return None
+        resolved = set()
+        for action in action_list:
+            if (not isinstance(action, dict) or action.get('kind') != 'spell'
+                    or action.get('name') != name or action.get('learned') is not True
+                    or action.get('passive') is True):
+                continue
+            token = action.get('key')
+            if type(token) is not int or token <= 0 or not binding_from_token(token):
+                continue
+            sid = action.get('id')
+            if type(sid) is int and sid > 0:
+                resolved.add(sid)
+        if len(resolved) == 1:
+            current = next(iter(resolved))
+            if current != declared:
+                return current, name
+        return None
+
+    seq = rows.values() if isinstance(rows, dict) else (rows if isinstance(rows, list) else [])
+    for index, row in enumerate(seq, 1):
+        if not isinstance(row, dict):
+            continue
+        declared = row.get('spellID')
+        if type(declared) is int and declared > 0:
+            result = resolve(declared, row.get('name'))
+            if result:
+                current, name = result
+                changes.append({'path': (index, None), 'old': declared, 'new': current, 'name': name})
+        group = row.get('group')
+        if isinstance(group, dict) and isinstance(group.get('steps'), dict):
+            for step_index, step in enumerate(group['steps'].values(), 1):
+                if not isinstance(step, dict):
+                    continue
+                sid = step.get('spellID')
+                if type(sid) is int and sid > 0:
+                    result = resolve(sid, step.get('name'))
+                    if result:
+                        current, name = result
+                        changes.append({'path': (index, step_index), 'old': sid,
+                                        'new': current, 'name': name})
+    return changes
+
+
 def action_key_conflicts(actions, selected):
     """同键的重复同技能身份不算冲突；不同或未知动作身份仍阻断。"""
     if not isinstance(selected,dict) or type(selected.get('key')) is not int:
