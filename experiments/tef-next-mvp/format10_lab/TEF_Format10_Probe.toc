@@ -18,6 +18,7 @@ Environment.lua
 Format10Environment.lua
 Config.lua
 ObservationValidator.lua
+AuraTypeDetect.lua
 ProfileManager.lua
 ObservationManager.lua
 CharacterProfile.lua

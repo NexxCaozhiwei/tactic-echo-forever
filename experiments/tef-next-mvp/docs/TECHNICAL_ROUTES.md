@@ -445,6 +445,10 @@ Qt复用原版三种布局与职业图集裁切，消费已有候选快照，不
 
 A 路线在游戏内 TEFN 侧新增 `AuraTypeProbe.detect()`，用公开 `isHelpful` 探测光环类型回填观察条目的 filter（PUBLIC 来源、仅用于配置录入，不改运行时 NATIVE_VISUAL 标签）；提供 `obs probe` 命令与编辑器"探测类型"按钮。TEK QT 侧无需改动：`auraPresence` 条件本就不含 filter，聚合层已能消费统一后的 HELPFUL/HARMFUL。详见[通用光环层数设计](UNIVERSAL_AURA_STACKS_DESIGN_2026-12-10.md)。
 
+## 2026-12-11 主线光环类型自动探测与奥术冲击不派发诊断
+
+诊断结论：奥术冲击(1239700)与奥术飞弹(10212)不派发是因其光环条件观察的 400573 四条阈值 filter 混杂（1=HARMFUL、2/3/4=HELPFUL）被聚合层判 UNKNOWN，优先级遇到 UNKNOWN 停等。按用户选定方案把探测能力落到主线 `format10_lab`：新增 `AuraTypeDetect.lua`（导出名仍为 `lab.AuraTypeProbe`），含公开 `isHelpful` 三态探测 `detect()` 与只改配置草稿的批量统一 `unifyFilter()`；观察配置面板加「自动探测类型」按钮，探测成功后统一该 spellID 全部阈值 filter 到草稿，仍需暂存并保存。探测值属 PUBLIC、仅配置录入，不写运行时标签。插件已部署游戏目录并构建新 QT 候选，全量回归 2128 通过；实机需 `/reload` 后探测并验证派发。详见[当前状态](CURRENT_STATUS.md)。
+
 ## 2026-12-10 实验文档审计与分层清理
 
 静态审计发现冷却策略、策略校验、AP 取数等修复项，结论见[实验项目专项审计](EXPERIMENT_AUDIT_2026-12-10.md)。QT 工作台 WorkBuddy 风格 UI 改造出稿并确认 9pt 基准，暂不施工，见[UI 改造设计](QT_UI_WORKBUDDY_REDESIGN_2026-12-10.md)。同日对文档做分层清理：临时探针文档验证后删除（结论并入当前状态）、过时的 Stage41"唯一入口"文档归档并加历史声明、Format 9 历史文档统一加顶部标注；明细见[文档审计与清理记录](DOCUMENT_AUDIT_CLEANUP_2026-12-10.md)。

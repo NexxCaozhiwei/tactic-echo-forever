@@ -578,6 +578,37 @@ local function stage()
  status(identityNotice or "条目已暂存；点击“保存当前角色”后才会生效。")
  return true
 end
+-- 自动探测当前光环条目的类型并统一同一 spellID 的所有阈值 filter。
+-- 探测值来自公开 isHelpful（PUBLIC），只写入配置草稿，不改运行时观察/来源标签；
+-- 结果仍需用户显式暂存并保存才生效。探测失败或身份不符时保持原配置不变。
+local function probeAndUnify(spellOverride)
+ if not lab.AuraTypeProbe or type(lab.AuraTypeProbe.detect)~="function"
+  or type(lab.AuraTypeProbe.unifyFilter)~="function" then
+  status("类型探测模块不可用；配置未改动。"); return
+ end
+ local spell,ok
+ if spellOverride~=nil then
+  spell=spellOverride; ok=(type(spell)=="number" and spell==spell and spell>=1 and spell%1==0)
+ else
+  spell,ok=integerText("id",false,1,16777215)
+ end
+ if not ok then status("请先填写有效法术 ID 再探测类型；配置未改动。"); return end
+ local filter,why=lab.AuraTypeProbe.detect(spell)
+ if not filter then
+  status("类型探测未确定："..(why or "不可确认").."；配置未改动。"); return
+ end
+ local d,drawWhy=getDraft(); if not d then status(drawWhy); return end
+ local clean,count=lab.AuraTypeProbe.unifyFilter(d.profile,spell,filter)
+ if not clean then status("统一类型失败："..tostring(count).."；配置未改动。"); return end
+ d.profile=clean; d.dirty=true
+ P.filter=filter
+ window.auraForm.filter:SetText("类型："..(filter=="HELPFUL" and "增益" or "减益"))
+ refresh()
+ status("已公开探测到法术 "..spell.." 为"..(filter=="HELPFUL" and "增益" or "减益")
+   .."，统一 "..tostring(count).." 条观察；仍需暂存并保存当前角色。")
+ return count,filter
+end
+P.probeAndUnify=probeAndUnify
 local function selectKind(value)
  if not navigationAllowed() then return end
  kind=value; activePage=value; page=1; selected=nil; fieldsFor(nil); refresh()
@@ -773,6 +804,7 @@ local function build()
  field(auraForm,"aura",24,-12,"法术 ID","id",216); field(auraForm,"aura",264,-12,"层数阈值（空＝只判断存在）","threshold",216); field(auraForm,"aura",504,-12,"优先级（1～100）","priority",216)
  auraForm.unit=makeButton(auraForm,"单位：自身",24,-70,128,28,function() P.unit=P.unit=="player" and "target" or P.unit=="target" and "player" or "player"; auraForm.unit:SetText("单位："..(P.unit=="player" and "自身" or "目标")); pending=true; status("字段有未暂存修改；请暂存条目后再切换。") end)
  auraForm.filter=makeButton(auraForm,"类型：增益",160,-70,128,28,function() P.filter=P.filter=="HELPFUL" and "HARMFUL" or P.filter=="HARMFUL" and "HELPFUL" or "HELPFUL"; auraForm.filter:SetText("类型："..(P.filter=="HELPFUL" and "增益" or "减益")); pending=true; status("字段有未暂存修改；请暂存条目后再切换。") end)
+ auraForm.probe=makeButton(auraForm,"自动探测类型",440,-70,148,28,probeAndUnify)
  field(cdmForm,"cdm",24,-12,"CDM 提示框里的 SpellID","spellID",216); field(cdmForm,"cdm",264,-12,"优先级（1～100）","priority",216)
  cdmForm.identity=makeLabel(cdmForm,"填写 CDM 提示框里的 SpellID，或打开目录选择；系统会自动识别类别和冷却 ID。",24,-64,712)
  fields.cdm.spellID:SetScript("OnTextChanged",function(_,user)
