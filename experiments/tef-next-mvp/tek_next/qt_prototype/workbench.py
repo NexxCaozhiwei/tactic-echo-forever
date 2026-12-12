@@ -2851,8 +2851,16 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 input_outcome=self.priority_run.input_outcome,
                 input_call_started=self.priority_run.external_call_started,
                 **self.priority_receipt.diagnostic_fields(),
-                note='输入接口调用后结果未知或回执无法确认；停止运行，不自动重发')
-        status='回执未确认（'+str(reason)+'）；已暂停且不重发，运行进度保留；请核查日志后解除锁定'
+                note='回执未知独立留证：不认定成功、不锁游标、不要求人工核查；下一帧按公开状态重评')
+        # 实验口径（全部自动继续）：回执未知/无法归因属于“问题”，只记录、不暂停。
+        # 列表与技能组的游标不锁死——技能若已生效，效果会在冷却/施法/资源等公开状态里
+        # 体现，下一帧按实时条件重新评估自然推进；未生效则重试，无需用户核查或解除锁定。
+        # 走统一的“问题后继续”机制，不覆盖它设定的重试时间。
+        continue_reason='回执未确认：'+str(reason)
+        if self._problem_pause_suppressed(continue_reason):
+            self._continue_after_dispatch_problem(continue_reason)
+            return True
+        status='回执未确认（'+str(reason)+'）；已暂停且不重发，运行进度保留'
         self.pause_priority('输入结果未知；待人工核查')
         # 停止新的输入，但保留 PENDING 匹配器的只读监听资格。
         self.priority_input_sent=(self.priority_receipt.state=='PENDING')

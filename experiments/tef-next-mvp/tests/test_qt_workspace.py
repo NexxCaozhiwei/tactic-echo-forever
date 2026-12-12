@@ -2789,3 +2789,34 @@ def test_pending_banner_hidden_and_neutral_label_under_continue_on_problem(app,t
     assert '核查' not in w.dispatch_toggle.toolTip()
     assert '人工核查' not in w.dispatch_readiness.text()
     w.close()
+
+
+def test_sequence_unknown_receipt_never_locks_cursor(app,tmp_path):
+    """默认全部自动继续：序列回执未知只留证、不锁游标、下轮重评、不要求核查。"""
+    from maintenance_journal import PendingJournal
+    from list_loop import ListLoopRun
+    class Audit:
+        error=None; stopped=False
+        def __init__(self): self.events=[]
+        def write(self,name,**data): self.events.append((name,data)); return True
+    w=Workbench(tmp_path,observe=False)
+    w.app_settings['continue_dispatch_on_problem']=True
+    w.dispatch_kind='sequence'
+    w.maintenance_journal=PendingJournal(tmp_path/'pending.json')
+    w.priority_audit=Audit()
+    rows={1:{'spellID':10157,'repeatCount':1,'usagePolicy':'always'}}
+    runner=ListLoopRun(); assert runner.arm(rows,'none')
+    w.sequence_run=runner
+    w.priority_active=True; w.priority_config=('MAGE','single',rows)
+    w.priority_run.phase='LOCKED'; w.priority_run.attempted=True
+    w.priority_run.external_call_started=True
+    w.priority_run.attempted_spell_id=10157; w.priority_run.attempted_row_index=1
+    w.priority_input_sent=True
+    result=w.retry_unconfirmed_dispatch('回执无法归因')
+    assert result is True
+    assert w.priority_active
+    assert runner.phase=='ARMED'
+    assert w.priority_retry_at is not None
+    assert '核查' not in w.sequence_status.text()
+    assert any(name=='list_problem_continued' for name,_ in w.priority_audit.events)
+    w.close()
