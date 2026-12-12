@@ -17,6 +17,7 @@ from strategy_preview import (action_key_conflicts, action_public_state, public_
 from trigger_policy import TriggerPolicyState
 from qualification_policy import unknown_qualification_passes, target_mode_decision, cooldown_qualification_passes
 from skill_eligibility import unit_range_eligibility
+from condition_capabilities import is_mode_value_supported
 
 
 class ListLoopRun:
@@ -293,7 +294,13 @@ class ListLoopRun:
             "distanceValue": None, "cdmKind": "none", "cdmState": "active",
             "cdmSpellID": None,
         }
-        return all(row.get(key, default) == default for key, default in defaults.items())
+        # cdmKind=none 时 cdmState/cdmSpellID 不参与任何求值，是配置标准化写入的死字段。
+        # 旧值（如 inactive）不应再把条目判成"尚未迁移"，否则技能组入口被误挡。
+        base = dict(defaults)
+        if row.get("cdmKind", "none") == "none":
+            base.pop("cdmState", None)
+            base.pop("cdmSpellID", None)
+        return all(row.get(key, default) == default for key, default in base.items())
 
     @staticmethod
     def _behavior_ready(row):
@@ -307,12 +314,14 @@ class ListLoopRun:
         if (trigger not in ("continuous", "edge", "combat")
                 or scope not in ("entry", "spell")
                 or (trigger == "edge" and scope != "entry")
-                or (row.get("group") is not None and scope != "entry")
-                or behavior.get("emergency", False) is not False
-                or behavior.get("preempt", False) is not False
-                or behavior.get("preemptChannel", False) is not False
-                or behavior.get("after", "resume") != "resume"):
-            return False, "每目标、每战斗、抢占或紧急策略尚未迁移"
+                or (row.get("group") is not None and scope != "entry")):
+            return False, "触发字段取值未知"
+        # 高级行为字段统一问能力表（list 口径），与优先级主线、UI 能力声明共用事实来源；
+        # 抢占/紧急由 Workbench 生命周期链消费，带这些字段的行本身仍是合法候选。
+        for field in ("preempt", "preemptChannel", "emergency", "after"):
+            value = behavior.get(field, False if field != "after" else "resume")
+            if not is_mode_value_supported(field, value, "list"):
+                return False, field + " 的取值超出 list 入口已支持范围"
         return True, ""
 
     @staticmethod
