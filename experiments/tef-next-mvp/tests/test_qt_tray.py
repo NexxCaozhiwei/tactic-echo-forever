@@ -28,9 +28,10 @@ def window(tmp_path):
 def test_x_keeps_draft_observation_and_intent_in_background(window,monkeypatch):
     w=window;w.show();w.tray_controller=WorkbenchTray(w,factory=FakeTray,available=True)
     w.priority_active=True;w.workspace.data['unsaved_test']='未保存草稿'
-    monkeypatch.setattr(w,'guard',lambda:(_ for _ in ()).throw(AssertionError('缩托盘不应触发退出保存')))
+    monkeypatch.setattr(w,'guard',lambda:(_ for _ in ()).throw(AssertionError('最小化到任务栏不应触发退出保存')))
     timer_running=w.timer.isActive()
-    assert not w.close() and not w.isVisible() and w.tray_controller.icon.visible
+    # 默认留在任务栏（最小化窗口），不缩进托盘隐藏区；后台观察和草稿继续保留。
+    assert not w.close() and w.isMinimized() and w.tray_controller.icon.visible
     assert w.priority_active and w.timer.isActive()==timer_running and w.workspace.data['unsaved_test']=='未保存草稿'
     w.tray_controller.icon.activated.emit(QSystemTrayIcon.ActivationReason.DoubleClick)
     assert w.isVisible() and not w.isMinimized()

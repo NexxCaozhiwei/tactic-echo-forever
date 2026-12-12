@@ -1,5 +1,6 @@
 """Qt 工作台迁移候选：配置草稿及公开 Format 10 观察。"""
 import copy
+import json
 import math
 import queue
 import time
@@ -75,12 +76,14 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.issue_collector=IssueCollector(self.root/'issues'/'issues-v1.json')
         self.app_settings_store=AppSettingsStore(self.root/'app-settings.json'); self.app_settings=self.app_settings_store.load()
         self.current_class=None; self.historical_class=None; self.browse='自动'; self.plans=[]; self.selected=None; self.actions=[]; self.action_signature=None; self.history=[]; self.future=[]; self.latest_fields=None
-        # 本机运行模式（游戏端门禁已旁路）：manual/auto/semi/stop 全部由 QT 决定何时编排。
-        self.dispatch_mode='manual'; self.dispatch_semi_key=None
+        # 本机运行模式（游戏端门禁已旁路）：auto/semi/manual/stop 全部由 QT 决定何时编排。
+        self.dispatch_mode='auto'; self.dispatch_semi_key=None
         self.auto_paused=False; self.auto_last_combat=None
         # HUD 左键本地开门轮次与右键单发：纯本地语义，不写游戏端门禁。
-        self.hud_gate_round=None; self.hud_single_shot=False
+        self.hud_gate_round=None; self.hud_single_shot=False; self.hud_gate_standby=False
         self._spell_name_dirty=False
+        # 启动后只做一次：首帧动作栏可用时自动校准并保存工作区。
+        self._startup_workspace_synced=False
         self.observation_status='DISCONNECTED'; self.observation_reason='等待观察'
         self._observation_state_class=None; self._observation_degraded_since=None; self._last_issue_observation=None
         self.protection=None; self.maintenance_run=SingleAttempt(); self.maintenance_config=None; self.maintenance_lease=None; self.maintenance_audit=None; self.maintenance_journal=PendingJournal(); self.maintenance_last_block=None
@@ -97,6 +100,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.predispatch_journal=PendingJournal(path=Path(self.maintenance_journal.path).with_name('predispatch-pending-v1.json'))
         except Exception:
             self.predispatch_journal=PendingJournal()
+        # 启动时按已有审计日志回填此前被误留证、但公开回执已经明确的记录。
+        self._reconcile_deferred_receipts()
         self.predispatch=None; self.predispatch_last_block=None
         self.priority_owned_cast=None; self.priority_preempt_followup=None; self.preemption_last_sent=None
         self.priority_tail_intent=None; self.priority_predispatch_step=None
@@ -249,12 +254,15 @@ class Workbench(ProjectTransferActions,QMainWindow):
                     self.semi_key_combo.blockSignals(True); self.semi_key_combo.setCurrentIndex(index); self.semi_key_combo.blockSignals(False)
         self.semi_key_combo.setEnabled(mode=='semi')
         if mode=='stop': self.stop_current_dispatch()
+        self.hud_gate_standby=False
         self.auto_paused=False; self.auto_last_combat=None
         self._apply_semi_key(); self.sync_dispatch_toggle()
 
     def _drive_auto_mode(self,fields,journal_pending=False):
         """自动启动模式：进战斗自动开始，脱战暂停并保留进度。"""
         if self.dispatch_mode!='auto': return
+        # HUD 右键关门／单发后的待机是显式手动意图，自动模式不得在战斗中替用户重新开门。
+        if self.hud_gate_standby: return
         combat=1 if isinstance(fields,dict) and fields.get('战斗')==1 else 0
         active=bool(self.maintenance_active or self.priority_active)
         if combat!=self.auto_last_combat:
@@ -680,6 +688,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
     def toggle_dispatch(self,enabled):
         if enabled:
             self._clear_hud_gate_round('工作台显式启动')
+            self.hud_gate_standby=False
+            if self.dispatch_mode=='auto': self.auto_paused=False
             kind=self.selected[0] if self.selected else None
             if kind=='增益与紧急': self.arm_maintenance()
             elif kind=='优先级推荐': self.arm_priority_once()
@@ -712,6 +722,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if not self.selected:
             self.statusBar().showMessage('请先选择派发方案，再使用 HUD 左键开门',4000)
             return
+        # 左键是一次新的开门轮次：撤销右键关门／单发留下的本地待机。
+        self.hud_gate_standby=False
         self.hud_single_shot=False
         fields=self.latest_fields if isinstance(self.latest_fields,dict) else {}
         combat=fields.get('战斗')
@@ -729,7 +741,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if self._hud_round_active() or self.hud_gate_round is not None:
             self._clear_hud_gate_round('HUD 右键关门')
             if self._hud_round_active(): self.toggle_dispatch(False)
-            self.statusBar().showMessage('本地派发已关门；进度与配置保留',4000)
+            self.hud_gate_standby=True
+            if self.dispatch_mode=='auto': self.auto_paused=True
+            self.statusBar().showMessage('本地派发已关门待机；右键可单发，左键重新开门',4000)
             return
         self.dispatch_single_candidate()
 
@@ -744,7 +758,13 @@ class Workbench(ProjectTransferActions,QMainWindow):
             return
         self.hud_single_shot=True
         self.arm_priority_once()
-        if not self.priority_active: self.hud_single_shot=False
+        if not self.priority_active:
+            self.hud_single_shot=False
+        else:
+            # 对齐原版 RequestHUDSkill(..., stayReady=True)：只发当前推荐一次，
+            # 随后保持关门待机；自动模式不得把这次单发续成连续派发。
+            self.hud_gate_standby=True
+            if self.dispatch_mode=='auto': self.auto_paused=True
 
     def _finish_hud_single_shot(self):
         """一次精确回执终态已落定：回到待机，不启动下一跳。"""
@@ -752,7 +772,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self._clear_hud_gate_round('HUD 单发完成')
         self.pause_priority('HUD 单发完成')
         if self.priority_audit: self.priority_audit.write('hud_single_shot_finished')
-        self.priority_status.setText('HUD 单发：当前推荐技能已完成一次尝试并回到待机')
+        self.priority_status.setText('HUD 单发：当前推荐技能已完成一次尝试并回到关门待机；左键可重新开门')
 
     def _drive_hud_gate_round(self,fields):
         """每帧推进本地开门轮次；只读取公开战斗状态，不控制游戏门禁。"""
@@ -780,6 +800,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.statusBar().showMessage('本地开门轮次：已脱战，派发回到待机',4000)
 
     def stop_current_dispatch(self):
+        self.hud_gate_standby=False
         if self.dispatch_mode=='auto': self.auto_paused=True
         if self.maintenance_active:
             self.stop_maintenance('用户结束运行意图')
@@ -885,6 +906,14 @@ class Workbench(ProjectTransferActions,QMainWindow):
         request=snapshot.get('request_id')
         if not isinstance(request,str) or not request:
             return False
+        # 本进程仍在等待精确回执的尝试不能当成遗留。自动模式脱战、手动暂停
+        # 会让运行意图变假，但单次尝试仍处在 LOCKED，回执随后仍可能到达。
+        if (request==self.priority_request_id and getattr(self.priority_run,'phase',None)=='LOCKED'
+                and self.priority_input_sent):
+            return False
+        if (request==self.maintenance_request_id and getattr(self.maintenance_run,'phase',None)=='LOCKED'
+                and self.maintenance_input_sent):
+            return False
         reason='实验口径：非运行态未知输入自动留证；不认定成功、不要求人工解锁'
         evidence={'basis':'AUTO_DEFER_NONRUNNING','snapshot':snapshot}
         try: deferred=self.maintenance_journal.defer_unconfirmed(request,reason,evidence)
@@ -893,6 +922,38 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.priority_audit.write('pending_lock_auto_deferred',request_id=request,
                 spellID=snapshot.get('spellID'),reason=reason)
         return deferred
+
+    def _reconcile_deferred_receipts(self):
+        """启动时用已有审计日志回填已能判定的公开回执，不再要求人工核查。
+
+        只消费公开终态事件里的精确回执；日志中没有终态的记录保持独立留证，
+        不推断成功、不推进策略，也不占用全局在途槽。
+        """
+        if self.app_settings.get('continue_dispatch_on_problem',True) is not True:return 0
+        settled={}
+        for folder in ('priority-audit','maintenance-audit'):
+            try:paths=sorted((self.root/folder).glob('*.jsonl'))
+            except OSError:continue
+            for path in paths:
+                try:text=path.read_text(encoding='utf-8')
+                except (OSError,UnicodeError):continue
+                for line in text.splitlines():
+                    try:event=json.loads(line)
+                    except (ValueError,TypeError):continue
+                    if not str(event.get('event','')).endswith('_attempt_resolved'):continue
+                    request=event.get('request_id');outcome=event.get('outcome');receipt=event.get('receipt')
+                    if (isinstance(request,str) and request and isinstance(receipt,dict)
+                            and outcome in ('SUCCEEDED','FAILED','NO_START_TIMEOUT')):
+                        settled.setdefault(request,(outcome,receipt))
+        resolved=0
+        for request,(outcome,receipt) in settled.items():
+            try:
+                if (self.maintenance_journal.has_deferred(request)
+                        and self.maintenance_journal.resolve_deferred(request,outcome,receipt)):
+                    resolved+=1
+            except Exception:
+                pass
+        return resolved
 
     def collect_legacy_unknown(self):
         snapshot=self.maintenance_journal.snapshot()
@@ -915,10 +976,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if not records:
             QMessageBox.information(self,'未确认输入','没有独立待核查记录');return
         choices=[str(r['spellID'])+' · '+r['request_id'] for r in records]
-        choice,ok=QInputDialog.getItem(self,'核查未确认输入','选择要标注已核查的记录；不改变实时资格，不记成功',choices,0,False)
+        choice,ok=QInputDialog.getItem(self,'诊断留证记录','这些记录仅用于诊断，不影响派发也不要求人工处理；可选择标注已阅',choices,0,False)
         if not ok:return
         record=records[choices.index(choice)]
-        if QMessageBox.question(self,'确认核查','确认将该记录标注为已核查？这只整理问题，旧结果仍未知，不增加成功次数。')!=QMessageBox.StandardButton.Yes:return
+        if QMessageBox.question(self,'标注已阅','确认将该诊断记录标注为已阅？不改变运行资格，也不认定旧结果成功。')!=QMessageBox.StandardButton.Yes:return
         log=self._session_log(self.root/'priority-audit')
         if not log.write('unconfirmed_input_reviewed',request_id=record['request_id'],spellID=record['spellID']):return
         try:acknowledged=self.maintenance_journal.acknowledge_unconfirmed(record['request_id'])
@@ -1082,9 +1143,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
         # 运行模式紧随派发按钮：游戏端门禁已旁路，何时开始/暂停全部由本机模式决定。
         self.dispatch_mode_combo=QComboBox(); self.dispatch_mode_combo.setObjectName('dispatchMode')
         self.dispatch_mode_combo.blockSignals(True)
-        for label,value in (('手动启停','manual'),('自动启动','auto'),('半自动','semi'),('停止','stop')):
+        for label,value in ((MODE_LABELS[mode],mode) for mode in DISPATCH_MODES):
             self.dispatch_mode_combo.addItem(label,value)
-        self.dispatch_mode_combo.setToolTip('手动启停：点派发按钮；自动启动：进战斗自动开始、脱战暂停；半自动：需真实按住触发键；停止：不发起派发。')
+        self.dispatch_mode_combo.setToolTip('自动启停：进战斗自动开始、脱战暂停；半自动：需真实按住触发键；手动：点派发按钮启停；停止：不发起派发。')
         self.dispatch_mode_combo.currentIndexChanged.connect(self.set_dispatch_mode)
         self.dispatch_mode_combo.blockSignals(False)
         top.addWidget(self.dispatch_mode_combo)
@@ -1205,9 +1266,12 @@ class Workbench(ProjectTransferActions,QMainWindow):
         strategy_title=QLabel('策略条件列表'); strategy_title.setObjectName('section'); rv.addWidget(strategy_title)
         strategy_hint=QLabel('选中左侧技能后在此添加／编辑条件；空白表示尚未添加条件。'); strategy_hint.setObjectName('muted'); strategy_hint.setWordWrap(True); rv.addWidget(strategy_hint)
         self.strategy_model=QStandardItemModel(self); self.strategy_tree=QTreeView(); self.strategy_tree.setModel(self.strategy_model); self.strategy_tree.setHeaderHidden(True); self.strategy_tree.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers); self.strategy_tree.setMinimumHeight(150); rv.addWidget(self.strategy_tree)
-        self.inline_area=QScrollArea(); self.inline_area.setWidgetResizable(True); self.inline_area.setMaximumHeight(220); rv.addWidget(self.inline_area)
+        # 条件编辑区利用右侧底部留白展开：控件和长说明不再被 220px 的滚动窗压扁。
+        self.inline_area=QScrollArea(); self.inline_area.setWidgetResizable(True)
+        self.inline_area.setMinimumHeight(260); self.inline_area.setMaximumHeight(380)
+        self.inline_area.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Expanding); rv.addWidget(self.inline_area,1)
         self.strategy_tree.selectionModel().currentChanged.connect(self.select_condition)
-        rv.addStretch(); right.setWidget(inspector)
+        right.setWidget(inspector)
         # 策略编辑按钮固定在滚动区下方，滚动策略列表时始终可见。
         panel=QWidget(); pv=QVBoxLayout(panel); pv.setContentsMargins(0,0,0,0); pv.setSpacing(0); pv.addWidget(right,1)
         strategy_actions=QWidget(); strategy_actions.setObjectName('strategy_actions'); av=QVBoxLayout(strategy_actions); av.setContentsMargins(8,6,8,6); av.setSpacing(6)
@@ -1404,6 +1468,66 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if catalog.save(): self._spell_name_dirty=False
         self.statusBar().showMessage('草稿未保存：已按动作栏校准 %d 项技能等级。'%len(recheck),6000)
         self.refresh_rows()
+
+    @staticmethod
+    def _apply_bar_rank_changes(rows,changes):
+        """按序号路径应用校准；路径来自 plan_bar_rank_preview 的 1 基遍历序号。"""
+        if not isinstance(rows,dict) or not changes: return 0
+        keys=list(rows.keys()); applied=0
+        for item in changes:
+            outer,inner=item.get('path',(None,None))
+            if type(outer) is not int or not 1<=outer<=len(keys): continue
+            row=rows.get(keys[outer-1])
+            if not isinstance(row,dict): continue
+            if inner is None:
+                if row.get('spellID')==item.get('old'):
+                    row['spellID']=item['new']; applied+=1
+                continue
+            group=row.get('group'); steps=group.get('steps') if isinstance(group,dict) else None
+            if not isinstance(steps,dict) or type(inner) is not int or not 1<=inner<=len(steps): continue
+            step=steps.get(list(steps.keys())[inner-1])
+            if isinstance(step,dict) and step.get('spellID')==item.get('old'):
+                step['spellID']=item['new']; applied+=1
+        return applied
+
+    def _startup_workspace_sync(self,fields):
+        """启动后首次取得有效动作栏时，保守校准全部方案并保存一次。
+
+        仅接受 plan_bar_rank_preview 的唯一、已学、主动且有绑定的同名技能候选；
+        多义、未知或精确身份仍存在的条目保持原样。未取得动作栏前不写文件。
+        """
+        if self._startup_workspace_synced: return
+        actions=fields.get('动作目录') if isinstance(fields,dict) else None
+        if not isinstance(actions,list) or not actions: return
+        self._startup_workspace_synced=True
+        if self.workspace.error or self.priority_active or self.maintenance_active:
+            self.statusBar().showMessage('启动工作区复核已跳过：工作区异常或已有派发运行。',6000)
+            return
+        try:
+            catalog=get_spell_name_catalog(); data=self.workspace.data
+            seen=set(); applied=0; plans=[]
+            if isinstance(data,dict):
+                groups=(data.get('classProfiles') or {},((data.get('apl') or {}).get('custom') or {}))
+                for group in groups:
+                    if not isinstance(group,dict): continue
+                    # 两层结构：classProfiles[职业][场景] 与 apl.custom[职业][场景]。
+                    for class_entry in group.values():
+                        if not isinstance(class_entry,dict): continue
+                        for rows in class_entry.values():
+                            if not isinstance(rows,dict) or id(rows) in seen: continue
+                            seen.add(id(rows)); plans.append(rows)
+            for rows in plans:
+                for change in plan_bar_rank_preview(rows,actions,catalog):
+                    applied+=self._apply_bar_rank_changes(rows,(change,))
+            if catalog.save(): self._spell_name_dirty=False
+            self.refresh_plans(preserve=True)
+            self.workspace.save()
+            message=('启动工作区已自动校准 %d 项并保存。'%applied if applied else
+                     '启动工作区已刷新并保存；没有需要校准的技能等级。')
+            self.statusBar().showMessage(message,6000)
+        except (ValueError,TypeError,OSError) as exc:
+            self.statusBar().showMessage('启动工作区自动校准失败，未覆盖配置：'+str(exc),8000)
+
     def copy_plan(self):
         if not self.selected or self.selected[0] not in ('列表循环','优先级推荐'): return
         kind,cls,scene,rows=self.selected
@@ -2476,7 +2600,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         prefix='列表循环' if kind=='sequence' else '优先级派发'
         label.setText(prefix+'：问题已记录，未暂停；'+
             ('旧输入结果仍未知且不推断成功，' if unresolved else '')+
-            ('待核查项独立保留，' if deferred else '')+
+            ('未决事实独立留证，' if deferred else '')+
             '从下一轮按实时条件继续')
         self.sync_dispatch_toggle()
         return True
@@ -4433,6 +4557,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             # 累积 spellID→技能名历史目录：旧等级ID离开动作栏后仍可反查，供运行时解析与手动校准使用。
             if get_spell_name_catalog().observe_fields(fields):
                 self._spell_name_dirty=True
+            self._startup_workspace_sync(fields)
         else:
             self.latest_fields=None
         if status not in ('VALID','OBSERVING') and self.priority_active:
@@ -4508,7 +4633,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
         return True
     def closeEvent(self,event):
         if self.tray_controller is not None and not self._exit_requested:
-            self.tray_controller.hide_window();event.ignore();return
+            # 默认留在任务栏，不缩进托盘隐藏区；退出仍走“文件 → 退出TEK Next Qt”。
+            self.showMinimized()
+            self.statusBar().showMessage('工作台已最小化到任务栏；退出请使用 文件 → 退出TEK Next Qt。',8000)
+            event.ignore();return
         if not self.guard(): event.ignore(); return
         if self.maintenance_active: self.stop_maintenance('工作台关闭')
         if self.priority_active or self.priority_run.phase=='ARMED': self.stop_priority('工作台关闭')

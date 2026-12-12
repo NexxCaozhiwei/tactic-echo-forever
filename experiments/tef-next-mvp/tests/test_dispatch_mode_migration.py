@@ -28,12 +28,12 @@ from format10_observer import runtime_controls
 # ---------------------------------------------------------------------------
 
 def test_dispatch_modes_are_exactly_the_four_declared():
-    assert DISPATCH_MODES == ('manual', 'auto', 'semi', 'stop')
+    assert DISPATCH_MODES == ('auto', 'semi', 'manual', 'stop')
 
 
 @pytest.mark.parametrize('mode,key,ok,reason_part', [
-    ('manual', None, True, '手动启停'),
-    ('auto', None, True, '自动启动'),
+    ('manual', None, True, '手动'),
+    ('auto', None, True, '自动启停'),
     ('semi', None, False, '触发键'),
     ('semi', 'F1', True, '半自动'),
     ('stop', 'F1', False, '停止模式'),
@@ -148,7 +148,7 @@ def test_mode_combo_sits_right_after_dispatch_toggle(app, tmp_path):
     w = _ready_workbench(app, tmp_path)
     top = w.dispatch_toggle.parent().layout().itemAt(0).layout()
     assert top.indexOf(w.dispatch_mode_combo) == top.indexOf(w.dispatch_toggle) + 1
-    assert w.dispatch_mode_combo.currentData() == 'manual'
+    assert w.dispatch_mode_combo.currentData() == 'auto'
     assert [w.dispatch_mode_combo.itemData(i) for i in range(w.dispatch_mode_combo.count())] == list(DISPATCH_MODES)
     w.close()
 

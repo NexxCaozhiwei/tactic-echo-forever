@@ -420,6 +420,46 @@ class PendingJournal:
         record=dict(active,status='UNCONFIRMED',stage='REVIEW_RECORDED',reason=str(reason)[:800],evidence=evidence)
         return self._replace({'version':2,'history':self._bounded_history(data.get('history',[])),'active':record})
 
+    def resolve_deferred(self,request_id,status,receipt):
+        """按已观察到的公开终态回填此前独立留证的记录，不需要人工核查。
+
+        只接受与精确施法回执同等级的结清依据；不能把审计日志本身当成成功证明。
+        """
+        if (not isinstance(request_id,str) or not request_id
+                or status not in {'SUCCEEDED','FAILED','NO_START_TIMEOUT'}
+                or not isinstance(receipt,dict)):
+            return False
+        data=self._read()
+        if data is None or data.get('version')!=2:return False
+        history=list(data.get('history',[]))
+        active=data.get('active')
+        records=list(history)+([active] if isinstance(active,dict) else [])
+        target=None
+        for record in records:
+            if (record.get('request_id')==request_id and record.get('status')=='UNCONFIRMED'
+                    and record.get('stage')=='REVIEW_RECORDED'):
+                target=record;break
+        if target is None:return False
+        resolved=dict(target)
+        resolved.update(status=status,stage='RESOLVED',receipt={k:receipt.get(k) for k in
+            ('status','sequence','spellID','castToken','kind','basis')},
+            resolution='已按公开回执自动结清；无需人工核查',
+            auto_resolved=True)
+        if isinstance(active,dict) and active is target:
+            updated_active=resolved
+        else:
+            updated_active=active
+            history=[resolved if r is target else r for r in history]
+        if not self._replace({'version':2,'history':self._bounded_history(history),'active':updated_active}):
+            return False
+        self.last_request_id=request_id
+        return True
+
+    def has_deferred(self,request_id):
+        """只读判断某请求是否已有独立留证记录。"""
+        try:return any(r.get('request_id')==request_id for r in self.unconfirmed())
+        except ValueError:return False
+
     def acknowledge_unconfirmed(self,request_id):
         """用户标注已核查；仅整理记录，不改变资格或认定成功。"""
         data=self._read()

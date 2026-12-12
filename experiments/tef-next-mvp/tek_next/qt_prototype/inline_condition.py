@@ -15,7 +15,15 @@ class InlineCondition(QWidget):
         super().__init__(parent); self.condition=copy.deepcopy(condition); self.commit=commit; self.controls={}
         self.mode=mode; self.class_token=class_token; self.parent_spell_id=parent_spell_id
         self.cdm_entries=normalize_cdm_entries(cdm_entries); self.selected_cdm_entry=None; self.cdm_identity_edited=False
-        form=QFormLayout(self); form.setContentsMargins(0,0,0,0)
+        form=QFormLayout(self)
+        # 条件编辑区原先按默认行高紧贴，长说明和下拉被挤成一条；这里把标签、
+        # 字段和说明组织成适合右侧留白的可读表单，不改动条件本身的结构与提交时机。
+        form.setContentsMargins(8,6,8,6)
+        form.setSpacing(8)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight|Qt.AlignmentFlag.AlignVCenter)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        self.setStyleSheet('QLineEdit, QComboBox { min-height: 30px; font-size: 10pt; padding: 5px 7px; }'
+                           'QLabel { font-size: 9pt; }')
         kind=condition.get('kind') if isinstance(condition,dict) else None
         if kind not in KINDS or set(condition)-EDITABLE:
             form.addRow(QLabel('旧版或未知条件只读保留，可在原工作台查看。')); return
@@ -56,7 +64,7 @@ class InlineCondition(QWidget):
                 if condition.get(source_key) is not None: widget.setText(str(condition[source_key]))
             elif condition.get(source_key) is not None:
                 index=widget.findData(condition[source_key]); widget.setCurrentIndex(index if index>=0 else -1)
-        self.message=QLabel(''); self.message.setWordWrap(True); form.addRow(self.message)
+        self.message=QLabel(''); self.message.setWordWrap(True); self.message.setMinimumHeight(48); form.addRow(self.message)
         if kind=='auraPresence':
             status,reason=kind_status(kind,mode,class_token)
             self.message.setText('数据来源：TEFN NATIVE_VISUAL／OBSERVATION_ONLY；状态：%s。不填层数＝存在性；填最小／最大层数＝按同 ID 连续阈值 1..N 聚合的层数判断。%s' % (status,reason))

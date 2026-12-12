@@ -1480,7 +1480,7 @@ def test_qt_maintenance_remains_armed_until_exact_cast_receipt(app,tmp_path,monk
     monkeypatch.setattr(module,'InputProtection',lambda:protection)
     monkeypatch.setattr(module,'MaintenanceLease',Lease)
     monkeypatch.setattr(module,'PendingJournal',Journal)
-    w=Workbench(tmp_path,observe=False); w.workspace.data={'maintenance':{'MAGE':config}}; w.workspace.saved=copy.deepcopy(w.workspace.data); w.current_class='MAGE'; w.browse='MAGE'; w.refresh_plans(); w.workspace.saved=copy.deepcopy(w.workspace.data)
+    w=Workbench(tmp_path,observe=False); w.dispatch_mode='manual'; w.workspace.data={'maintenance':{'MAGE':config}}; w.workspace.saved=copy.deepcopy(w.workspace.data); w.current_class='MAGE'; w.browse='MAGE'; w.refresh_plans(); w.workspace.saved=copy.deepcopy(w.workspace.data)
     maintenance_index=next(i for i,plan in enumerate(w.plans) if plan[0]=='增益与紧急')
     w.plan_tree.setCurrentIndex(w.plan_model.index(maintenance_index,0))
     w.maintenance_start.click()
@@ -2324,6 +2324,44 @@ def test_auto_defer_stale_pending_keeps_running_receipt_untouched(app,tmp_path):
     w.close()
 
 
+def test_auto_defer_stale_pending_keeps_inflight_after_auto_pause(app,tmp_path):
+    """自动模式脱战把运行意图置假，但在途 LOCKED 尝试仍不能被误留证。"""
+    from maintenance_journal import PendingJournal
+    from types import SimpleNamespace
+    w=Workbench(tmp_path,observe=False);w.maintenance_journal=PendingJournal(tmp_path/'inflight.json')
+    d=SimpleNamespace(spell_id=2495,token=1,session=7,tick=10,observed_at=1.,control_revision=1,row_index=1,source='priority',event_baseline=974)
+    assert w.maintenance_journal.seal(d,'running') and w.maintenance_journal.mark_input_calling('running')
+    assert w.maintenance_journal.mark_input_outcome('running','INTERFACE_ACCEPTED_GAME_PENDING','input_sent')
+    w.app_settings['continue_dispatch_on_problem']=True
+    w.priority_request_id='running'; w.priority_run.phase='LOCKED'; w.priority_input_sent=True
+    w.priority_active=False
+    assert w._auto_defer_stale_pending() is False
+    assert w.maintenance_journal.exists() and not w.maintenance_journal.unconfirmed()
+    w.close()
+
+
+def test_startup_reconciles_deferred_receipts_from_audit(app,tmp_path,monkeypatch):
+    """启动时按日志里的公开终态自动结清误留证，不把已知事实丢给人工。"""
+    from maintenance_journal import PendingJournal
+    from types import SimpleNamespace
+    monkeypatch.setenv('LOCALAPPDATA',str(tmp_path))
+    journal=PendingJournal()
+    d=SimpleNamespace(spell_id=2495,token=1,session=7,tick=10,observed_at=1.,control_revision=1,row_index=1,source='priority',event_baseline=974)
+    assert journal.seal(d,'r') and journal.mark_input_calling('r')
+    assert journal.mark_input_outcome('r','INTERFACE_ACCEPTED_GAME_PENDING','input_sent')
+    assert journal.defer_unconfirmed('r','误留证',{'basis':'AUTO_DEFER_NONRUNNING'})
+    folder=tmp_path/'priority-audit';folder.mkdir()
+    event={'event':'priority_attempt_resolved','request_id':'r','outcome':'SUCCEEDED',
+           'receipt':{'status':'OBSERVED_SUCCEEDED','sequence':80,'spellID':2495,'castToken':4,'kind':8,
+                      'basis':'MATCHED_CASTGUID_TERMINAL'}}
+    (folder/'session.jsonl').write_text(json.dumps(event)+'\n',encoding='utf-8')
+    w=Workbench(tmp_path,observe=False)
+    assert not w.maintenance_journal.has_deferred('r')
+    assert not w.maintenance_journal.unconfirmed() and not w.maintenance_journal.exists()
+    assert PendingJournal().has_deferred('r') is False
+    w.close()
+
+
 def test_legacy_review_write_exception_preserves_lock_and_does_not_crash(app,tmp_path,monkeypatch):
     from maintenance_journal import PendingJournal
     from types import SimpleNamespace
@@ -2643,4 +2681,58 @@ def test_select_active_plan_also_enables_disabled_plan(app,tmp_path,monkeypatch)
     assert w.workspace.data['enabledPlans']['apl']['multi'] is True
     assert w.workspace.data['selectedPlans']['apl']=='multi'
     w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
+
+
+def test_startup_sync_calibrates_all_plans_and_saves_once(app,tmp_path,monkeypatch):
+    import qt_prototype.workbench as module
+    class Catalog:
+        def observe_fields(self,fields): return False
+        def name_of(self,sid): return None
+        def save(self): return True
+    monkeypatch.setattr(module,'get_spell_name_catalog',lambda:Catalog())
+    w=Workbench(tmp_path,observe=False)
+    w.workspace.data={'apl':{'schema':3,'template':'custom','custom':{'MAGE':{
+        'single':{1:{'spellID':101,'name':'寒冰箭','enabled':True}}}}}}
+    w.workspace.saved=__import__('copy').deepcopy(w.workspace.data)
+    action={'kind':'spell','id':202,'key':6,'name':'寒冰箭','learned':True,'passive':False}
+    w._startup_workspace_sync({'动作目录':[action]})
+    assert w._startup_workspace_synced is True
+    assert w.workspace.data['apl']['custom']['MAGE']['single'][1]['spellID']==202
+    assert w.workspace.saved==w.workspace.data and not w.workspace.dirty
+    assert w.workspace.path.exists()
+    w._startup_workspace_sync({'动作目录':[action]})
+    assert w.workspace.data['apl']['custom']['MAGE']['single'][1]['spellID']==202
+    w.close()
+
+
+def test_hud_single_shot_keeps_auto_mode_in_standby(app,tmp_path):
+    w=Workbench(tmp_path,observe=False)
+    w.dispatch_mode='auto'; w.selected=('优先级推荐','MAGE:single','single',{})
+    w._dispatch_start_readiness=lambda journal_exists=None:(True,'')
+    arms=[]
+    w.arm_priority_once=lambda:arms.append('arm') or setattr(w,'priority_active',True)
+    w.close_or_single_hud()
+    assert w.hud_single_shot is True and w.hud_gate_standby is True and w.auto_paused is True
+    w._drive_auto_mode({'战斗':1})
+    assert arms==['arm']
+    w.priority_active=False
+    w.toggle_dispatch=lambda enabled:setattr(w,'priority_active',enabled)
+    w.open_hud_gate_round()
+    assert w.hud_gate_standby is False
+    w.close()
+
+
+def test_close_minimizes_to_taskbar_instead_of_tray(app,tmp_path):
+    w=Workbench(tmp_path,observe=False); calls=[]
+    w.tray_controller=object(); w.showMinimized=lambda:calls.append('minimized')
+    event=type('Event',(),{'ignore':lambda self:calls.append('ignored')})()
+    w.closeEvent(event)
+    assert calls==['minimized','ignored'] and '任务栏' in w.statusBar().currentMessage()
+    w.tray_controller=None; w.close()
+
+
+def test_condition_editor_uses_bottom_whitespace(app,tmp_path):
+    w=Workbench(tmp_path,observe=False)
+    assert w.inline_area.minimumHeight()>=240 and w.inline_area.maximumHeight()>=320
+    w.close()
 

@@ -105,8 +105,8 @@ def dispatch_game_gate(control, fields):
 # 游戏端门禁常开后，intent/gate/mode 退化为静态许可，不再表达"什么时候跑"。
 # 下面的纯函数只判断本机编排策略，不读游戏端控制区、不写任何状态。
 # ---------------------------------------------------------------------------
-DISPATCH_MODES = ('manual', 'auto', 'semi', 'stop')
-MODE_LABELS = {'manual': '手动启停', 'auto': '自动启动', 'semi': '半自动', 'stop': '停止'}
+DISPATCH_MODES = ('auto', 'semi', 'manual', 'stop')
+MODE_LABELS = {'auto': '自动启停', 'semi': '半自动', 'manual': '手动', 'stop': '停止'}
 
 
 def dispatch_mode_gate(mode, semi_key=None):

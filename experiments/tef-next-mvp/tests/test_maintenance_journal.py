@@ -125,6 +125,49 @@ def test_unknown_receipt_is_retained_without_global_lock_or_success(tmp_path):
     assert next(r for r in data['history'] if r.get('request_id')=='old')['status']=='REVIEWED_UNKNOWN'
     assert data['active']['request_id']=='next'
 
+def test_public_receipt_auto_settles_deferred_record(tmp_path):
+    """公开终态已能判定时，误留证记录自动结清，不再要求人工核查。"""
+    j=PendingJournal(tmp_path/'pending.json')
+    assert j.seal(decision(),'old') and j.mark_input_calling('old')
+    assert j.mark_input_outcome('old','INTERFACE_ACCEPTED_GAME_PENDING','input_sent')
+    assert j.defer_unconfirmed('old','非运行态误留证',{'basis':'AUTO_DEFER_NONRUNNING'})
+    assert j.has_deferred('old')
+    receipt={'status':'OBSERVED_SUCCEEDED','sequence':82,'spellID':10157,'castToken':5,'kind':8,
+             'basis':'MATCHED_CASTGUID_TERMINAL'}
+    assert j.resolve_deferred('old','SUCCEEDED',receipt)
+    assert not j.has_deferred('old') and not j.exists() and j.snapshot()['state']=='CLEAR'
+    saved=json.loads(j.path.read_text(encoding='utf8'))
+    assert saved['active']['status']=='SUCCEEDED' and saved['active']['auto_resolved'] is True
+    assert not j.resolve_deferred('old','FAILED',receipt)
+    assert not j.resolve_deferred('missing','SUCCEEDED',receipt)
+
+    assert j.seal(decision(),'next') and j.mark_input_calling('next')
+    assert j.mark_input_outcome('next','INTERFACE_ACCEPTED_GAME_PENDING','input_sent')
+    assert j.defer_unconfirmed('next','误留证',{'basis':'AUTO_DEFER_NONRUNNING'})
+    other=decision();other.spell_id=10220
+    assert j.seal(other,'new-active')
+    assert j.has_deferred('next')
+    assert j.resolve_deferred('next','FAILED',{'status':'OBSERVED_FAILED','sequence':84,'spellID':10157,
+        'castToken':6,'kind':9,'basis':'PUBLIC_FAILED_TERMINAL_WITHOUT_START'})
+    assert not j.has_deferred('next')
+    saved=json.loads(j.path.read_text(encoding='utf8'))
+    assert next(r for r in saved['history'] if r.get('request_id')=='next')['status']=='FAILED'
+    assert saved['active']['request_id']=='new-active'
+
+
+def test_persist_receipt_resolution_backfills_deferred_record(tmp_path):
+    from dispatch_records import persist_receipt_resolution
+    j=PendingJournal(tmp_path/'pending.json')
+    assert j.seal(decision(),'r') and j.mark_input_calling('r')
+    assert j.mark_input_outcome('r','INTERFACE_ACCEPTED_GAME_PENDING','input_sent')
+    assert j.defer_unconfirmed('r','误留证',{'basis':'AUTO_DEFER_NONRUNNING'})
+    audit=SimpleNamespace(write=lambda *args,**kwargs:True)
+    receipt={'status':'OBSERVED_SUCCEEDED','sequence':88,'spellID':10157,'castToken':7,'kind':8,
+             'basis':'MATCHED_CASTGUID_TERMINAL'}
+    assert persist_receipt_resolution(j,audit,'r','SUCCEEDED',receipt,'priority_attempt_resolved')
+    assert not j.has_deferred('r') and not j.exists()
+
+
 def test_review_storage_failure_and_interface_errors_keep_global_protection(tmp_path,monkeypatch):
     for outcome in ('INTERFACE_PARTIAL_RESULT_UNKNOWN','INTERFACE_EXCEPTION_RESULT_UNKNOWN','INTERFACE_ACCEPTED_GAME_PENDING'):
         j=PendingJournal(tmp_path/outcome)

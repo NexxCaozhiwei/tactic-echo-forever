@@ -53,7 +53,12 @@ def persist_receipt_resolution(journal, audit, request_id, status, receipt,
     }):
         return False
     try:
-        return journal is not None and journal.resolve(request_id, status, receipt) is True
+        if journal is None:return False
+        if journal.resolve(request_id, status, receipt) is True:return True
+        # 若记录已被实验口径提前转存为独立留证，公开回执仍应自动结清，
+        # 不应把已经能从日志判定的事实再抛给人工核查。
+        backfill=getattr(journal,'resolve_deferred',None)
+        return callable(backfill) and backfill(request_id, status, receipt) is True
     except Exception:
         return False
 
