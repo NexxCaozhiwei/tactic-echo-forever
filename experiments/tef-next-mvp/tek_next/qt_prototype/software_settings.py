@@ -51,8 +51,8 @@ class SoftwareSettingsDialog(QDialog):
         self.predispatch_lead = QComboBox()
         for tenths in (1, 2, 3, 4, 5):
             self.predispatch_lead.addItem(f"{tenths / 10:.1f} 秒", tenths)
-        selected = settings.get("predispatch_lead", 0.2)
-        selected_tenths = round(float(selected) * 10) if type(selected) in (int, float) else 2
+        selected = settings.get("predispatch_lead", 0.3)
+        selected_tenths = round(float(selected) * 10) if type(selected) in (int, float) else 3
         self.predispatch_lead.setCurrentIndex(max(0, self.predispatch_lead.findData(selected_tenths)))
         self.continue_on_problem = QCheckBox("问题只记录不暂停派发（实验口径）")
         self.continue_on_problem.setChecked(settings.get("continue_dispatch_on_problem", True) is True)

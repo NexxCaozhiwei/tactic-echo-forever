@@ -14,7 +14,7 @@ DEFAULTS = {
     "auto_start_observation": True,
     "log_retention_days": 30,
     "log_file_size_mb": 2,
-    "predispatch_lead": 0.2,
+    "predispatch_lead": 0.3,
     "continue_dispatch_on_problem": True,
 }
 

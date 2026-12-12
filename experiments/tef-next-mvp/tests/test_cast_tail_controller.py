@@ -57,15 +57,24 @@ def test_tail_allows_same_spell_continuous_queue():
     assert decision.origin_spell == 133 and decision.candidate_spell == 133
 
 
-def test_tail_rejects_candidate_identity_and_trigger_mismatch():
+def test_tail_rejects_candidate_identity_and_unknown_trigger():
     c = CastTailController()
     assert c.tick(fields(end_ms=10600), **dict(BASE, dispatched_guid=None)) is None
     assert c.tick(fields(end_ms=10600), **dict(BASE, candidate_spell=133,
         candidate_row={'spellID': 143})) is None
     assert c.tick(fields(end_ms=10600), **dict(BASE,
-        candidate_row={'spellID': 143, 'behavior': {'trigger': 'edge'}})) is None
+        candidate_row={'spellID': 143, 'behavior': {'trigger': 'unknown'}})) is None
     assert c.tick(fields(end_ms=10600), **dict(BASE,
         candidate_row={'spellID': 144})) is None
+
+
+def test_tail_allows_one_shot_trigger_with_quota_checked_downstream():
+    """边沿/每战斗技能可作为尾部候选；额度由 attempt_once 内的策略复核。"""
+    for trigger in ('edge', 'combat'):
+        c = CastTailController()
+        decision = c.tick(fields(end_ms=10600), **dict(BASE,
+            candidate_row={'spellID': 143, 'behavior': {'trigger': trigger}}))
+        assert decision is not None and decision.candidate_spell == 143
 
 
 def test_tail_serial_cap_is_respected():

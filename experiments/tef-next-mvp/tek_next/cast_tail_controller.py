@@ -9,7 +9,7 @@ import time
 
 from preemption_controller import read_lifecycle
 
-TAIL_LEAD = 0.2          # 预派发默认提前量；本机设置允许 0.1-0.5 秒、步进 0.1
+TAIL_LEAD = 0.3          # 预派发默认提前量；本机设置允许 0.1-0.5 秒、步进 0.1
 TAIL_LEAD_MIN = 0.1
 TAIL_LEAD_MAX = 0.5
 TAIL_SERIAL_MAX = 4096   # 与抢占停止宏一致的会话控制容量
@@ -89,9 +89,11 @@ class CastTailController:
             self.last_reason = '候选配置行身份不一致'
             return None
         behavior = candidate_row.get('behavior')
+        # 尾部候选允许连续评估与一次性（边沿/每战斗）技能；一次性额度仍由
+        # attempt_once 内的 trigger_policy 在派发前复核，成功后由主流程消费。
         if behavior is not None and (not isinstance(behavior, dict)
-                                     or behavior.get('trigger', 'continuous') != 'continuous'):
-            self.last_reason = '尾部候选触发方式不是连续评估'
+                                     or behavior.get('trigger', 'continuous') not in ('continuous', 'edge', 'combat')):
+            self.last_reason = '尾部候选触发方式不是已知评估方式'
             return None
         remaining = cast.end_ms / 1000.0 - now
         if not math.isfinite(remaining) or remaining <= 0 or remaining > self.lead:

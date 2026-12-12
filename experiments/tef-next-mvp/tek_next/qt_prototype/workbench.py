@@ -93,7 +93,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.priority_receipt=ReceiptMatcher(); self.priority_request_id=None; self.priority_receipt_epoch=None; self.priority_receipt_state=None; self.priority_input_sent=False
         self.priority_active=False; self.priority_retry_at=None; self.priority_usage_counts={}; self.priority_row_index=None
         self.preemption=PreemptionController()
-        self.cast_tail=CastTailController(lead=self.app_settings.get('predispatch_lead',0.2))
+        self.cast_tail=CastTailController(lead=self.app_settings.get('predispatch_lead',0.3))
         # 提前发出的按键与当前在途尝试同时存在：用独立的尝试账本与回执匹配器，
         # 避免占用主账本唯一的在途槽，也不把预派发结果误记成当前施法的回执。
         try:
@@ -105,6 +105,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.predispatch=None; self.predispatch_last_block=None
         self.priority_owned_cast=None; self.priority_preempt_followup=None; self.preemption_last_sent=None
         self.priority_tail_intent=None; self.priority_predispatch_step=None
+        # 方案E：读条尾部两阶段——预热缓存（读条早期冻结候选与 wakeAt），到点才发键。
+        self.priority_tail_handoff=None
         self.priority_group_run=None; self.priority_group_index=None; self.priority_group_step_index=None
         self.priority_paused_config=None; self.priority_paused_reason=None
         self.sequence_paused_config=None; self.sequence_paused_reason=None
@@ -262,9 +264,16 @@ class Workbench(ProjectTransferActions,QMainWindow):
     def _drive_auto_mode(self,fields,journal_pending=False):
         """自动启动模式：进战斗自动开始，脱战暂停并保留进度。"""
         if self.dispatch_mode!='auto': return
-        # HUD 右键关门／单发后的待机是显式手动意图，自动模式不得在战斗中替用户重新开门。
-        if self.hud_gate_standby: return
         combat=1 if isinstance(fields,dict) and fields.get('战斗')==1 else 0
+        # HUD 右键关门／单发后的待机是显式手动意图：同场战斗中不替用户重新开门。
+        # 但待机不能跨战斗轮次永久锁死：一旦脱战（combat 由 1 变 0），清除待机与
+        # 本场暂停标记，让下一场战斗按自动模式正常重新开门。这与
+        # dispatch_mode_auto_action 的“paused 脱战即清除”口径一致。
+        if self.hud_gate_standby:
+            if combat==self.auto_last_combat: return
+            if combat==1: return
+            self.hud_gate_standby=False; self.hud_single_shot=False
+            self.auto_paused=False
         active=bool(self.maintenance_active or self.priority_active)
         if combat!=self.auto_last_combat:
             self.auto_last_combat=combat; self.auto_paused=False
@@ -3244,6 +3253,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if callable(tail_reset): tail_reset()
         self.priority_owned_cast=None; self.priority_preempt_followup=None; self.preemption_last_sent=None
         self.priority_tail_intent=None
+        self.priority_tail_handoff=None
 
     def _owned_cast_identity(self,fields):
         """只承认由本次派发并在公开事件里确认起手的当前施法。"""
@@ -3363,6 +3373,27 @@ class Workbench(ProjectTransferActions,QMainWindow):
             ('；等待原施法结束后按原候选重新求值' if sent else '；未发送，不重复停止'))
         return True,None
 
+    def _self_chain_candidate(self,fields,rows):
+        """APL 拿不到下一跳时，用当前公开精确读条技能自己作为尾部候选。
+
+        只对配置里明确启用、连续评估、非技能组的读条技能行成立；
+        精确身份与尾窗仍由 CastTailController 复核，不改主账本与抢占链。
+        """
+        identity=public_cast_identity(fields)
+        if not isinstance(identity,tuple) or len(identity)!=4: return None,None,None
+        _,sid,_,_=identity
+        if type(sid) is not int or sid<=0 or sid in (5019,6603,75): return None,None,None
+        if not isinstance(rows,dict): return None,None,None
+        for index,row in sorted(rows.items()):
+            if not isinstance(row,dict) or row.get('group') is not None: continue
+            if row.get('spellID')!=sid or row.get('enabled') is False: continue
+            behavior=row.get('behavior')
+            if behavior is not None and (not isinstance(behavior,dict)
+                                         or behavior.get('trigger','continuous')!='continuous'): continue
+            candidate={'spellID':sid,'index':index,'source':'cast_self_chain'}
+            return candidate,row,{'group':False,'index':index,'self_chain':True}
+        return None,None,None
+
     def _tail_candidate(self,selection,fields,now):
         """求下一跳候选。技能组用状态副本模拟当前步骤成功后取下一项，不改真实组进度。"""
         group=self.priority_group_run
@@ -3388,14 +3419,23 @@ class Workbench(ProjectTransferActions,QMainWindow):
                   'target_generation':candidate.get('target_generation'),
                   'event_sequence':candidate.get('event_sequence')}
             return candidate,row,info
-        if not isinstance(selection,dict): return None,None,None
-        candidate=selection.get('candidate')
-        if not isinstance(candidate,dict) or candidate.get('group') is True: return None,None,None
-        index=candidate.get('index')
         rows=self.priority_config[2] if isinstance(self.priority_config,tuple) and len(self.priority_config)>=3 else None
-        row=rows.get(index) if type(index) is int and isinstance(rows,dict) else None
-        if not isinstance(row,dict) or row.get('group') is not None: return None,None,None
-        return candidate,row,{'group':False,'index':index}
+        candidate=selection.get('candidate') if isinstance(selection,dict) else None
+        if isinstance(candidate,dict) and candidate.get('group') is not True:
+            index=candidate.get('index')
+            row=rows.get(index) if type(index) is int and isinstance(rows,dict) else None
+            if isinstance(row,dict) and row.get('group') is None:
+                info={'group':False,'index':index}
+                if candidate.get('trigger') in ('edge','combat'):
+                    info['pending_trigger']={'key':candidate.get('trigger_key'),
+                        'trigger':candidate.get('trigger'),'index':index,'group':False,
+                        'epoch':candidate.get('trigger_epoch')}
+                return candidate,row,info
+        # APL 完全拿不到下一跳（含正在读条的技能被排除）时，尝试读条技能自己接自己。
+        # 只在 candidate 缺失时回退；不覆盖 APL 给出的技能组等下一跳，避免压制抢占与技能组。
+        if candidate is None:
+            return self._self_chain_candidate(fields,rows)
+        return None,None,None
 
     def _predispatch_block(self,reason):
         block=('predispatch',str(reason))
@@ -3484,24 +3524,72 @@ class Workbench(ProjectTransferActions,QMainWindow):
             ' 秒已提前发出候选 '+str(run.attempted_spell_id)+'；独立跟踪回执')
         return True
 
-    def _prepare_cast_tail(self,fields,selection,now):
-        """尾窗内提前请求下一跳；失败时保留旧的“终态后派发”候选作为回退。"""
-        if (self.dispatch_kind!='priority' or not self.priority_active
-                or self.priority_tail_intent is not None or not isinstance(self.priority_config,tuple)): return False
-        candidate,row,info=self._tail_candidate(selection,fields,now)
-        if candidate is None: return False
-        spell=candidate.get('spellID')
+    def _sync_cast_tail_handoff(self,fields,selection,now):
+        """方案E预热：读条建立即只读冻结候选与精确 wakeAt；身份/代次/目标任一变化即失效重算。
+
+        对齐原版 PrepareHandoff：候选在尾窗之前用只读方式算出并冻结，
+        唤醒帧只比公开时钟、不再实时重算候选，避免尾窗内 APL 抖动导致
+        “候选现算失败→退回强制派发”。不发布输入、不改主账本与抢占状态。
+        """
+        identity=public_cast_identity(fields)
+        if not isinstance(identity,tuple) or len(identity)!=4:
+            self.priority_tail_handoff=None; return None
+        kind,spell,start_ms,end_ms=identity
+        if kind not in ('cast','channel'):
+            self.priority_tail_handoff=None; return None
         guid=self._owned_cast_identity(fields)
-        if guid is None: return False
+        if guid is None:
+            self.priority_tail_handoff=None; return None
         control=fields.get('游戏派发控制')
+        generation=control.get('revision') if isinstance(control,dict) else None
+        target=fields.get('目标代次')
+        key=(guid,kind,spell,start_ms,end_ms,generation,target)
+        handoff=self.priority_tail_handoff
+        if isinstance(handoff,dict) and handoff.get('key')==key \
+                and isinstance(handoff.get('candidate'),dict):
+            return handoff  # 冻结候选复用：身份未变，中间帧不再重算
+        candidate,row,info=self._tail_candidate(selection,fields,now)
+        if candidate is None:
+            self.priority_tail_handoff=None; return None
+        wake_at=end_ms/1000.0-self.cast_tail.lead
+        self.priority_tail_handoff={'key':key,'candidate':candidate,
+            'row':copy.deepcopy(row),'info':copy.deepcopy(info),
+            'origin_guid':guid,'origin_spell':spell,'kind':kind,
+            'start_ms':start_ms,'end_ms':end_ms,'wake_at':wake_at,
+            'generation':generation,'target':target,'prepared_at':now}
+        log=self.priority_audit
+        if log is not None:
+            log.write('cast_tail_handoff_prepared',origin_guid=guid,origin_spell=spell,
+                candidate_spell=candidate.get('spellID'),wake_in=round(wake_at-now,3),
+                kind=kind)
+        return self.priority_tail_handoff
+
+    def _prepare_cast_tail(self,fields,selection,now):
+        """方案E：预热候选与到点发键解耦；只在精确 wakeAt 之后才请求下一跳。
+
+        方案C：技能组不进入尾窗预派发。组内/跨轮步骤只能由精确成功后推进
+        （list_loop.ListLoopRun.succeeded / PromoteQueuedRound），预派发用状态副本
+        模拟下一项会在提升时丢失真实组游标，故显式拒绝。普通 continuous、
+        一次性（edge/combat，额度由 trigger_policy 复核）与自接续不受影响。
+        """
+        if (self.dispatch_kind!='priority' or not self.priority_active
+                or self.priority_tail_intent is not None or not isinstance(self.priority_config,tuple)
+                or self.priority_group_run is not None): return False
+        handoff=self._sync_cast_tail_handoff(fields,selection,now)
+        if handoff is None: return False
+        # 精确时间轴：wake_at = endMS/1000 - lead。未到点只预热、不发键。
+        if now<handoff['wake_at']: return False
+        candidate=handoff['candidate']; row=handoff['row']; info=handoff['info']
+        spell=candidate.get('spellID')
+        guid=handoff['origin_guid']
         decision=self.cast_tail.tick(fields,now=now,candidate_spell=spell,candidate_row=row,
-            generation=control.get('revision') if isinstance(control,dict) else None,
-            target=fields.get('目标代次'),dispatched_guid=guid)
+            generation=handoff['generation'],target=handoff['target'],dispatched_guid=guid)
         if decision is None: return False
         cast_expected=(decision.kind,decision.origin_spell,decision.start_ms,decision.end_ms)
         if self.predispatch is None:
             self._issue_predispatch(fields,decision,row,info,now,cast_expected)
         if self.predispatch is not None:
+            self.priority_tail_handoff=None
             return True
         intent={'spellID':spell,'index':candidate.get('index'),'row':copy.deepcopy(row),
                 'origin_guid':decision.origin_guid,'origin_spell':decision.origin_spell,
@@ -3509,6 +3597,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 'at':now,'expires_at':now+FOLLOWUP_WINDOW,'serial':decision.serial,
                 'group':bool(info and info.get('group')),'info':info}
         self.priority_tail_intent=intent
+        self.priority_tail_handoff=None
         log=self.priority_audit
         if log is not None:
             log.write('priority_cast_tail_ready',request_id=self.priority_request_id,
@@ -3625,6 +3714,16 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 log.write('predispatch_orphan_reason',request_id=pending['request_id'],
                     reason='候选配置行已变化，预派发按键继续跟踪但不接管策略')
             pending['orphan']=True; return False
+        # 方案D：身份交换校验——对齐原版 SequenceSucceeded 的 guid==originGUID 防护。
+        # 预派发回执若锁定到原施法 token，说明这次预派发并没有真正起手，
+        # 绝不能拿原施法的成功来冒充预派发成功并接管主账本（否则双发/错配）。
+        origin_token=pending.get('origin_token')
+        cast_token=getattr(receipt,'cast_token',None)
+        if type(origin_token) is int and type(cast_token) is int and cast_token==origin_token:
+            if log is not None:
+                log.write('predispatch_orphan_reason',request_id=pending['request_id'],
+                    reason='预派发回执锁定到原施法 token，原施法成功不能证明预派发起手')
+            pending['orphan']=True; return False
         transferred=False
         try:
             transfer=getattr(self.maintenance_journal,'transfer_in',None)
@@ -3650,6 +3749,11 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.priority_receipt_state=pending['receipt_state']
         self.priority_row_index=pending['row_index']; self.priority_input_sent=True
         self.priority_predispatch_step=(pending['info'] or {}).get('dispatch_index') if pending['group'] else None
+        # 一次性（边沿/每战斗）技能的额度在成功终态时消费；预派发提升为主尝试时
+        # 必须带上触发身份，否则该技能的触发额度不会被记录，可能重复触发。
+        promoted_trigger=(pending['info'] or {}).get('pending_trigger') if isinstance(pending.get('info'),dict) else None
+        if isinstance(promoted_trigger,dict):
+            self.priority_pending_trigger=copy.deepcopy(promoted_trigger)
         self.predispatch=None; self.predispatch_last_block=None
         if log is not None:
             log.write('predispatch_promoted',request_id=self.priority_request_id,

@@ -221,3 +221,33 @@ def test_manual_pause_blocks_restart_until_next_combat(app, tmp_path):
     w._drive_auto_mode({'战斗': 1}, False)
     assert calls[-1] == 'start'
     w.close()
+
+
+def test_hud_standby_cleared_on_next_combat_after_single_shot(app, tmp_path):
+    """HUD 单发关门待机不得跨战斗轮次永久锁死自动派发。
+
+    同场战斗中保持待机（用户显式意图）；脱战再进战是全新战斗轮次，
+    自动模式应能重新开门，否则预派发/接续会一直停住。
+    """
+    w = _ready_workbench(app, tmp_path)
+    w._dispatch_start_readiness = lambda pending=None: (True, 'ok')
+    calls = []
+    w.arm_priority_once = lambda: (calls.append('start'), setattr(w, 'priority_active', True))
+    w.pause_priority = lambda reason='手动暂停', **kwargs: (calls.append(('pause', reason)), setattr(w, 'priority_active', False))
+
+    w.dispatch_mode_combo.setCurrentIndex(w.dispatch_mode_combo.findData('auto'))
+    w._drive_auto_mode({'战斗': 1}, False)   # 进战，auto_last_combat=1
+    w.hud_gate_standby = True                # HUD 单发关门待机
+    w.hud_single_shot = True
+    w.auto_paused = True
+    w._drive_auto_mode({'战斗': 1}, False)   # 同场战斗：保持待机，不重新开门
+    assert 'start' not in calls and w.hud_gate_standby is True
+
+    w._drive_auto_mode({'战斗': 0}, False)   # 脱战：清除待机与暂停
+    assert w.hud_gate_standby is False and w.hud_single_shot is False
+    assert w.auto_paused is False
+
+    w._drive_auto_mode({'战斗': 1}, False)   # 下一场战斗：重新自动开门
+    w._drive_auto_mode({'战斗': 1}, False)
+    assert calls[-1] == 'start' and w.priority_active is True
+    w.close()
