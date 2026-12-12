@@ -1,16 +1,18 @@
 local _,lab=...
 local P={}; lab.ObservationPanel=P
--- 呈现层语义 token：色值与 TEF_State_Lab/UI/Theme.lua 暖棕主题一致。
+-- 呈现层语义 token：色系对齐原版 TEF Studio（UIComponents.lua theme 表）。
 -- 仅供界面绘制；来源质量判定（publicStatus/textQuality）与 Secret 规范化不受影响。
 local UI={
- accent={0.86,0.65,0.50,1}, text={0.93,0.91,0.88,1},
- border={0.48,0.42,0.37,1}, input={0.055,0.048,0.042,1},
+ accent={0.25,0.90,0.80,1}, text={0.94,0.96,1.00,1},
+ border={0.34,0.44,0.58,1}, input={0.035,0.05,0.08,1},
+ -- 按钮冷蓝三态（对齐原版 CreateActionButton：常规/悬停/焦点边框）。
+ button={0.07,0.10,0.15,1}, hover={0.12,0.20,0.28,1}, panel={0.055,0.075,0.105,1},
  mark={PUBLIC="●", VISUAL="○", UNKNOWN="◆", STALE="✕", SIMULATED="▲", UNCONFIGURED="▬"},
- -- 语义色 token：仅用于呈现，颜色为辅助通道，形状与文字才是主编码。
- textSecondary={0.66,0.61,0.55,1},
- status={public={0.50,0.71,0.61,1}, visual={0.86,0.65,0.50,1},
-   unknown={0.60,0.57,0.52,1}, stale={0.77,0.47,0.42,1},
-   simulated={0.66,0.58,0.77,1}, unconfigured={0.54,0.63,0.71,1}},
+ -- 语义色 token：形状与文字是主编码，颜色对齐原版状态色（就绪绿/未知琥珀/阻断红/禁用灰）。
+ textSecondary={0.70,0.76,0.84,1},
+ status={public={0.35,0.82,0.55,1}, visual={0.86,0.65,0.50,1},
+   unknown={0.96,0.76,0.36,1}, stale={0.94,0.40,0.42,1},
+   simulated={0.66,0.58,0.77,1}, unconfigured={0.70,0.76,0.84,1}},
  space={xs=4, sm=8, md=12, lg=16}, rowHeight=24,
 }
 P.UI=UI
@@ -26,6 +28,19 @@ local function qualityMark(text)
  return UI.mark.UNKNOWN
 end
 P.qualityMark=qualityMark
+-- 来源质量的语义色（对齐原版状态色；形状与文字仍是主编码，颜色仅辅助）。
+-- 未知一律取未知色，绝不因配色而显得已就绪。
+local function qualityColor(text)
+ if type(text)~="string" then return UI.status.unknown end
+ if text:find("过期",1,true) then return UI.status.stale end
+ if text:find("仅原生",1,true) then return UI.status.visual end
+ if text:find("模拟",1,true) then return UI.status.simulated end
+ if text:find("未配置",1,true) then return UI.status.unconfigured end
+ if text:find("未知",1,true) then return UI.status.unknown end
+ if text:find("公开",1,true) then return UI.status.public end
+ return UI.status.unknown
+end
+P.qualityColor=qualityColor
 -- 结构化状态行：徽标(文字+形状) + 字段标签 + 值 + 短因。
 -- 只做呈现：值沿用原有 state* / plain 计算，文案一字不改；长原因另存 Tooltip 数据。
 local function statusRow(quality,label,value,note)
@@ -111,11 +126,39 @@ local function status(text)
   window.pageNotice:SetText(text or "")
  end
 end
-local function makeLabel(parent,text,x,y,width)
+-- 字体层级对齐原版 Studio：正文14/辅助12/小节16/页标题18/窗口标题20。
+-- 用客户端字体路径 + SetFont，仅改呈现，不改任何控件语义或回调。
+local FONT={body=14,hint=12,section=16,page=18,title=20}
+-- 暴雪 GameFontHighlight 等字体自带 1px 阴影偏移，深底上呈现为"重影"。
+-- SetFont 的 flags 只控制 OUTLINE，管不到阴影，必须显式关闭。
+local function clearShadow(fs)
+ if type(fs)~="table" and type(fs)~="userdata" then return end
+ if type(fs.SetShadowColor)~="function" or type(fs.SetShadowOffset)~="function" then return end
+ pcall(fs.SetShadowColor,fs,0,0,0,0)
+ pcall(fs.SetShadowOffset,fs,0,0)
+end
+P.clearShadow=clearShadow
+-- clearFlags=true 时清空 OUTLINE/THICKOUTLINE，并关闭字体阴影（真正的重影来源）。
+local function applyFont(fs,size,clearFlags)
+ if type(fs)~="table" and type(fs)~="userdata" then return end
+ if type(fs.GetFont)=="function" and type(fs.SetFont)=="function" then
+  local ok,path,_,flags=pcall(fs.GetFont,fs)
+  if ok and type(path)=="string" then
+   pcall(fs.SetFont,fs,path,size or FONT.body,clearFlags and "" or flags)
+  end
+ end
+ -- 关键：SetFont 会把阴影重置为字体对象默认偏移；必须在其之后再关阴影，否则重影依旧。
+ clearShadow(fs)
+end
+P.applyFont=applyFont
+local function makeLabel(parent,text,x,y,width,size,color)
  local label=parent:CreateFontString(nil,"OVERLAY","GameFontHighlight")
  label:SetPoint("TOPLEFT",parent,"TOPLEFT",x,y)
  if width then label:SetWidth(width); label:SetJustifyH("LEFT") end
- label:SetText(text); return trackEditor(label)
+ label:SetText(text); applyFont(label,size or FONT.body)
+ -- 冷白蓝正文色覆盖 GameFontHighlight 默认金黄；可传 color 覆盖（如次级说明）。
+ if type(label.SetTextColor)=="function" then pcall(label.SetTextColor,label,unpack(color or UI.text)) end
+ return trackEditor(label)
 end
 local function buttonFont(button)
  if type(button.GetFontString)=="function" then
@@ -123,23 +166,94 @@ local function buttonFont(button)
  end
  return button.Text
 end
+-- 按钮冷蓝绘制：对齐原版 Studio 的 CreateActionButton（BackdropTemplate + WHITE8X8）。
+-- 暴雪 UIPanelButtonTemplate 自带红金贴图，设置文字色无法改变背景，故改用纯色 backdrop。
+-- 保留 item.Text FontString 路径与 OnEnter/OnLeave 语义色恢复，兼容既有测试与点击语义。
+local BTN_BACKDROP={bgFile="Interface\\Buttons\\WHITE8X8",edgeFile="Interface\\Buttons\\WHITE8X8",edgeSize=1}
+local function paintButton(item,hover)
+ if type(item.SetBackdropColor)~="function" then return end
+ local base=item._qualityColor and UI.input or UI.button
+ if hover then base=UI.hover end
+ pcall(item.SetBackdropColor,item,unpack(base))
+ pcall(item.SetBackdropBorderColor,item,unpack(hover and UI.accent or UI.border))
+end
 local function makeButton(parent,text,x,y,width,height,callback)
- local item=CreateFrame("Button",nil,parent,"UIPanelButtonTemplate")
+ local item=CreateFrame("Button",nil,parent,"BackdropTemplate")
  item:SetSize(width,height or 28); item:SetPoint("TOPLEFT",parent,"TOPLEFT",x,y)
+ if type(item.SetBackdrop)=="function" then pcall(item.SetBackdrop,item,BTN_BACKDROP) end
+ -- 单一文字层：先记下模板可能内建的 Text，自建 FontString 后立刻隐藏旧对象，
+ -- 避免两个 FontString 同时渲染同一段文字形成"重影"。
+ local builtin=item.Text
+ local fs
+ if type(item.CreateFontString)=="function" then
+  local ok,created=pcall(item.CreateFontString,item,nil,"OVERLAY","GameFontHighlight")
+  if ok and created then
+   if type(created.SetPoint)=="function" then pcall(created.SetPoint,created,"CENTER",item,"CENTER",0,0) end
+   if type(created.SetJustifyH)=="function" then pcall(created.SetJustifyH,created,"CENTER") end
+   if type(created.SetJustifyV)=="function" then pcall(created.SetJustifyV,created,"CENTER") end
+   item.Text=created; fs=created
+  end
+ end
+ if builtin and builtin~=fs and type(builtin.Hide)=="function" then pcall(builtin.Hide,builtin) end
+ if not fs then fs=buttonFont(item) end
+ if fs then
+  -- 清空描边：深底上的 OUTLINE 会呈现为第二个错位文字；GameFontHighlight 本体已足够清晰。
+  applyFont(fs,FONT.body,true)
+  if type(fs.SetTextColor)=="function" then pcall(fs.SetTextColor,fs,unpack(UI.text)) end
+ end
+ -- 仍调用 rawSetText 以兼容依赖 .text 字段的既有 mock/测试；内建 Text 已在上方 Hide，
+ -- 即使旧 SetText 写入它也不会渲染，真正可见的文字只有自建 self.Text 一处。
+ local rawSetText=item.SetText
+ item.GetFontString=function(self) return self.Text end
+ item.SetText=function(self,value)
+  if type(rawSetText)=="function" then pcall(rawSetText,self,value) end
+  self.value=value
+  local target=self.Text
+  if target and type(target.SetText)=="function" then pcall(target.SetText,target,value or "") end
+ end
+ item.GetText=function(self) return self.value end
  item:SetText(text); item:SetScript("OnClick",callback)
- -- 按钮悬停/离开强调态：仅改文字色，不改模板的按下/禁用绘制与点击语义。
+ -- 悬停强调：文字转青绿焦点色 + 边框/背景提亮；离开恢复来源语义色或冷白蓝。
  item:SetScript("OnEnter",function(self)
-  local fs=buttonFont(self); if fs and type(fs.SetTextColor)=="function" then fs:SetTextColor(unpack(UI.accent)) end
+  paintButton(self,true)
+  local f=buttonFont(self); if f and type(f.SetTextColor)=="function" then pcall(f.SetTextColor,f,unpack(UI.accent)) end
  end)
  item:SetScript("OnLeave",function(self)
-  local fs=buttonFont(self); if fs and type(fs.SetTextColor)=="function" then fs:SetTextColor(unpack(UI.text)) end
+  paintButton(self,false)
+  local f=buttonFont(self); if f and type(f.SetTextColor)=="function"
+   then pcall(f.SetTextColor,f,unpack(self._qualityColor or UI.text)) end
  end)
+ paintButton(item,false)
  return trackEditor(item)
 end
+-- 共享控件绘制层（仅呈现层）：导出已验证的冷蓝绘制原语，供同插件其它 UI（如 RuntimeControls）
+-- 复用，消除「各画各的」红金模板。不改变任何判定、文案、回调、门禁或派发路径。
+local function paintInput(edit)
+ if type(edit.SetBackdrop)=="function" then pcall(edit.SetBackdrop,edit,BTN_BACKDROP) end
+ if type(edit.SetBackdropColor)=="function" then
+  pcall(edit.SetBackdropColor,edit,unpack(UI.input))
+  pcall(edit.SetBackdropBorderColor,edit,unpack(UI.border))
+ end
+end
+local function paintText(fs,color)
+ if fs and type(fs.SetTextColor)=="function" then pcall(fs.SetTextColor,fs,unpack(color or UI.text)) end
+end
+local Theme={
+ UI=UI, backdrop=BTN_BACKDROP,
+ paintButton=paintButton, buttonFont=buttonFont, paintInput=paintInput, paintText=paintText,
+}
+P.UITheme=Theme
+lab.UITheme=lab.UITheme or Theme
 local function makeInput(parent,x,y,width,key,group)
  local edit=CreateFrame("EditBox",nil,parent,"InputBoxTemplate")
  edit:SetSize(width,26); edit:SetPoint("TOPLEFT",parent,"TOPLEFT",x,y)
  edit:SetAutoFocus(false); edit:SetMaxLetters(24)
+ -- 输入框冷蓝背景+边框（对齐原版 CreateEditBox）；保留输入与草稿行为。
+ if type(edit.SetBackdrop)=="function" then pcall(edit.SetBackdrop,edit,BTN_BACKDROP) end
+ if type(edit.SetBackdropColor)=="function" then
+  pcall(edit.SetBackdropColor,edit,unpack(UI.input))
+  pcall(edit.SetBackdropBorderColor,edit,unpack(UI.border))
+ end
  -- 输入焦点语义：accent 文字色标示当前焦点，失焦回主文字色（不改输入与草稿行为）。
  edit:SetScript("OnEditFocusGained",function(self) self:SetTextColor(unpack(UI.accent)) end)
  edit:SetScript("OnEditFocusLost",function(self) self:SetTextColor(unpack(UI.text)) end)
@@ -356,6 +470,10 @@ local function refreshWorkspacePage(force)
  if type(window.pageBody.SetHeight)=="function" then window.pageBody:SetHeight(activePage=="controls" and 48 or 340) end
  if window.pageNotice and window.pageNotice:GetText()=="" then
   window.pageNotice:SetText(force and "已刷新当前页。" or "光环和 CDM 编辑仅保存到当前角色；切换页不会自动保存草稿。")
+ end
+ if window.intentButton and lab.RuntimeControls and type(lab.RuntimeControls.snapshot)=="function" then
+  local snap=lab.RuntimeControls.snapshot()
+  window.intentButton:SetText(snap and snap.intent and "撤销意图" or "开启意图")
  end
  if window.pageRefresh then
   window.pageRefresh:SetText(activePage=="assets" and "刷新资源索引" or "刷新当前页")
@@ -691,7 +809,7 @@ refresh=function()
  local list=d.profile[kind]
  local visible=viewMode=="catalog" and catalogEntries() or visibleSlots(list)
  local maxPage=math.max(1,math.ceil(#visible/PAGE_SIZE)); page=math.max(1,math.min(page,maxPage))
- window.summary:SetText("光环 "..#d.profile.aura.." / 16　·　CDM "..#d.profile.cdm.." / 16　·　"..(d.dirty and "有未保存修改" or "已载入当前角色配置"))
+ window.summary:SetText("光环 "..#d.profile.aura.."/16 · CDM "..#d.profile.cdm.."/16 · "..(d.dirty and "有未保存修改" or "已载入配置"))
  for i,item in ipairs(rows) do
   local index=(page-1)*PAGE_SIZE+i; local entry=visible[index]
   if entry then
@@ -702,6 +820,9 @@ refresh=function()
     local row=entry.row; item.catalog=nil; item.index=entry.index
     local quality=publicStatus(row)
     item:SetText((selected==entry.index and "▶ " or "")..entry.index..". "..entryName(row).."　"..(row.enabled and "启用" or "停用").."　优先级 "..row.priority.."　"..qualityMark(quality).." "..quality)
+    -- 语义色只作辅助通道；形状+文字编码与选中态 ▶ 前缀不变。
+    local fs=buttonFont(item); item._qualityColor=qualityColor(quality)
+    if fs and type(fs.SetTextColor)=="function" then pcall(fs.SetTextColor,fs,unpack(item._qualityColor)) end
    end
    item:Show()
   else item.index=nil; item.catalog=nil; item:Hide() end
@@ -759,11 +880,44 @@ end
 local function build()
  local f=CreateFrame("Frame","TEF10ObservationPanel",UIParent,"BasicFrameTemplateWithInset"); window=f
  f:SetSize(760,720); f:SetPoint("CENTER"); f:SetFrameStrata("DIALOG"); f:SetMovable(true); f:EnableMouse(true); f:RegisterForDrag("LeftButton"); f:SetClampedToScreen(true)
+ -- 冷蓝面板底色覆盖暴雪默认纹理（呈现层）。BasicFrameTemplateWithInset 的 Inset 由暴雪绘制，
+ -- 这里只改 SetBackdropColor/BorderColor；不改标题栏按钮、拖拽与关闭语义。
+ if type(f.SetBackdropColor)=="function" then
+  pcall(f.SetBackdropColor,f,unpack(UI.panel))
+  pcall(f.SetBackdropBorderColor,f,unpack(UI.border))
+ end
  f:SetScript("OnDragStart",f.StartMoving); f:SetScript("OnDragStop",f.StopMovingOrSizing)
-  f.TitleText:SetText("TEF Next · 状态与观察管理")
+  f.TitleText:SetText("TEF Next · 战术工作区")
+ applyFont(f.TitleText,FONT.section)
+ -- 冷白蓝标题：原版暴雪金黄 + 阴影破坏冷蓝主题，且阴影在深底上显"重影"。
+ if type(f.TitleText.SetTextColor)=="function" then pcall(f.TitleText.SetTextColor,f.TitleText,unpack(UI.text)) end
+ -- 标题左对齐，避免与右上主操作按钮重叠（原居中 20 号字压到「开启意图」）。
+ if type(f.TitleText.ClearAllPoints)=="function" then pcall(f.TitleText.ClearAllPoints,f.TitleText) end
+ if type(f.TitleText.SetPoint)=="function" then pcall(f.TitleText.SetPoint,f.TitleText,"TOPLEFT",f,"TOPLEFT",34,-12) end
+ if type(f.TitleText.SetJustifyH)=="function" then pcall(f.TitleText.SetJustifyH,f.TitleText,"LEFT") end
  if f.CloseButton then f.CloseButton:SetScript("OnClick",close) end
-  makeLabel(f,"当前角色设置工作台 · 光环／CDM 各最多 16 槽 · Format 10 公开状态只读实验",24,-48,560)
- makeButton(f,"关闭",640,-16,96,28,close)
+  -- 单行说明保留完整口径（含「光环／CDM 各最多 16 槽」），宽度限定在 360px
+  -- 以内，与右侧主操作组（x>=404）水平分离，互不遮罩。
+  makeLabel(f,"Format 10 · 光环／CDM 各最多 16 槽 · 状态只读",24,-46,360,FONT.hint)
+ -- 右上主操作对齐原版 Studio：开启/撤销运行意图复用 RuntimeControls 现有门禁接口；
+ -- 保存当前角色复用本面板 save()（含冲突校验）。不新增任何派发或写盘路径。
+ local function toggleIntentFromPanel()
+  local rc=lab.RuntimeControls
+  if not rc or type(rc.snapshot)~="function" then status("运行控制模块不可用，未更改意图。"); return end
+  local snap=rc.snapshot(); if not snap then status("运行控制状态不可读，未更改意图。"); return end
+  local ok,reason
+  if snap.intent then ok,reason=rc.stopFromHUD()
+  else ok,reason=rc.startFromHUD() end
+  status(ok and (reason or "运行意图已更新") or ("未更改："..tostring(reason)))
+ end
+ -- 主操作组移到标题栏下方的内容区（y=-46），与说明文字同行；右边界严格对齐
+ -- 页签行右边界 716（24+6*100+92），并与面板边框/红 X 保持 44px 安全距离。
+ -- 原 y=-16 压在标题栏与内容区分界线上，视觉上像"在边框外"。
+ -- 从右向左显式累加宽度+间距：关闭 72、保存 120、意图 108、间距 6。
+ local HEADER_RIGHT=716; local GAP=6; local edge=HEADER_RIGHT
+ edge=edge-72;         makeButton(f,"关闭",edge,-42,72,28,close)
+ edge=edge-GAP-120;    makeButton(f,"保存当前角色",edge,-42,120,28,function() save() end)
+ edge=edge-GAP-108;    f.intentButton=makeButton(f,"开启意图",edge,-42,108,28,toggleIntentFromPanel)
   f.class=makeLabel(f,"",24,-108,712)
   for index,key in ipairs(pageOrder) do
    local pageKey=key
@@ -773,6 +927,11 @@ local function build()
   f.kind=makeLabel(f,"",24,-138,300); f.summary=makeLabel(f,"",24,-164,380)
   f.searchLabel=makeLabel(f,"搜索当前清单或目录",420,-138,220)
   f.search=trackEditor(CreateFrame("EditBox",nil,f,"InputBoxTemplate")); f.search:SetSize(210,24); f.search:SetPoint("TOPLEFT",f,"TOPLEFT",420,-158); f.search:SetAutoFocus(false); f.search:SetMaxLetters(64)
+  if type(f.search.SetBackdrop)=="function" then pcall(f.search.SetBackdrop,f.search,BTN_BACKDROP) end
+  if type(f.search.SetBackdropColor)=="function" then
+   pcall(f.search.SetBackdropColor,f.search,unpack(UI.input)); pcall(f.search.SetBackdropBorderColor,f.search,unpack(UI.border))
+  end
+  f.search:SetTextColor(unpack(UI.text))
  f.search:SetScript("OnTextChanged",function() page=1; refresh() end)
   f.catalogRefresh=makeButton(f,"刷新目录",642,-160,94,28,function()
   if viewMode=="catalog" then
@@ -822,8 +981,10 @@ local function build()
    cdmForm.categories[index]=makeButton(cdmForm,categoryNames[value],240+(index-1)*112,-82,104,28,function() selectCategory(value) end)
  end
  cdmForm.enabled=trackEditor(CreateFrame("CheckButton",nil,cdmForm,"InterfaceOptionsCheckButtonTemplate")); cdmForm.enabled:SetPoint("TOPLEFT",cdmForm,"TOPLEFT",504,-88); cdmForm.enabled.Text:SetText("启用此槽")
+ if cdmForm.enabled.Text and type(cdmForm.enabled.Text.SetTextColor)=="function" then pcall(cdmForm.enabled.Text.SetTextColor,cdmForm.enabled.Text,unpack(UI.text)) end
  cdmForm.enabled:SetScript("OnClick",function() if not setting then pending=true; status("字段有未暂存修改；请暂存条目后再切换。") end end)
   auraForm.enabled=trackEditor(CreateFrame("CheckButton",nil,auraForm,"InterfaceOptionsCheckButtonTemplate")); auraForm.enabled:SetPoint("TOPLEFT",auraForm,"TOPLEFT",304,-68); auraForm.enabled.Text:SetText("启用此槽")
+ if auraForm.enabled.Text and type(auraForm.enabled.Text.SetTextColor)=="function" then pcall(auraForm.enabled.Text.SetTextColor,auraForm.enabled.Text,unpack(UI.text)) end
  auraForm.enabled:SetScript("OnClick",function() if not setting then pending=true; status("字段有未暂存修改；请暂存条目后再切换。") end end)
   f.status=makeLabel(f,"",24,-544,712)
   local actions=trackEditor(CreateFrame("Frame",nil,f)); actions:SetPoint("TOPLEFT",f,"TOPLEFT",24,-568); actions:SetSize(712,60)
@@ -843,8 +1004,8 @@ local function build()
  auraForm.inputs=fields.aura; cdmForm.inputs=fields.cdm
   trackingEditor=false
   local pagePanel=CreateFrame("Frame",nil,f); pagePanel:SetSize(760,720); pagePanel:SetPoint("TOPLEFT",f,"TOPLEFT",0,0); f.pagePanel=pagePanel
-  f.pageTitle=makeLabel(pagePanel,"",24,-138,712)
-  f.pageBody=makeLabel(pagePanel,"",24,-170,712)
+  f.pageTitle=makeLabel(pagePanel,"",24,-138,712,FONT.page)
+  f.pageBody=makeLabel(pagePanel,"",24,-170,712,FONT.body)
   if type(f.pageBody.SetJustifyV)=="function" then f.pageBody:SetJustifyV("TOP") end
   if type(f.pageBody.SetWordWrap)=="function" then f.pageBody:SetWordWrap(true) end
   if type(f.pageBody.SetHeight)=="function" then f.pageBody:SetHeight(340) end

@@ -287,19 +287,123 @@ function M.hotkey(action,state)
  M.held[action]=true
  if action=="open" then M.openGate() elseif action=="close" then M.closeGate() end
 end
+-- 暴雪字体自带阴影偏移，深底上呈"重影"；SetFont 的 flags 管不到，必须显式关闭。
+local function clearShadow(fs)
+ if type(fs)~="table" and type(fs)~="userdata" then return end
+ if type(fs.SetShadowColor)~="function" or type(fs.SetShadowOffset)~="function" then return end
+ pcall(fs.SetShadowColor,fs,0,0,0,0); pcall(fs.SetShadowOffset,fs,0,0)
+end
 local function label(parent,text,x,y,width)
  local value=parent:CreateFontString(nil,"ARTWORK","GameFontNormal")
  value:SetPoint("TOPLEFT",parent,"TOPLEFT",x,y); value:SetWidth(width or 420)
  value:SetJustifyH("LEFT"); value:SetText(text)
+ -- 冷白蓝正文色覆盖 GameFontNormal 默认色；仅呈现，不改文案与回调。
+ if type(value.SetTextColor)=="function" then pcall(value.SetTextColor,value,0.94,0.96,1.00,1) end
  if type(value.GetFont)=="function" and type(value.SetFont)=="function" then
   local ok,path,_,flags=pcall(value.GetFont,value); if ok and type(path)=="string" then pcall(value.SetFont,value,path,14,flags) end
  end
+ -- 关键：SetFont 会把阴影重置为字体对象默认偏移；必须在其之后再关阴影，否则重影依旧。
+ clearShadow(value)
  return value
 end
-local function setFontSize(value,size)
+local function setFontSize(value,size,clearFlags)
  if type(value)~="table" and type(value)~="userdata" then return end
- if type(value.GetFont)~="function" or type(value.SetFont)~="function" then return end
- local ok,path,_,flags=pcall(value.GetFont,value); if ok and type(path)=="string" then pcall(value.SetFont,value,path,size,flags) end
+ if type(value.GetFont)=="function" and type(value.SetFont)=="function" then
+  local ok,path,_,flags=pcall(value.GetFont,value); if ok and type(path)=="string" then pcall(value.SetFont,value,path,size,clearFlags and "" or flags) end
+ end
+ -- 关键：SetFont 会把阴影重置为字体对象默认偏移；必须在其之后再关阴影，否则重影依旧。
+ clearShadow(value)
+end
+-- 共享冷蓝绘制层（仅呈现层）：优先复用 ObservationPanel 导出的 lab.UITheme，独立加载时回退到
+-- 同值 token。所有 API 调用带 type/pcall 守卫以兼容测试替身；只改控件外观，不改任何文案、
+-- 回调、门禁或派发路径。根因：暴雪 UIPanelButtonTemplate/InputBoxTemplate 自带红金贴图，
+-- 设文字色无法改背景，必须换 BackdropTemplate + WHITE8X8 纯色（对齐原版 Studio）。
+local FALLBACK_UI={
+ accent={0.25,0.90,0.80,1}, text={0.94,0.96,1.00,1},
+ border={0.34,0.44,0.58,1}, input={0.035,0.05,0.08,1},
+ button={0.07,0.10,0.15,1}, hover={0.12,0.20,0.28,1},
+}
+local function uiColors()
+ local theme=lab.UITheme
+ if theme and type(theme.UI)=="table" then return theme.UI end
+ return FALLBACK_UI
+end
+local BTN_BACKDROP={bgFile="Interface\\Buttons\\WHITE8X8",edgeFile="Interface\\Buttons\\WHITE8X8",edgeSize=1}
+local function uiButtonPaint(item,hover)
+ local c=uiColors()
+ if type(item.SetBackdrop)=="function" then pcall(item.SetBackdrop,item,BTN_BACKDROP) end
+ if type(item.SetBackdropColor)=="function" then pcall(item.SetBackdropColor,item,unpack(hover and c.hover or c.button)) end
+ if type(item.SetBackdropBorderColor)=="function" then pcall(item.SetBackdropBorderColor,item,unpack(hover and c.accent or c.border)) end
+end
+local function uiInputPaint(item,focus)
+ local c=uiColors()
+ if type(item.SetBackdrop)=="function" then pcall(item.SetBackdrop,item,BTN_BACKDROP) end
+ if type(item.SetBackdropColor)=="function" then pcall(item.SetBackdropColor,item,unpack(c.input)) end
+ if type(item.SetBackdropBorderColor)=="function" then pcall(item.SetBackdropBorderColor,item,unpack(focus and c.accent or c.border)) end
+end
+local function uiFontString(item)
+ if type(item.GetFontString)=="function" then local ok,fs=pcall(item.GetFontString,item); if ok and fs then return fs end end
+ return item.Text
+end
+local function uiTextPaint(item,color,size)
+ local fs=uiFontString(item)
+ if fs and type(fs.SetTextColor)=="function" then pcall(fs.SetTextColor,fs,unpack(color or uiColors().text)) end
+ if fs and size then setFontSize(fs,size) end
+end
+-- 关键修复：BackdropTemplate 不自动创建 Text FontString，真实客户端按钮文字为空。
+-- 显式创建居中 FontString 并接管 SetText/GetText，兼容测试 mock 预置 Text 的情况。
+local function uiEnsureText(item,size)
+ -- 单一文字层：先隐藏模板内建 Text，避免与自建 FontString 双重渲染成"重影"。
+ local builtin=item.Text
+ local fs
+ if type(item.CreateFontString)=="function" then
+  local ok,created=pcall(item.CreateFontString,item,nil,"OVERLAY","GameFontHighlight")
+  if ok and created then
+   if type(created.SetPoint)=="function" then pcall(created.SetPoint,created,"CENTER",item,"CENTER",0,0) end
+   if type(created.SetJustifyH)=="function" then pcall(created.SetJustifyH,created,"CENTER") end
+   if type(created.SetJustifyV)=="function" then pcall(created.SetJustifyV,created,"CENTER") end
+   item.Text=created; fs=created
+  end
+ end
+ if builtin and builtin~=fs and type(builtin.Hide)=="function" then pcall(builtin.Hide,builtin) end
+ if not fs then fs=uiFontString(item) end
+ if fs then
+  setFontSize(fs,size or 14,true)
+  if type(fs.SetTextColor)=="function" then pcall(fs.SetTextColor,fs,unpack(uiColors().text)) end
+ end
+ -- 仍调用 rawSetText 兼容既有 mock；内建 Text 已 Hide，不会双重渲染。
+ local rawSetText=item.SetText
+ item.GetFontString=function(self) return self.Text end
+ item.SetText=function(self,value)
+  if type(rawSetText)=="function" then pcall(rawSetText,self,value) end
+  self.value=value
+  local target=self.Text
+  if target and type(target.SetText)=="function" then pcall(target.SetText,target,value or "") end
+ end
+ item.GetText=function(self) return self.value end
+ return fs
+end
+local function uiButton(parent,text,x,y,w,fn,size,h)
+ local item=CreateFrame("Button",nil,parent,"BackdropTemplate")
+ item:SetSize(w,h or 28); item:SetPoint("TOPLEFT",parent,"TOPLEFT",x,y)
+ uiButtonPaint(item,false)
+ uiEnsureText(item,size or 14)
+ item:SetText(text)
+ uiTextPaint(item,nil,size or 14)
+ item:SetScript("OnEnter",function(self) uiButtonPaint(self,true); uiTextPaint(self,uiColors().accent) end)
+ item:SetScript("OnLeave",function(self) uiButtonPaint(self,false); uiTextPaint(self,nil) end)
+ item:SetScript("OnClick",fn)
+ return item
+end
+local function uiInput(parent,x,y,w,size)
+ local item=CreateFrame("EditBox",nil,parent,"BackdropTemplate")
+ item:SetSize(w,28); item:SetPoint("TOPLEFT",parent,"TOPLEFT",x,y)
+ item:SetAutoFocus(false); uiInputPaint(item,false)
+ if type(item.SetTextColor)=="function" then pcall(item.SetTextColor,item,unpack(uiColors().text)) end
+ setFontSize(item,size or 14)
+ item:SetScript("OnEditFocusGained",function(self) uiInputPaint(self,true) end)
+ item:SetScript("OnEditFocusLost",function(self) uiInputPaint(self,false) end)
+ return item
 end
 local function hudAnchors()
  return {TOP="TOP",TOPLEFT="TOPLEFT",TOPRIGHT="TOPRIGHT",LEFT="LEFT",CENTER="CENTER",RIGHT="RIGHT",BOTTOM="BOTTOM",BOTTOMLEFT="BOTTOMLEFT",BOTTOMRIGHT="BOTTOMRIGHT"}
@@ -395,9 +499,7 @@ function M.ensureHUD()
  M.hudTitle=hudLabel("派发控制",8,-6,224); setFontSize(M.hudTitle,12)
  M.hudState=hudLabel("状态未知",8,-24,224); setFontSize(M.hudState,12)
  local function hudButton(text,x,width,callback)
-  local item=CreateFrame("Button",nil,hud,"UIPanelButtonTemplate"); item:SetSize(width,26); item:SetPoint("TOPLEFT",hud,"TOPLEFT",x,-46); item:SetText(text)
-  if type(item.GetFontString)=="function" then setFontSize(item:GetFontString(),12) end
-  item:SetScript("OnClick",callback); return item
+  return uiButton(hud,text,x,-46,width,callback,12,26)
  end
  M.hudStart=hudButton("开始派发",8,70,function() M.startFromHUD() end)
  M.hudStop=hudButton("停止派发",84,70,function() M.stopFromHUD() end)
@@ -444,14 +546,13 @@ function M.buildInline(parent)
  if M.inlineRoot then M.inlineRoot:Show(); M.refreshPanel(); return M.inlineRoot end
  local root=CreateFrame("Frame",nil,parent); root:SetSize(712,430); root:SetPoint("TOPLEFT",parent,"TOPLEFT",24,-224); M.inlineRoot=root; M.panel=root
  local function button(text,x,y,w,fn)
-  local item=CreateFrame("Button",nil,root,"UIPanelButtonTemplate"); item:SetSize(w,28); item:SetPoint("TOPLEFT",root,"TOPLEFT",x,y); item:SetText(text)
-  if type(item.GetFontString)=="function" then setFontSize(item:GetFontString(),14) end
-  item:SetScript("OnClick",fn); return item
+  return uiButton(root,text,x,y,w,fn,14,28)
  end
  local function checkbox(text,key,x,y)
   local item=CreateFrame("CheckButton",nil,root,"InterfaceOptionsCheckButtonTemplate")
   item:SetPoint("TOPLEFT",root,"TOPLEFT",x,y); item.Text:SetText(text)
   setFontSize(item.Text,14)
+  if type(item.Text.SetTextColor)=="function" then pcall(item.Text.SetTextColor,item.Text,unpack(uiColors().text)) end
   item:SetScript("OnClick",function(self)
    local ok,reason=M.set(key,self:GetChecked()==true); M.refreshPanel(ok and "控制已保存" or reason)
   end)
@@ -476,7 +577,7 @@ function M.buildInline(parent)
  local entries={{"启停","intent",0},{"开门","open",240},{"关门","close",480}}
  for _,entry in ipairs(entries) do
   local title,name,x=unpack(entry); label(root,title,x,-198,70)
-  local edit=CreateFrame("EditBox",nil,root,"InputBoxTemplate"); edit:SetSize(132,28); edit:SetPoint("TOPLEFT",root,"TOPLEFT",x,-218); edit:SetAutoFocus(false); setFontSize(edit,14)
+  local edit=uiInput(root,x,-218,132,14)
   edit:SetScript("OnKeyDown",function(self,key)
    if type(self.SetPropagateKeyboardInput)~="function" then M.refreshPanel("客户端不支持安全按键捕获"); return end
    self:SetPropagateKeyboardInput(false)
@@ -494,7 +595,7 @@ function M.buildInline(parent)
   M.panelKeys[name]=edit
  end
  label(root,"半自动触发键（仅限未绑定的字母、数字或 F1–F12）",0,-254,390)
- local semiEdit=CreateFrame("EditBox",nil,root,"InputBoxTemplate"); semiEdit:SetSize(104,28); semiEdit:SetPoint("TOPLEFT",root,"TOPLEFT",0,-276); semiEdit:SetAutoFocus(false); setFontSize(semiEdit,14)
+ local semiEdit=uiInput(root,0,-276,104,14)
  semiEdit:SetScript("OnKeyDown",function(self,key)
   if type(self.SetPropagateKeyboardInput)~="function" then M.refreshPanel("客户端不支持安全按键捕获"); return end
   self:SetPropagateKeyboardInput(false)

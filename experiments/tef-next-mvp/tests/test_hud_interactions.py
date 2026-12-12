@@ -26,7 +26,7 @@ def test_display_binding_keeps_modifiers_without_changing_identity(binding,expec
     assert format_hud_binding(binding)==expected and original==binding
 
 @pytest.mark.parametrize('mode',list(ObservationHud.SIZES))
-@pytest.mark.parametrize('button,modifier,command',[(Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier,'start'),(Qt.MouseButton.RightButton,Qt.KeyboardModifier.NoModifier,'pause'),(Qt.MouseButton.LeftButton,Qt.KeyboardModifier.ControlModifier,'toggle'),(Qt.MouseButton.RightButton,Qt.KeyboardModifier.ControlModifier,'front')])
+@pytest.mark.parametrize('button,modifier,command',[(Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier,'gate'),(Qt.MouseButton.RightButton,Qt.KeyboardModifier.NoModifier,'close_or_single'),(Qt.MouseButton.LeftButton,Qt.KeyboardModifier.ControlModifier,'toggle'),(Qt.MouseButton.RightButton,Qt.KeyboardModifier.ControlModifier,'front')])
 def test_primary_clicks_are_independent_of_mode_button(hud,mode,button,modifier,command):
     hud.set_mode(mode);events=[];hud.control_requested.connect(events.append)
     point=(hud.primary_rect().center()+QPointF(hud.MARGIN,hud.MARGIN)).toPoint()
@@ -44,9 +44,9 @@ def test_drag_never_dispatches_and_position_lock_keeps_clicks(hud,mode):
     assert hud.pos()!=before and events==[]
     hud.set_locked(True);before=hud.pos()
     QTest.mouseClick(hud,Qt.MouseButton.LeftButton,pos=point)
-    assert hud.pos()==before and events==['start']
+    assert hud.pos()==before and events==['gate']
     hud.set_mouse_passthrough(True);QTest.mouseClick(hud,Qt.MouseButton.LeftButton,pos=point)
-    assert events==['start'] and hud.windowFlags()&Qt.WindowType.WindowTransparentForInput
+    assert events==['gate'] and hud.windowFlags()&Qt.WindowType.WindowTransparentForInput
 
 @pytest.mark.parametrize('kind',('ordinary','queue'))
 def test_pulse_deduplicates_requests_and_restores_at_240ms(kind):
@@ -94,9 +94,44 @@ def test_log_adapter_never_changes_audit_outcome_or_calls_input():
 def test_workbench_hud_controls_use_only_existing_local_handlers(tmp_path):
     app=QApplication.instance() or QApplication([]);w=Workbench(tmp_path,observe=False);calls=[]
     w.toggle_dispatch=lambda enabled:calls.append(('local',enabled));w.bring_to_front=lambda:calls.append(('front',None))
-    w.hud_controller.command('start');w.priority_active=True;w.hud_controller.command('pause');w.hud_controller.command('toggle');w.hud_controller.command('front')
-    assert calls==[('local',True),('local',False),('local',False),('front',None)]
+    w.open_hud_gate_round=lambda:calls.append(('gate',None));w.close_or_single_hud=lambda:calls.append(('close_or_single',None))
+    w.hud_controller.command('gate');w.hud_controller.command('close_or_single');w.priority_active=True;w.hud_controller.command('toggle');w.hud_controller.command('front')
+    assert calls==[('gate',None),('close_or_single',None),('local',False),('front',None)]
     w.priority_active=False;w.close()
+
+
+def test_hud_gate_round_waits_for_combat_then_starts_and_closes_on_exit(tmp_path):
+    app=QApplication.instance() or QApplication([])
+    w=Workbench(tmp_path,observe=False);calls=[]
+    w.selected=('优先级推荐','MAGE:single','single',{})
+    def toggle(enabled):
+        # 模拟真实 toggle_dispatch：首行会先清掉本地开门轮次。
+        calls.append(enabled)
+        w._clear_hud_gate_round('工作台显式启动' if enabled else '本地派发关闭')
+        w.priority_active=enabled
+    w.toggle_dispatch=toggle
+    w.open_hud_gate_round()
+    assert w.hud_gate_round is not None and w.hud_gate_round['state']=='opened' and calls==[]
+    w._drive_hud_gate_round({'战斗':1})
+    assert calls==[True] and w.hud_gate_round['state']=='combat'
+    w._drive_hud_gate_round({'战斗':0})
+    assert calls==[True,False] and w.hud_gate_round is None
+    w.close()
+
+
+def test_hud_right_click_closes_active_round_or_dispatches_single(tmp_path):
+    app=QApplication.instance() or QApplication([])
+    w=Workbench(tmp_path,observe=False);calls=[]
+    w.selected=('优先级推荐','MAGE:single','single',{})
+    w.toggle_dispatch=lambda enabled:(calls.append(enabled),setattr(w,'priority_active',enabled))
+    w.priority_active=True; w.hud_gate_round={'state':'combat','started':0}
+    w.close_or_single_hud()
+    assert calls==[False] and w.hud_gate_round is None and w.hud_single_shot is False
+    w._dispatch_start_readiness=lambda journal_exists=None:(True,'')
+    w.arm_priority_once=lambda:setattr(w,'priority_active',True)
+    w.close_or_single_hud()
+    assert w.hud_single_shot is True and w.priority_active is True and calls==[False]
+    w.close()
 
 def test_legacy_combined_lock_migrates_and_new_controls_persist(tmp_path):
     from PySide6.QtCore import QSettings

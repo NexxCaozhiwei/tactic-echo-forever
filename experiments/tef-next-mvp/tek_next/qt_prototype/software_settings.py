@@ -54,11 +54,15 @@ class SoftwareSettingsDialog(QDialog):
         selected = settings.get("predispatch_lead", 0.2)
         selected_tenths = round(float(selected) * 10) if type(selected) in (int, float) else 2
         self.predispatch_lead.setCurrentIndex(max(0, self.predispatch_lead.findData(selected_tenths)))
+        self.continue_on_problem = QCheckBox("问题只记录不暂停派发（实验口径）")
+        self.continue_on_problem.setChecked(settings.get("continue_dispatch_on_problem", True) is True)
         form.addRow("工作台界面刷新", self.poll_interval)
         form.addRow("启动行为", self.auto_observe)
         form.addRow("预派发提前量", self.predispatch_lead)
+        form.addRow("问题处理", self.continue_on_problem)
         layout.addLayout(form)
-        note = QLabel("预派发只在当前施法剩余时间不大于所选值时尝试下一跳，且只消费第十版公开精确读条身份。已发出的按键会继续跟踪精确回执，不因前一条施法失败而撤销。")
+        note = QLabel("预派发只在当前施法剩余时间不大于所选值时尝试下一跳，且只消费第十版公开精确读条身份。已发出的按键会继续跟踪精确回执，不因前一条施法失败而撤销。\n"
+                      "勾选“问题只记录不暂停派发”后，内部异常、审计记录失败、回执未知等实验问题会独立记录并继续下一轮；手动暂停、自动模式脱战、停止观察与物理输入保护仍按原规则生效。")
         note.setWordWrap(True)
         layout.addWidget(note)
         layout.addStretch(1)
@@ -88,7 +92,7 @@ class SoftwareSettingsDialog(QDialog):
         protection = runtime.get("输入保护", {}) if isinstance(runtime, dict) else {}
         text.setPlainText("所有模式：新鲜观察帧、游戏前台及采集窗口一致、实体输入监控健康、人工按键释放、派发按键无冲突、发送前复核。\n"
                           "输入上限：全局不超过 10 次/秒；超过 5 秒内连续 3 次原生输入异常时锁定。\n"
-                          "未知回执：输入函数开始后没有精确回执时停止并要求人工核查，不自动重发。\n\n当前诊断：\n" +
+                          "未知回执：默认按“问题只记录不暂停派发”处理，记录独立待核查项后继续下一轮，不推断旧输入成功；关闭该实验选项时回退为停止并要求人工核查。\n\n当前诊断：\n" +
                           json.dumps(protection, ensure_ascii=False, indent=2, default=str))
         layout.addWidget(text, 1)
         self.tabs.addTab(page, "输入保护")
@@ -105,7 +109,7 @@ class SoftwareSettingsDialog(QDialog):
         page, layout = self._page("日志与诊断", "诊断包只收集TEK Next本地状态摘要及实验日志；不包含策略工作区、原始截图、宏正文或游戏SavedVariables。日志按大小滚动，默认保留30天。")
         form = QFormLayout()
         self.retention = QComboBox()
-        self.manual_receipt_guard = QCheckBox("诊断：人工输入变化时将当前回执判为歧义并暂停")
+        self.manual_receipt_guard = QCheckBox("诊断：人工输入变化时将当前回执判为歧义并转问题处理")
         self.manual_receipt_guard.setChecked(settings.get('diagnostic_manual_receipt_guard',False) is True)
         form.addRow(self.manual_receipt_guard)
         for days in (7, 30, 90):
@@ -198,4 +202,5 @@ class SoftwareSettingsDialog(QDialog):
                 "auto_start_observation": self.auto_observe.isChecked(),
                 "log_retention_days": int(self.retention.currentData()),
                 "log_file_size_mb": self.log_size.value(),
-                "predispatch_lead": round(int(self.predispatch_lead.currentData()) / 10, 1)}
+                "predispatch_lead": round(int(self.predispatch_lead.currentData()) / 10, 1),
+                "continue_dispatch_on_problem": self.continue_on_problem.isChecked()}

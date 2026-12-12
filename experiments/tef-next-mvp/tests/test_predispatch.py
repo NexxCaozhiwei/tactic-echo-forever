@@ -37,6 +37,13 @@ def test_predispatch_lead_default_and_setting_range():
     assert TAIL_LEAD_MIN == 0.1 and TAIL_LEAD_MAX == 0.5 and TAIL_LEAD == 0.2
 
 
+def test_dispatch_problem_continue_default_is_opt_out():
+    assert DEFAULTS['continue_dispatch_on_problem'] is True
+    assert normalize_settings({})['continue_dispatch_on_problem'] is True
+    assert normalize_settings({'continue_dispatch_on_problem': False})['continue_dispatch_on_problem'] is False
+    assert normalize_settings({'continue_dispatch_on_problem': 'false'})['continue_dispatch_on_problem'] is True
+
+
 def test_cast_tail_controller_hot_switches_lead_without_crossing_boundary():
     controller = CastTailController(clock=lambda: 100.0, lead=0.2)
     assert controller.lead == 0.2

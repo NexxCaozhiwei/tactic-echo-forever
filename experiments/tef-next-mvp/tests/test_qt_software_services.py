@@ -69,5 +69,6 @@ def test_software_settings_window_exposes_eight_native_settings_pages():
     assert dialog.tabs.count() == 8
     assert dialog.values() == {"poll_interval_ms": 300, "capture_backend": "pillow",
         "auto_start_observation": False, "log_retention_days": 90, "log_file_size_mb": 5,
-        "diagnostic_manual_receipt_guard":False,"predispatch_lead":0.2}
+        "diagnostic_manual_receipt_guard":False,"predispatch_lead":0.2,
+        "continue_dispatch_on_problem":True}
     assert dialog.capture_backend.findData("wgc") >= 0

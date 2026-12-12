@@ -78,6 +78,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
         # 本机运行模式（游戏端门禁已旁路）：manual/auto/semi/stop 全部由 QT 决定何时编排。
         self.dispatch_mode='manual'; self.dispatch_semi_key=None
         self.auto_paused=False; self.auto_last_combat=None
+        # HUD 左键本地开门轮次与右键单发：纯本地语义，不写游戏端门禁。
+        self.hud_gate_round=None; self.hud_single_shot=False
         self._spell_name_dirty=False
         self.observation_status='DISCONNECTED'; self.observation_reason='等待观察'
         self._observation_state_class=None; self._observation_degraded_since=None; self._last_issue_observation=None
@@ -597,8 +599,11 @@ class Workbench(ProjectTransferActions,QMainWindow):
             hud_icon=self.assets.icon_file(live_icon) if live_icon else self.assets.icon('spell',sid)
             self.hud.set_recommendation(hud_icon,self._hud_spell_name(sid))
         else:
-            self.hud.set_recommendation(self.assets.class_icon(self.current_class if fresh and recommendation_status=='NO_CANDIDATE' else None),
-                '职业图标' if recommendation_status=='NO_CANDIDATE' else '推荐未知')
+            # 与原版 HUD 一致：APL 无候选时显示当前职业图标。公开帧短暂过期时
+            # current_class 会被清空，此时沿用同一角色最近一次公开职业，避免把
+            # 熟悉的职业图标误退化为问号；职业从未确认过才显示占位。
+            class_token=self.current_class or self.historical_class
+            self.hud.set_recommendation(self.assets.class_icon(class_token),'职业图标' if class_token else '推荐未知')
         preview_ids=[]
         for item in report.get('rows',[]):
             other=item.get('spellID')
@@ -674,18 +679,105 @@ class Workbench(ProjectTransferActions,QMainWindow):
 
     def toggle_dispatch(self,enabled):
         if enabled:
+            self._clear_hud_gate_round('工作台显式启动')
             kind=self.selected[0] if self.selected else None
             if kind=='增益与紧急': self.arm_maintenance()
             elif kind=='优先级推荐': self.arm_priority_once()
             elif kind=='列表循环': self.arm_sequence()
             else: self.statusBar().showMessage('请先选择优先级推荐或列表循环方案。',5000)
         else:
+            self._clear_hud_gate_round('本地派发关闭')
             if self.dispatch_mode=='auto': self.auto_paused=True
             if self.maintenance_active:
                 self.stop_maintenance('从工作台开关停止')
             elif self.priority_active:
                 self.pause_priority('手动暂停')
         self.sync_dispatch_toggle()
+
+    def _clear_hud_gate_round(self,reason):
+        """清除本地开门轮次；不改变已经在途的精确回执。"""
+        if self.hud_gate_round is None:return
+        self.hud_gate_round=None
+        if self.priority_audit:
+            self.priority_audit.write('hud_gate_round_cleared',reason=reason)
+
+    def _hud_round_active(self):
+        return bool(self.priority_active or self.maintenance_active)
+
+    def open_hud_gate_round(self):
+        """HUD 左键：对齐原版开门轮次；脱战等待进战，进战后启动本地派发。"""
+        if self._hud_round_active():
+            self.statusBar().showMessage('已有本地派发运行；右键可关门回到待机',4000)
+            return
+        if not self.selected:
+            self.statusBar().showMessage('请先选择派发方案，再使用 HUD 左键开门',4000)
+            return
+        self.hud_single_shot=False
+        fields=self.latest_fields if isinstance(self.latest_fields,dict) else {}
+        combat=fields.get('战斗')
+        if combat==1:
+            self.toggle_dispatch(True)
+            if self._hud_round_active():
+                self.hud_gate_round={'state':'combat','started':time.monotonic()}
+                self.statusBar().showMessage('本地开门轮次：已在战斗中启动派发',4000)
+            return
+        self.hud_gate_round={'state':'opened','started':time.monotonic()}
+        self.statusBar().showMessage('本地开门轮次：等待进战（最多 15 秒）',4000)
+
+    def close_or_single_hud(self):
+        """HUD 右键：运行中关门待机；未运行时单发当前优先级推荐。"""
+        if self._hud_round_active() or self.hud_gate_round is not None:
+            self._clear_hud_gate_round('HUD 右键关门')
+            if self._hud_round_active(): self.toggle_dispatch(False)
+            self.statusBar().showMessage('本地派发已关门；进度与配置保留',4000)
+            return
+        self.dispatch_single_candidate()
+
+    def dispatch_single_candidate(self):
+        """HUD 右键单发：只消费当前优先级推荐的一次尝试，成功后不继续下一跳。"""
+        if not self.selected or self.selected[0]!='优先级推荐':
+            self.statusBar().showMessage('HUD 单发仅支持当前选中的优先级推荐方案',4000)
+            return
+        ready,reason=self._dispatch_start_readiness()
+        if not ready:
+            self.statusBar().showMessage('HUD 单发不可启动：'+str(reason),4000)
+            return
+        self.hud_single_shot=True
+        self.arm_priority_once()
+        if not self.priority_active: self.hud_single_shot=False
+
+    def _finish_hud_single_shot(self):
+        """一次精确回执终态已落定：回到待机，不启动下一跳。"""
+        self.hud_single_shot=False
+        self._clear_hud_gate_round('HUD 单发完成')
+        self.pause_priority('HUD 单发完成')
+        if self.priority_audit: self.priority_audit.write('hud_single_shot_finished')
+        self.priority_status.setText('HUD 单发：当前推荐技能已完成一次尝试并回到待机')
+
+    def _drive_hud_gate_round(self,fields):
+        """每帧推进本地开门轮次；只读取公开战斗状态，不控制游戏门禁。"""
+        gate=self.hud_gate_round
+        if not isinstance(gate,dict):return
+        combat=fields.get('战斗') if isinstance(fields,dict) else None
+        if gate.get('state')=='opened':
+            if combat==1:
+                self.hud_single_shot=False
+                self.toggle_dispatch(True)
+                # toggle_dispatch(True) 首行会 _clear_hud_gate_round 清空 self.hud_gate_round；
+                # 必须把 combat 状态重新写回实例属性，不能只改局部 gate 引用，
+                # 否则下一帧读不到轮次、脱战分支永远无法自动关闭。
+                if self._hud_round_active():
+                    self.hud_gate_round={'state':'combat','started':time.monotonic()}
+                    self.statusBar().showMessage('本地开门轮次：进战，已启动派发',4000)
+                else:
+                    self._clear_hud_gate_round('进战后启动失败')
+            elif combat==0 and time.monotonic()-gate.get('started',0)>=15:
+                self._clear_hud_gate_round('等待进战超时')
+                self.statusBar().showMessage('本地开门轮次：15 秒内未进战，已关闭',4000)
+        elif gate.get('state')=='combat' and combat==0:
+            self._clear_hud_gate_round('脱战关闭轮次')
+            if self._hud_round_active(): self.toggle_dispatch(False)
+            self.statusBar().showMessage('本地开门轮次：已脱战，派发回到待机',4000)
 
     def stop_current_dispatch(self):
         if self.dispatch_mode=='auto': self.auto_paused=True
@@ -773,6 +865,34 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 **evidence,note='回执未知独立保留，不计成功、不推进；所有技能按实时条件重新评估，旧结果仍未知'):return False
         try:return self.maintenance_journal.defer_unconfirmed(request_id,reason,evidence)
         except Exception:return False
+
+    def _auto_defer_stale_pending(self):
+        """实验口径（全部自动继续）：非运行态残留的未知输入独立留证、释放全局锁。
+
+        原版 TEK 发出输入即算完成，不等待游戏回执；实验版只在“运行中”用精确
+        回执跟踪单次尝试。一旦离开运行态（脱战/手动暂停/停止/进程遗留），账本
+        里的 INPUT_UNKNOWN 若继续占用全局锁，下次启动就会被“待人工核查”永久挡住。
+        这里在确认非运行态后把这类记录转为 UNCONFIRMED 独立留证：不认定成功、
+        不推进策略、也不要求人工解锁；运行中的回执等待不受影响，仍按精确回执结清。
+        """
+        if self.app_settings.get('continue_dispatch_on_problem', True) is not True:
+            return False
+        if self.priority_active or self.maintenance_active:
+            return False
+        snapshot=self.maintenance_journal.snapshot()
+        if snapshot.get('state') not in ('INPUT_UNKNOWN','INPUT_CALLING'):
+            return False
+        request=snapshot.get('request_id')
+        if not isinstance(request,str) or not request:
+            return False
+        reason='实验口径：非运行态未知输入自动留证；不认定成功、不要求人工解锁'
+        evidence={'basis':'AUTO_DEFER_NONRUNNING','snapshot':snapshot}
+        try: deferred=self.maintenance_journal.defer_unconfirmed(request,reason,evidence)
+        except Exception: deferred=False
+        if deferred and self.priority_audit:
+            self.priority_audit.write('pending_lock_auto_deferred',request_id=request,
+                spellID=snapshot.get('spellID'),reason=reason)
+        return deferred
 
     def collect_legacy_unknown(self):
         snapshot=self.maintenance_journal.snapshot()
@@ -2294,9 +2414,77 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if self.maintenance_lease and not self.priority_run.attempted: self.maintenance_lease.close()
             self.sequence_status.setText('列表循环未启动：'+str(exc))
             self.sync_dispatch_toggle()
+    @staticmethod
+    def _keep_pause_reason(reason):
+        """用户意图、运行模式与观察生命周期造成的暂停不视为“问题”。"""
+        text=str(reason)
+        return text.startswith(('手动暂停','自动模式：','工作台获得焦点','AP 观察停止',
+                                '保存工作区','继续失败','列表循环方式已修改','运行模式'))
+    @staticmethod
+    def _problem_pause_reason(reason):
+        """实验口径：程序/记录/回执类问题只记录，不自动暂停派发。"""
+        text=str(reason)
+        return any(token in text for token in (
+            '内部异常','输入结果未知','回执未确认','输入器未调用','无法安全结清',
+            '持久记录无法安全结清','输入或审计状态持久记录失败','记录写入失败',
+            '日志写入失败','审计日志不可用','AP 会话变化','目标变化','无法重建',
+            '无法重新建立','待人工核查','结果未知','无法安全保存','无法安全记录',
+            '目标上下文待人工核查'))
+    def _problem_pause_suppressed(self,reason):
+        if self.app_settings.get('continue_dispatch_on_problem',True) is not True: return False
+        if self._keep_pause_reason(reason): return False
+        return self._problem_pause_reason(reason)
+    def _continue_after_dispatch_problem(self,reason):
+        """按已确认口径：问题独立记录并继续；不把未知输入伪装成成功。"""
+        was_active=bool(self.priority_active or self.priority_run.phase in ('ARMED','LOCKED')
+                        or self.priority_run.attempted)
+        if not was_active: return False
+        text=str(reason); kind=self.dispatch_kind
+        unresolved=bool(self.priority_run.attempted or self.maintenance_journal.exists()
+                        or self.priority_receipt.state=='PENDING')
+        try:
+            self.issue_collector.ingest({'event':'dispatch_problem_continued',
+                'reason':text,'unresolved':unresolved},self.issue_context())
+        except Exception: pass
+        if (self.priority_audit and not getattr(self.priority_audit,'error',False)
+                and not getattr(self.priority_audit,'stopped',False)):
+            self.priority_audit.write(('priority' if kind=='priority' else 'list')+'_problem_continued',
+                reason=text,unresolved=unresolved,
+                note='问题已独立记录；运行意图保持，旧输入不推断成功，从下一轮按实时条件继续')
+        deferred=False
+        if unresolved:
+            try: deferred=self.defer_accepted_attempt(self.priority_run,self.priority_audit,
+                self.priority_request_id,'priority' if kind=='priority' else 'list',text)
+            except Exception: deferred=False
+            if self.priority_group_run is not None:
+                restart=getattr(self.priority_group_run,'restart_group',None)
+                if callable(restart):
+                    try: restart('问题后继续：技能组从头重来，不结算父额度')
+                    except Exception: pass
+        self.priority_input_sent=False
+        self.priority_receipt=ReceiptMatcher(); self.priority_request_id=uuid.uuid4().hex
+        self.priority_receipt_epoch=None; self.priority_receipt_state=None
+        self.priority_retry_at=time.monotonic()+DISPATCH_FAILURE_RETRY_SECONDS
+        self.priority_run=SingleAttempt()
+        if kind=='priority' and self.priority_config:
+            try: self.priority_run.arm_priority(self.priority_config[2],self.priority_config[0])
+            except Exception: self.priority_run.stop()
+        else:
+            self.priority_run.stop()
+        self.priority_active=True
+        label=self.sequence_status if kind=='sequence' else self.priority_status
+        prefix='列表循环' if kind=='sequence' else '优先级派发'
+        label.setText(prefix+'：问题已记录，未暂停；'+
+            ('旧输入结果仍未知且不推断成功，' if unresolved else '')+
+            ('待核查项独立保留，' if deferred else '')+
+            '从下一轮按实时条件继续')
+        self.sync_dispatch_toggle()
+        return True
     def pause_priority(self,reason='手动暂停'):
         """暂停派发并保留相同配置下的额度、成功历史与技能组游标。"""
+        if self._problem_pause_suppressed(reason) and self._continue_after_dispatch_problem(reason): return False
         self._release_predispatch('暂停时预派发按键未取得精确回执：'+str(reason))
+        self.hud_single_shot=False
         kind=self.dispatch_kind
         if not self.priority_active and self.priority_run.phase not in ('ARMED','LOCKED') and not self.priority_run.attempted: return False
         self.priority_active=False
@@ -2328,6 +2516,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if preserve_group:
             return self.pause_priority(reason)
         self._release_predispatch('停止时预派发按键未取得精确回执：'+str(reason))
+        self.hud_single_shot=False
         was_active=self.priority_active or self.priority_run.phase in ('ARMED','LOCKED') or self.priority_run.attempted
         kind=self.dispatch_kind; self.priority_active=False; self.priority_run.stop()
         self._reset_preemption_session()
@@ -3480,6 +3669,13 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 and not self.priority_run.attempted and not self.maintenance_journal.exists()):
             self.apply_priority_target_boundary()
             return
+        # 回执分支在本帧运行意图可能已因模式/焦点/观察生命周期变化而关闭；
+        # 这些局部量必须始终存在，否则 PENDING 晚到终态会触发 UnboundLocalError。
+        observed_at=time.monotonic()
+        class_token=self.priority_config[0] if self.priority_config else None
+        namespace=(class_token,self.priority_config[1],'apl') if self.priority_config else None
+        runtime=self.cast_history.state_for_rows(self.priority_config[2],observed_at,class_token) if self.priority_config else {}
+        runtime['group_consumed']=self.priority_group_consumed
         if self.priority_active:
             observed_at=time.monotonic()
             target_generation=fields.get('目标代次') if isinstance(fields,dict) else None
@@ -3510,6 +3706,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                     self.priority_owned_cast={'spellID':self.priority_run.attempted_spell_id,
                         'token':self.priority_receipt.cast_token,'session':identity}
                 if (self.priority_receipt.state=='PENDING' and self.priority_group_run is None
+                        and not self.hud_single_shot
                         and self.priority_config and self.protection and self.protection.started):
                     try:
                         pending_now=time.monotonic()
@@ -3616,6 +3813,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
                         return
                     self.priority_input_sent=False
                     self.priority_predispatch_step=None
+                    if self.hud_single_shot:
+                        self._finish_hud_single_shot()
+                        return
                     if (self.predispatch is not None and self.priority_active
                             and self.dispatch_kind=='priority'):
                         if self._promote_predispatch(fields,time.monotonic()):
@@ -4214,6 +4414,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self._spell_name_dirty=False
     def _poll_once(self):
         # 一帧只读一次待核查账本状态，供本帧各消费点复用，避免重复 exists()/snapshot()。
+        # “全部自动继续”口径：非运行态的残留未知输入先独立留证、释放全局锁，
+        # 再取本帧账本状态，避免下次启动被“待人工核查”永久挡住。
+        if self._auto_defer_stale_pending():
+            pass
         journal_pending=self.maintenance_journal.exists()
         if not self.observer or self.observer.stop_event.is_set():
             self.sync_dispatch_toggle(journal_pending); return
@@ -4242,7 +4446,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
         # 半自动键只由本机模式决定；游戏端 semi_key 仅在切到 semi 模式时作为一次性默认值。
         self._apply_semi_key()
         # 本机自动启动模式：进战斗开始、脱战暂停；游戏端门禁已固定常开。
-        if status in ('VALID','OBSERVING'): self._drive_auto_mode(fields,journal_pending)
+        if status in ('VALID','OBSERVING'):
+            self._drive_hud_gate_round(fields)
+            self._drive_auto_mode(fields,journal_pending)
         if isinstance(control,dict):
             control_hint=(' · 游戏控制 '+control.get('mode','未知')+'／意图'+('开' if control.get('intent') else '关')+
                           '／门禁'+str(control.get('gate','未知'))+

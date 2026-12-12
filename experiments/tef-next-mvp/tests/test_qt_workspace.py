@@ -143,6 +143,7 @@ def test_priority_single_attempt_observes_exact_cast_identity_but_keeps_lock(app
         def __init__(self): self.events=[]
         def write(self,name,**data): self.events.append((name,data)); return True
     w=Workbench(tmp_path,observe=False)
+    w.app_settings['continue_dispatch_on_problem']=False
     w.priority_run.phase='LOCKED'; w.priority_run.attempted=True
     w.priority_run.attempted_spell_id=10157; w.priority_input_sent=True
     w.priority_receipt=__import__('receipt_matcher').ReceiptMatcher()
@@ -212,6 +213,7 @@ def test_priority_ambiguous_receipt_logs_public_event_identity_without_resending
         def unconfirmed_spell_ids(self):return set()
         def exists(self): return True
     w=Workbench(tmp_path,observe=False)
+    w.app_settings['continue_dispatch_on_problem']=False
     w.dispatch_kind='priority'; w.priority_active=True; w.priority_input_sent=True
     w.priority_run=SingleAttempt(); w.priority_run.phase='LOCKED'; w.priority_run.attempted=True
     w.priority_run.attempted_spell_id=10157; w.priority_run.attempted_row_index=1
@@ -250,6 +252,7 @@ def test_priority_ambiguous_result_never_retries_even_when_ap_is_idle(app,tmp_pa
         def state(self): return 'INPUT_CALLING'
     rows={1:{'spellID':10157,'enabled':True}}
     w=Workbench(tmp_path,observe=False)
+    w.app_settings['continue_dispatch_on_problem']=False
     w.dispatch_kind='priority'; w.priority_active=True; w.priority_input_sent=True
     w.priority_config=('MAGE','single',rows,'MAGE:base')
     w.selected=('优先级推荐','MAGE:base','single',rows)
@@ -301,6 +304,7 @@ def test_priority_and_group_receipt_journal_failure_both_stop_before_progress(ap
         def pause(self,*args): self.pause_calls+=1
 
     w=Workbench(tmp_path,observe=False)
+    w.app_settings['continue_dispatch_on_problem']=False
     w.dispatch_kind='priority'; w.priority_active=False
     w.priority_config=('MAGE','single',{1:{'spellID':10157,'enabled':True}},'MAGE:base')
     w.selected=('优先级推荐','MAGE:base','single',w.priority_config[2])
@@ -357,6 +361,7 @@ def test_receipt_state_log_failure_keeps_apl_and_group_locked(app,tmp_path):
         def pause(self,*args): pass
 
     w=Workbench(tmp_path,observe=False)
+    w.app_settings['continue_dispatch_on_problem']=False
     w.dispatch_kind='priority'; w.priority_run=SingleAttempt()
     w.priority_run.phase='LOCKED'; w.priority_run.attempted=True
     w.priority_run.external_call_started=True; w.priority_run.attempted_spell_id=10157
@@ -395,6 +400,7 @@ def test_priority_no_start_retry_requires_all_public_identity_checks(app,tmp_pat
         def resolve(self,*args): self.resolutions.append(args); return True
     rows={1:{'spellID':10157,'enabled':True}}
     w=Workbench(tmp_path,observe=False)
+    w.app_settings['continue_dispatch_on_problem']=False
     w.dispatch_kind='priority'; w.priority_active=True; w.priority_input_sent=True
     w.priority_config=('MAGE','single',rows,'MAGE:base')
     w.workspace.saved={'selectedPlans':{'apl':'single'},'enabledPlans':{'apl':{'single':True}},
@@ -1009,6 +1015,46 @@ def test_qt_pause_preserves_group_quota_and_stop_is_not_reset(app,tmp_path):
     assert w.priority_usage_counts=={1:2} and key in w.priority_trigger_policy.consumed
     w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
 
+def test_qt_problem_pause_continues_by_default_but_manual_pause_still_stops(app,tmp_path):
+    w=Workbench(tmp_path,observe=False)
+    rows={1:{'spellID':101,'enabled':True}}
+    w.dispatch_kind='priority'; w.priority_active=True
+    w.priority_config=('MAGE','single',rows,'MAGE:base')
+    w.priority_run.arm_priority(rows,'MAGE')
+    w.app_settings['continue_dispatch_on_problem']=True
+
+    assert w.pause_priority('内部异常：UnboundLocalError') is False
+    assert w.priority_active is True
+    assert w.priority_run.phase=='ARMED'
+    assert '问题已记录' in w.priority_status.text()
+
+    w.app_settings['continue_dispatch_on_problem']=False
+    assert w.pause_priority('手动暂停') is True
+    assert w.priority_active is False
+    w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
+
+def test_qt_pending_priority_receipt_without_active_intent_does_not_raise(app,tmp_path):
+    import time
+    from types import SimpleNamespace
+    from maintenance_dispatch import SingleAttempt
+    from maintenance_journal import PendingJournal
+    from receipt_matcher import ReceiptMatcher
+    w=Workbench(tmp_path,observe=False)
+    rows={1:{'spellID':101,'enabled':True}}
+    w.dispatch_kind='priority'; w.priority_active=False
+    w.priority_config=('MAGE','single',rows,'MAGE:base')
+    w.current_class='MAGE'
+    w.maintenance_journal=PendingJournal(tmp_path/'pending.json')
+    w.priority_audit=SimpleNamespace(write=lambda *args,**kwargs: True,error=False,stopped=False)
+    w.priority_run=SingleAttempt(); w.priority_run.phase='LOCKED'; w.priority_run.attempted=True
+    w.priority_run.attempted_spell_id=101
+    w.priority_input_sent=True; w.priority_receipt=ReceiptMatcher()
+    fields={'施法':0,'采集帧身份':{'session':1,'tick':1,'observed_at':time.monotonic()},
+            '施法事件观察':{'序号':1,'身份版本':2,'事件':[]}}
+    w.tick_priority(fields,[])
+    assert 'UnboundLocalError' not in w.priority_status.text()
+    w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
+
 def test_qt_priority_target_boundary_uses_fresh_same_session_data_and_keeps_manual_cd(app,tmp_path):
     import time
     from maintenance_journal import PendingJournal
@@ -1528,6 +1574,7 @@ def test_qt_priority_continues_only_after_exact_cast_terminal(app,tmp_path,monke
     protection=Protection(); current_epoch=[1]; protection.guard.epoch=lambda:current_epoch[0]; monkeypatch.setattr(module,'InputProtection',lambda:protection)
     monkeypatch.setattr(module,'MaintenanceLease',Lease); monkeypatch.setattr(module,'PendingJournal',Journal)
     w=Workbench(tmp_path,observe=False); w.app_settings['diagnostic_manual_receipt_guard']=True
+    w.app_settings['continue_dispatch_on_problem']=False
     w.current_class='PALADIN'
     stamp=time.monotonic(); rows={1:{'spellID':20271,'enabled':True,'behavior':{'trigger':trigger}}}
     if trigger=='edge': rows[1]['strategies']={1:{'mode':'use','conditions':{1:{'kind':'combat','value':False}}}}
@@ -1582,6 +1629,7 @@ def test_qt_priority_unknown_input_result_stops_without_resend(app,tmp_path):
         def __init__(self): self.events=[]
         def write(self,name,**data): self.events.append((name,data)); return True
     w=Workbench(tmp_path,observe=False)
+    w.app_settings['continue_dispatch_on_problem']=False
     w.maintenance_journal=Journal(); w.priority_active=True
     w.priority_audit=Audit()
     w.priority_run=SingleAttempt(); w.priority_run.phase='LOCKED'; w.priority_run.attempted=True
@@ -1990,6 +2038,7 @@ def test_pending_receipt_banner_distinguishes_waiting_from_review(app,tmp_path):
 def test_review_keeps_pending_listener_without_repeating_timeout(app,tmp_path):
     from receipt_matcher import Attempt
     w=Workbench(tmp_path,observe=False)
+    w.app_settings['continue_dispatch_on_problem']=False
     class Journal:
         def unconfirmed_spell_ids(self):return set()
         def exists(self): return True
@@ -2234,6 +2283,44 @@ def test_legacy_unknown_migration_needs_exclusive_owner_and_preserves_unknown(ap
     assert w.maintenance_journal.exists() is (not owner_available)
     assert bool(w.maintenance_journal.unconfirmed()) is owner_available
     assert not w.priority_active and not w.maintenance_active
+    w.close()
+
+
+def test_auto_defer_stale_pending_releases_global_lock_when_continue_on_problem(app,tmp_path):
+    """全部自动继续：非运行态的未知输入自动留证解除，下次启动不再被待核查挡住。"""
+    from maintenance_journal import PendingJournal
+    from types import SimpleNamespace
+    w=Workbench(tmp_path,observe=False);w.maintenance_journal=PendingJournal(tmp_path/'stale.json')
+    d=SimpleNamespace(spell_id=6603,token=1,session=7,tick=10,observed_at=1.,control_revision=1,row_index=8,source='priority',event_baseline=974)
+    assert w.maintenance_journal.seal(d,'stale') and w.maintenance_journal.mark_input_calling('stale')
+    assert w.maintenance_journal.mark_input_outcome('stale','INTERFACE_ACCEPTED_GAME_PENDING','input_sent')
+    assert w.maintenance_journal.exists()
+
+    w.app_settings['continue_dispatch_on_problem']=False
+    assert w._auto_defer_stale_pending() is False
+    assert w.maintenance_journal.exists()
+
+    w.app_settings['continue_dispatch_on_problem']=True
+    assert w._auto_defer_stale_pending() is True
+    assert not w.maintenance_journal.exists()
+    unconfirmed=w.maintenance_journal.unconfirmed()
+    assert any(r.get('request_id')=='stale' for r in unconfirmed)
+    assert not w.priority_active and not w.maintenance_active
+    w.close()
+
+
+def test_auto_defer_stale_pending_keeps_running_receipt_untouched(app,tmp_path):
+    """运行中仍在等精确回执：不自动留证，避免破坏在途跟踪。"""
+    from maintenance_journal import PendingJournal
+    from types import SimpleNamespace
+    w=Workbench(tmp_path,observe=False);w.maintenance_journal=PendingJournal(tmp_path/'running.json')
+    d=SimpleNamespace(spell_id=2495,token=1,session=7,tick=10,observed_at=1.,control_revision=1,row_index=1,source='priority',event_baseline=974)
+    assert w.maintenance_journal.seal(d,'running') and w.maintenance_journal.mark_input_calling('running')
+    assert w.maintenance_journal.mark_input_outcome('running','INTERFACE_ACCEPTED_GAME_PENDING','input_sent')
+    w.app_settings['continue_dispatch_on_problem']=True
+    w.priority_active=True
+    assert w._auto_defer_stale_pending() is False
+    assert w.maintenance_journal.exists()
     w.close()
 
 
@@ -2496,6 +2583,32 @@ def test_qt_auto_attack_hud_uses_live_mainhand_icon(app,tmp_path):
     fields['自动攻击图标']['质量']='PUBLIC'
     w.sync_hud()
     assert not any(c[0]=='icon_file' for c in w.assets.calls)
+    w.close()
+
+def test_qt_hud_no_recommendation_uses_last_known_class_icon_when_frame_is_stale(app,tmp_path):
+    import time
+    from PySide6.QtGui import QIcon
+    class FakeAssets:
+        def __init__(self): self.class_calls=[]
+        def icon(self,category,object_id,*a,**k): return QIcon()
+        def icon_file(self,file_id): return QIcon()
+        def class_icon(self,token):
+            self.class_calls.append(token); return QIcon()
+        def close(self): return True
+    w=Workbench(tmp_path,observe=False)
+    w.assets=FakeAssets()
+    w.observation_status='INVALID'
+    w.latest_fields={'观察帧时间':time.monotonic()-5}
+    w.current_class=None
+    w.historical_class='MAGE'
+    w.sync_hud()
+    assert w.assets.class_calls[-1]=='MAGE'
+    assert w.hud.recommendation_name=='职业图标'
+    # 从未确认过职业时仍只显示占位，不猜测方案职业。
+    w.historical_class=None
+    w.sync_hud()
+    assert w.assets.class_calls[-1] is None
+    assert w.hud.recommendation_name=='推荐未知'
     w.close()
 
 def test_plan_toolbar_is_compact_and_semantic(app,tmp_path):

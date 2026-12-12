@@ -1,13 +1,21 @@
 local _,lab=...
 local T={}; lab.UITheme=T
 local backdrop={bgFile="Interface\\Buttons\\WHITE8X8",edgeFile="Interface\\Buttons\\WHITE8X8",edgeSize=1}
+-- 配色对齐原版 TEF Studio（UIComponents.lua 的 theme 表）：深蓝黑面板、冷白蓝文字、
+-- 青绿焦点；仅为呈现层 token，不改变任何状态判定、Secret 规范化或门禁语义。
 local colors={
- panel={0.069,0.058,0.047,0.98}, border={0.48,0.42,0.37,1},
- button={0.12,0.105,0.09,1}, hover={0.20,0.17,0.14,1},
- selected={0.30,0.23,0.17,1}, accent={0.86,0.65,0.50,1},
- input={0.055,0.048,0.042,1}, text={0.93,0.91,0.88,1},
+ panel={0.055,0.075,0.105,0.98}, border={0.24,0.30,0.39,1},
+ button={0.10,0.15,0.22,1}, hover={0.14,0.20,0.28,1},
+ selected={0.18,0.34,0.42,1}, accent={0.25,0.90,0.80,1},
+ input={0.025,0.035,0.055,1}, text={0.94,0.96,1.00,1},
 }
 T.colors=colors
+-- 状态语义色沿用原版 statusColors：就绪绿/未知琥珀/阻断红/禁用灰。
+-- 形状与文字仍是主编码，颜色只作辅助通道。
+colors.status={ready={0.35,0.82,0.55,1},unknown={0.96,0.76,0.36,1},
+ blocked={0.94,0.40,0.42,1},disabled={0.70,0.76,0.84,1},visual={0.86,0.65,0.50,1}}
+-- 字体层级与原版一致：正文14/辅助12/小节16/页标题18/窗口标题20，控件高28、间距8/24。
+T.font={body=14,hint=12,section=16,page=18,title=20,controlHeight=28,spaceInline=8,spaceSection=24}
 function T.panel(frame)
  frame:SetBackdrop(backdrop)
  frame:SetBackdropColor(unpack(colors.panel))
