@@ -206,11 +206,12 @@ class Workbench(ProjectTransferActions,QMainWindow):
     def _dispatch_start_readiness(self,journal_exists=None):
         # 领域判断已抽到 dispatch_readiness 服务（ARCH-01）；这里只采集只读快照并委托。
         # journal_exists 为 _poll_once 本帧已取的副本；无参时沿用自行读取，兼容既有入口。
+        pending=self.maintenance_journal.exists() if journal_exists is None else journal_exists
         ctx=ReadinessContext(
             maintenance_active=bool(self.maintenance_active),
             priority_active=bool(self.priority_active),
             error_locked=bool(self.protection and getattr(self.protection,'error_locked',False)),
-            journal_exists=self.maintenance_journal.exists() if journal_exists is None else journal_exists,
+            journal_exists=pending,
             workspace_error=self.workspace.error,
             workspace_dirty=bool(self.workspace.dirty),
             workspace_saved=self.workspace.saved,
@@ -290,6 +291,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if not hasattr(self,'dispatch_toggle'): return
         pending=self.maintenance_journal.exists() if journal_exists is None else journal_exists
         ready,reason=self._dispatch_start_readiness(pending)
+        # 展示层口径：未知输入由系统自动留证并继续派发，界面不再用“待人工核查/禁止”
+        # 之类措辞要求用户介入（领域判定与安全门禁本身保持不变）。
+        if self.app_settings.get('continue_dispatch_on_problem',True) is True and pending:
+            reason='输入回执待定，系统已自动留证；暂不重复派发'
         mode_ok,mode_reason=dispatch_mode_gate(self.dispatch_mode,self._dispatch_semi_key_value())
         selected_kind=self.selected[0] if self.selected else None
         error_locked=bool(self.protection and getattr(self.protection,'error_locked',False))
@@ -314,8 +319,12 @@ class Workbench(ProjectTransferActions,QMainWindow):
             short_state='运行中：'+kind+(' · '+detail if detail else '')
             tooltip='暂停当前派发并保留运行进度；使用“继续派发”恢复。'
         elif pending:
-            label='待核查输入已锁定'; short_state='输入结果未知；派发已停止'
-            tooltip='请检查游戏状态和实验日志，并确认相关按键已释放，再使用界面顶部“核查并解除旧锁定”。'
+            if self.app_settings.get('continue_dispatch_on_problem',True) is True:
+                label='等待输入回执'; short_state='上一条输入回执待定；系统自动留证，不要求人工核查'
+                tooltip='输入已发出，回执尚未确认；系统会自动留证并从下一轮按实时条件继续，无需人工解锁。'
+            else:
+                label='待核查输入已锁定'; short_state='输入结果未知；派发已停止'
+                tooltip='请检查游戏状态和实验日志，并确认相关按键已释放，再使用界面顶部“核查并解除旧锁定”。'
         elif self.protection and getattr(self.protection,'error_locked',False):
             label='输入异常已锁定'; short_state='连续输入异常；派发已停止'
             tooltip='请检查游戏状态和实验日志，并确认相关按键已释放，再使用界面顶部“核查并解除旧锁定”。'
@@ -363,8 +372,18 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 except Exception: pass
             self.dispatch_readiness.setToolTip(tip)
         if hasattr(self,'pending_lock_banner'):
-            self.pending_lock_banner.setVisible(pending or error_locked)
-            if pending:
+            # 实验口径（全部自动继续）：未知输入由系统自动留证并继续派发，不再向用户显示
+            # “待人工核查/核查并解除旧锁定”横幅——用户不必再为任何问题原因手动解锁。
+            # 只有输入保护自身的异常锁定（error_locked）才属于必须人工介入的硬故障。
+            auto_continue=self.app_settings.get('continue_dispatch_on_problem',True) is True
+            # 自动继续口径下未知输入由系统自动留证，不再弹“待人工核查”横幅打扰用户；
+            # 仅账本不可读（UNREADABLE）或输入保护异常锁定（error_locked）保留横幅。
+            state_reader=getattr(self.maintenance_journal,'state',None)
+            journal_state=state_reader() if callable(state_reader) else None
+            unreadable=bool(pending and journal_state=='UNREADABLE')
+            show_pending_banner=bool(pending and (not auto_continue or unreadable or error_locked))
+            self.pending_lock_banner.setVisible(show_pending_banner or error_locked)
+            if show_pending_banner:
                 snapshot_reader=getattr(self.maintenance_journal,'snapshot',None)
                 snapshot=snapshot_reader() if callable(snapshot_reader) else {'state':'INPUT_UNKNOWN'}
                 stage=snapshot.get('state')
@@ -389,10 +408,12 @@ class Workbench(ProjectTransferActions,QMainWindow):
                     receipt=self.maintenance_receipt if snapshot.get('source')=='maintenance' else self.priority_receipt
                     detail=(str(receipt.failure_code)+'：'+receipt.reason) if receipt.failure_code else receipt.reason
                     message='已停止，待人工核查：'+stage_text+'；技能 ID '+str(snapshot.get('spellID','未知'))+'。'+detail+'。请核对游戏状态和按键释放；解除锁定不会认定旧施法成功。'
-            else:
+            elif error_locked:
                 message='输入保护处于异常锁定。请先核查实验日志和按键状态；手动恢复不会自动派发。'
-            self.pending_lock_label.setText(message)
-            self.pending_lock_action.setVisible(not active or error_locked)
+            if show_pending_banner or error_locked:
+                self.pending_lock_label.setText(message)
+            # 被抑制的 pending 不显示按钮，用户无需为问题原因手动解锁。
+            self.pending_lock_action.setVisible((show_pending_banner or error_locked) and (not active or error_locked))
             self.pending_lock_action.setEnabled(not maintenance_active and not priority_active)
         if hasattr(self,'dispatch_stop_button'):
             self.dispatch_stop_button.setEnabled(maintenance_active or priority_active or
@@ -906,14 +927,11 @@ class Workbench(ProjectTransferActions,QMainWindow):
         request=snapshot.get('request_id')
         if not isinstance(request,str) or not request:
             return False
-        # 本进程仍在等待精确回执的尝试不能当成遗留。自动模式脱战、手动暂停
-        # 会让运行意图变假，但单次尝试仍处在 LOCKED，回执随后仍可能到达。
-        if (request==self.priority_request_id and getattr(self.priority_run,'phase',None)=='LOCKED'
-                and self.priority_input_sent):
-            return False
-        if (request==self.maintenance_request_id and getattr(self.maintenance_run,'phase',None)=='LOCKED'
-                and self.maintenance_input_sent):
-            return False
+        # 外层已确认派发处于非运行态（priority_active / maintenance_active 均为假）。
+        # 此时在途尝试即使仍是 LOCKED，也不会再有回执匹配代码处理它
+        # （wait_or_retry_unconfirmed_dispatch 以 priority_active 为前提），
+        # 若继续当“在途”跳过，记录会永久卡在 INPUT_UNKNOWN 锁住门禁并弹人工核查横幅。
+        # 因此非运行态一律自动留证释放：不认定成功、不推进策略、不要求人工。
         reason='实验口径：非运行态未知输入自动留证；不认定成功、不要求人工解锁'
         evidence={'basis':'AUTO_DEFER_NONRUNNING','snapshot':snapshot}
         try: deferred=self.maintenance_journal.defer_unconfirmed(request,reason,evidence)
@@ -945,11 +963,25 @@ class Workbench(ProjectTransferActions,QMainWindow):
                     if (isinstance(request,str) and request and isinstance(receipt,dict)
                             and outcome in ('SUCCEEDED','FAILED','NO_START_TIMEOUT')):
                         settled.setdefault(request,(outcome,receipt))
+        # 只读取一次待结清集合再内存查找，避免对每条历史记录重读整个账本
+        # （审计日志可能积累上万条，逐条 has_deferred 会让启动阻塞近 20 秒）。
+        unconfirmed=getattr(self.maintenance_journal,'unconfirmed',None)
+        deferred_ids=None
+        if callable(unconfirmed):
+            try:
+                deferred_ids={r.get('request_id') for r in unconfirmed()
+                              if isinstance(r,dict) and isinstance(r.get('request_id'),str)}
+            except (ValueError,OSError,TypeError):
+                deferred_ids=set()
         resolved=0
         for request,(outcome,receipt) in settled.items():
+            # 无批量接口时（例如最小账本桩）回退到逐条判断；真实账本走上面的集合。
+            if deferred_ids is not None:
+                if request not in deferred_ids: continue
+            elif not self.maintenance_journal.has_deferred(request):
+                continue
             try:
-                if (self.maintenance_journal.has_deferred(request)
-                        and self.maintenance_journal.resolve_deferred(request,outcome,receipt)):
+                if self.maintenance_journal.resolve_deferred(request,outcome,receipt):
                     resolved+=1
             except Exception:
                 pass
@@ -2540,20 +2572,37 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.sync_dispatch_toggle()
     @staticmethod
     def _keep_pause_reason(reason):
-        """用户意图、运行模式与观察生命周期造成的暂停不视为“问题”。"""
+        """用户主动意图、运行模式、配置前提变化与正常观察生命周期造成的暂停不视为“问题”。
+
+        这些是保持派发正确性所必需的停止：用户手动停止/暂停、自动启停的脱战节奏、
+        用户改动方案或职业导致旧配置不可再用、工作台关闭等。其余“因为某个原因”
+        的自动暂停/停止一律按问题处理——只记录，不打断派发。
+        """
         text=str(reason)
-        return text.startswith(('手动暂停','自动模式：','工作台获得焦点','AP 观察停止',
-                                '保存工作区','继续失败','列表循环方式已修改','运行模式'))
+        return text.startswith((
+            '手动暂停','手动停止','自动模式：','工作台获得焦点','工作台关闭',
+            'AP 观察停止','保存工作区','继续失败','列表循环方式已修改','运行模式',
+            '用户结束运行意图','用户重置运行进度','从工作台开关停止','输入保护停止',
+            'HUD 单发完成','已确认的实时职业变化','已保存的活动方案变化',
+            '已保存的列表循环活动方案变化','实时职业身份变化或未知','增益配置已修改',
+        ))
     @staticmethod
     def _problem_pause_reason(reason):
-        """实验口径：程序/记录/回执类问题只记录，不自动暂停派发。"""
+        """实验口径：程序/记录/回执/审计类问题只记录，不自动暂停或停止派发。
+
+        目的是任何“因为某个问题原因”都不打断用户派发；用户主动停止/暂停、
+        运行模式与配置前提变化由 _keep_pause_reason 排除，不受此处影响。
+        """
         text=str(reason)
         return any(token in text for token in (
             '内部异常','输入结果未知','回执未确认','输入器未调用','无法安全结清',
             '持久记录无法安全结清','输入或审计状态持久记录失败','记录写入失败',
-            '日志写入失败','审计日志不可用','AP 会话变化','目标变化','无法重建',
-            '无法重新建立','待人工核查','结果未知','无法安全保存','无法安全记录',
-            '目标上下文待人工核查'))
+            '日志写入失败','审计日志不可用','审计记录失败','诊断日志不可用',
+            'AP 会话变化','目标变化','无法重建','无法重新建立','无法安全重建',
+            '待人工核查','结果未知','无法安全保存','无法安全记录','无法安全记录优先级触发额度',
+            '目标上下文待人工核查','无法归因','无法关联','回执无法关联','不可归因',
+            '状态变化','已由用户核查解除','无法安全结清','未决','保留待核查',
+            '写入失败','不可用','无法安全记录'))
     def _problem_pause_suppressed(self,reason):
         if self.app_settings.get('continue_dispatch_on_problem',True) is not True: return False
         if self._keep_pause_reason(reason): return False
@@ -2639,6 +2688,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
     def stop_priority(self,reason='手动停止',*,preserve_group=False):
         if preserve_group:
             return self.pause_priority(reason)
+        # 实验口径：程序/记录/回执类问题只记录、不停止派发；用户主动停止仍照常生效。
+        # 与 pause_priority 共用同一抑制判定，避免“stop 路径”绕过“问题不打断派发”的约定。
+        if self._problem_pause_suppressed(reason) and self._continue_after_dispatch_problem(reason):
+            return False
         self._release_predispatch('停止时预派发按键未取得精确回执：'+str(reason))
         self.hud_single_shot=False
         was_active=self.priority_active or self.priority_run.phase in ('ARMED','LOCKED') or self.priority_run.attempted

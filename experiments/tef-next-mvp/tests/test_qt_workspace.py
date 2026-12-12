@@ -529,18 +529,26 @@ def test_priority_failed_terminal_without_start_retries_same_top_candidate(app,t
     w.priority_active=False; w.priority_run.stop(); w.protection=None
     w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
 
-def test_pending_input_lock_shows_visible_review_action(app,tmp_path):
+def test_pending_input_lock_hidden_under_continue_on_problem(app,tmp_path):
+    """全部自动继续：未知输入不再向用户弹“待人工核查/核查并解除旧锁定”横幅。"""
     from maintenance_journal import PendingJournal
     w=Workbench(tmp_path,observe=False)
     journal=PendingJournal(tmp_path/'pending.json')
     journal.path.write_text(json.dumps({'version':2,'history':[],'active':{
         'request_id':'old-request','status':'PENDING','stage':'INPUT_CALLING','spellID':10181}}),encoding='utf8')
-    w.maintenance_journal=journal; w.sync_dispatch_toggle()
+    w.maintenance_journal=journal
+    # 默认口径（自动继续）：横幅与人工解锁按钮都隐藏。
+    w.sync_dispatch_toggle()
+    assert w.pending_lock_banner.isHidden()
+    assert w.pending_lock_action.isHidden()
+    assert journal.exists()  # 账本事实仍在，仅不再打扰用户
+    # 关闭口径后仍保留旧的人工核查界面（兼容用户显式关闭自动继续）。
+    w.app_settings['continue_dispatch_on_problem']=False
+    w.sync_dispatch_toggle()
     assert not w.pending_lock_banner.isHidden()
     assert not w.pending_lock_action.isHidden() and w.pending_lock_action.isEnabled()
     assert '输入函数可能已调用' in w.pending_lock_label.text()
     assert w.pending_lock_action.text()=='核查并解除旧锁定…'
-    assert journal.exists()
     w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
 
 def test_row_edit_undo_and_empty_plan_insertion(app,tmp_path):
@@ -2016,6 +2024,8 @@ def test_hud_uses_running_saved_plan_during_receipt_wait(app,tmp_path):
 def test_pending_receipt_banner_distinguishes_waiting_from_review(app,tmp_path):
     from maintenance_journal import PendingJournal
     w=Workbench(tmp_path,observe=False)
+    # 关闭自动继续口径才能看到横幅（默认口径下会隐藏，避免打扰用户）。
+    w.app_settings['continue_dispatch_on_problem']=False
     w.maintenance_journal=PendingJournal(tmp_path/'pending.json')
     w.maintenance_journal.path.write_text(json.dumps({'version':2,'history':[],'active':{
         'request_id':'waiting','status':'PENDING','stage':'INPUT_UNKNOWN','spellID':20271,
@@ -2324,8 +2334,13 @@ def test_auto_defer_stale_pending_keeps_running_receipt_untouched(app,tmp_path):
     w.close()
 
 
-def test_auto_defer_stale_pending_keeps_inflight_after_auto_pause(app,tmp_path):
-    """自动模式脱战把运行意图置假，但在途 LOCKED 尝试仍不能被误留证。"""
+def test_auto_defer_stale_pending_releases_inflight_after_auto_pause(app,tmp_path):
+    """自动模式脱战暂停后，在途 LOCKED 尝试无人再匹配回执，必须自动留证释放门禁。
+
+    旧实现假设“回执随后仍可能到达”而跳过在途记录，但暂停后
+    wait_or_retry_unconfirmed_dispatch 以 priority_active 为前提根本不再运行，
+    记录永久卡在 INPUT_UNKNOWN，导致“待核查输入已锁定”横幅和门禁死锁。
+    """
     from maintenance_journal import PendingJournal
     from types import SimpleNamespace
     w=Workbench(tmp_path,observe=False);w.maintenance_journal=PendingJournal(tmp_path/'inflight.json')
@@ -2335,8 +2350,9 @@ def test_auto_defer_stale_pending_keeps_inflight_after_auto_pause(app,tmp_path):
     w.app_settings['continue_dispatch_on_problem']=True
     w.priority_request_id='running'; w.priority_run.phase='LOCKED'; w.priority_input_sent=True
     w.priority_active=False
-    assert w._auto_defer_stale_pending() is False
-    assert w.maintenance_journal.exists() and not w.maintenance_journal.unconfirmed()
+    assert w._auto_defer_stale_pending() is True
+    assert not w.maintenance_journal.exists()
+    assert any(r.get('request_id')=='running' for r in w.maintenance_journal.unconfirmed())
     w.close()
 
 
@@ -2736,3 +2752,40 @@ def test_condition_editor_uses_bottom_whitespace(app,tmp_path):
     assert w.inline_area.minimumHeight()>=240 and w.inline_area.maximumHeight()>=320
     w.close()
 
+
+
+def test_problem_stop_is_suppressed_but_user_stop_still_stops(app,tmp_path):
+    """全部自动继续：问题类 stop 原因不停止派发；用户显式停止仍生效。"""
+    from types import SimpleNamespace
+    w=Workbench(tmp_path,observe=False)
+    w.app_settings['continue_dispatch_on_problem']=True
+    w.dispatch_kind='priority'; w.priority_active=True
+    w.priority_config=('MAGE','single',{1:{'spellID':101}},'MAGE:base')
+    w.priority_group_run=SimpleNamespace(restart_group=lambda reason:None)
+    # 程序问题类 stop 原因：不停止，继续派发
+    assert w.stop_priority('审计日志不可用') is False
+    assert w.priority_active
+    # 用户显式停止：照常停止
+    assert w.stop_priority('手动停止') is True
+    assert not w.priority_active
+    w.close()
+
+
+def test_pending_banner_hidden_and_neutral_label_under_continue_on_problem(app,tmp_path):
+    """全部自动继续：未知输入不弹“待人工核查”横幅，主按钮用中性文案。"""
+    from maintenance_journal import PendingJournal
+    from types import SimpleNamespace
+    w=Workbench(tmp_path,observe=False)
+    w.app_settings['continue_dispatch_on_problem']=True
+    j=PendingJournal(tmp_path/'pending.json')
+    j.path.write_text(json.dumps({'version':2,'history':[],'active':{
+        'request_id':'r1','status':'PENDING','stage':'INPUT_UNKNOWN','spellID':6603,
+        'source':'priority','input_outcome':'INTERFACE_ACCEPTED_GAME_PENDING'}}),encoding='utf8')
+    w.maintenance_journal=j
+    w.sync_dispatch_toggle()
+    assert w.pending_lock_banner.isHidden()
+    assert w.pending_lock_action.isHidden()
+    assert '等待输入回执' in w.dispatch_toggle.text()
+    assert '核查' not in w.dispatch_toggle.toolTip()
+    assert '人工核查' not in w.dispatch_readiness.text()
+    w.close()

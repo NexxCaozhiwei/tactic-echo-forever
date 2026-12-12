@@ -131,9 +131,16 @@ class ObservationHud(QWidget):
                 low,high=self.cast_fraction;p.fillRect(QRectF(6,54,(w-12)*low,3),QColor('#54bfe8'));p.fillRect(QRectF(6+(w-12)*low,54,(w-12)*(high-low),3),QColor('#346479'))
         cap=self.keycap(p)
         if cap:
-            text,rect=cap;p.setPen(QPen(border if style['color'] else QColor('#3880b8'),1));p.setBrush(QColor.fromRgbF(*(v*.16 for v in style['color'])) if style['color'] else QColor('#04080e'));p.drawRoundedRect(rect,4,4)
-            p.save();p.setPen(QColor('#eef8ff'));metrics=p.fontMetrics();factor=min(1.,(rect.width()-4)/max(1,metrics.horizontalAdvance(text)))
-            p.translate(rect.center().x(),rect.center().y()+style['offset']);p.scale(factor,1);p.drawText(QRectF(-rect.width()/factor/2,-8,rect.width()/factor,16),Qt.AlignmentFlag.AlignCenter,text);p.restore()
+            # 键位文字不再画矩形框；用灰色偏移文字做阴影，保证任意底色上都清晰。
+            text,rect=cap
+            metrics=p.fontMetrics();factor=min(1.,(rect.width()-4)/max(1,metrics.horizontalAdvance(text)))
+            p.save()
+            p.translate(rect.center().x(),rect.center().y()+style['offset']);p.scale(factor,1)
+            text_rect=QRectF(-rect.width()/factor/2,-8,rect.width()/factor,16)
+            shadow=QColor('#9aa7b4');shadow.setAlpha(210)
+            p.setPen(shadow);p.drawText(text_rect.adjusted(1,1,1,1),Qt.AlignmentFlag.AlignCenter,text)
+            p.setPen(QColor('#eef8ff'));p.drawText(text_rect,Qt.AlignmentFlag.AlignCenter,text)
+            p.restore()
         dot=DOT_COLORS[self.game_state];p.setBrush(QColor(dot));p.setPen(QColor('#101b28'));p.drawEllipse(QRectF(r.x()+4,r.y()+34,7,7))
         # 小方点单独表示Qt本地意图，不能把它当成游戏门禁。
         p.setBrush(QColor('#e6f0fa' if self.local_active else '#555d68'));p.drawRect(QRectF(r.x()+14,r.y()+36,4,4))
