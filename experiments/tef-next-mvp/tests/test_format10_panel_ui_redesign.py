@@ -441,6 +441,15 @@ def _realistic_lua(with_builtin_text=False):
         function f:SetText(v,user) self.value=tostring(v) end
         function f:GetText() return self.value end
         function f:SetTextColor(...) self.color={...} end
+        -- 模拟真实客户端：SetNormalFontObject 会把文字重新绑定暴雪字体对象，
+        -- 恢复默认金黄字色 + 1px 阴影。任何调用都会破坏冷白无阴影，测试据此拦截。
+        function f:SetNormalFontObject(fo)
+          self.fontObject=fo
+          local t=self.Text
+          if t and type(t)=="table" then
+            t.color={1.0,0.82,0,1}; t.shadowOffset={1,-1}; t.shadowColor={0,0,0,1}
+          end
+        end
         function f:Show() self.shown=true end; function f:Hide() self.shown=false end
         function f:IsShown() return self.shown end
         function f:SetShown(v) self.shown=v and true or false end
@@ -640,4 +649,42 @@ def test_header_buttons_align_with_page_tabs_right_edge():
           assert(right<=nxt.point[4], "header buttons must not overlap: "..tostring(w.value))
         end
       end
+    ''')
+
+
+def test_page_tabs_never_rebind_blizzard_font_object():
+    """截图反馈：选中的「运行」页签呈金黄色且重影。根因是 updatePageButtons
+    调用 SetNormalFontObject(GameFontHighlight/Normal)，把自建 FontString 重新绑定
+    暴雪字体对象，恢复默认金黄字色 + 1px 阴影。选中态必须用冷蓝强调色且无阴影。
+    """
+    lua = _realistic_lua()
+    lua.execute('''
+      lab.ObservationPanel.open("aura")
+      local win=widgets[1]
+      local tabs={}
+      for _,w in ipairs(widgets) do
+        if w.kind=="Button" and w.point and w.point[2]==win and w.point[5]==-74 then
+          tabs[#tabs+1]=w
+        end
+      end
+      assert(#tabs>=6, "expected page tabs, got "..#tabs)
+      local selected=0
+      for _,w in ipairs(tabs) do
+        -- 绝不能调用 SetNormalFontObject：mock 会据此恢复金黄+阴影。
+        assert(w.fontObject==nil,
+          "page tab must NOT call SetNormalFontObject (rebinds gold+shadow font)")
+        local fs=w.Text
+        assert(fs, "page tab must have a single visible FontString")
+        assert(fs.shadowOffset and fs.shadowOffset[1]==0 and fs.shadowOffset[2]==0,
+          "page tab shadow offset must stay zero after refresh")
+        assert(fs.shadowColor and fs.shadowColor[4]==0,
+          "page tab shadow alpha must stay zero after refresh")
+        assert(fs.font and fs.font[3]=="",
+          "page tab font flags must stay cleared")
+        -- 暴雪默认金黄约 (1, 0.82, 0)：冷蓝字色的红分量必须明显更低。
+        local isGold=fs.color and fs.color[1]>0.9 and fs.color[2]>0.7 and fs.color[3]<0.15
+        assert(not isGold, "page tab text must not use Blizzard gold")
+        if w.value and w.value:find("●",1,true) then selected=selected+1 end
+      end
+      assert(selected>=1, "expected one selected tab marked with ●")
     ''')

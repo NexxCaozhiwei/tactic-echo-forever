@@ -736,8 +736,15 @@ local function updatePageButtons()
   local button=pageButtons[key]
   if button then
    button:SetText((key==activePage and "● " or "")..pageShortNames[key])
-   if type(button.SetNormalFontObject)=="function" then
-    button:SetNormalFontObject(key==activePage and GameFontHighlight or GameFontNormal)
+   -- 不用 SetNormalFontObject：它会把文字重新绑定暴雪字体对象，恢复默认金黄+阴影，
+   -- 推翻 makeButton 里自建 FontString 的冷白蓝/无描边/无阴影（截图「运行」页签金黄重影）。
+   -- 选中态改用强调色 + 保留已清理的字体，语义不丢且不再引入重影。
+   local fs=buttonFont(button)
+   if fs then
+    applyFont(fs,FONT.body,true)
+    if type(fs.SetTextColor)=="function" then
+     pcall(fs.SetTextColor,fs,unpack(key==activePage and UI.accent or UI.text))
+    end
    end
   end
  end
@@ -981,10 +988,16 @@ local function build()
    cdmForm.categories[index]=makeButton(cdmForm,categoryNames[value],240+(index-1)*112,-82,104,28,function() selectCategory(value) end)
  end
  cdmForm.enabled=trackEditor(CreateFrame("CheckButton",nil,cdmForm,"InterfaceOptionsCheckButtonTemplate")); cdmForm.enabled:SetPoint("TOPLEFT",cdmForm,"TOPLEFT",504,-88); cdmForm.enabled.Text:SetText("启用此槽")
- if cdmForm.enabled.Text and type(cdmForm.enabled.Text.SetTextColor)=="function" then pcall(cdmForm.enabled.Text.SetTextColor,cdmForm.enabled.Text,unpack(UI.text)) end
+ if cdmForm.enabled.Text then
+  clearShadow(cdmForm.enabled.Text)
+  if type(cdmForm.enabled.Text.SetTextColor)=="function" then pcall(cdmForm.enabled.Text.SetTextColor,cdmForm.enabled.Text,unpack(UI.text)) end
+ end
  cdmForm.enabled:SetScript("OnClick",function() if not setting then pending=true; status("字段有未暂存修改；请暂存条目后再切换。") end end)
   auraForm.enabled=trackEditor(CreateFrame("CheckButton",nil,auraForm,"InterfaceOptionsCheckButtonTemplate")); auraForm.enabled:SetPoint("TOPLEFT",auraForm,"TOPLEFT",304,-68); auraForm.enabled.Text:SetText("启用此槽")
- if auraForm.enabled.Text and type(auraForm.enabled.Text.SetTextColor)=="function" then pcall(auraForm.enabled.Text.SetTextColor,auraForm.enabled.Text,unpack(UI.text)) end
+ if auraForm.enabled.Text then
+  clearShadow(auraForm.enabled.Text)
+  if type(auraForm.enabled.Text.SetTextColor)=="function" then pcall(auraForm.enabled.Text.SetTextColor,auraForm.enabled.Text,unpack(UI.text)) end
+ end
  auraForm.enabled:SetScript("OnClick",function() if not setting then pending=true; status("字段有未暂存修改；请暂存条目后再切换。") end end)
   f.status=makeLabel(f,"",24,-544,712)
   local actions=trackEditor(CreateFrame("Frame",nil,f)); actions:SetPoint("TOPLEFT",f,"TOPLEFT",24,-568); actions:SetSize(712,60)
