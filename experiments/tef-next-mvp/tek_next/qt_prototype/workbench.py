@@ -81,6 +81,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.auto_paused=False; self.auto_last_combat=None
         # HUD 左键本地开门轮次与右键单发：纯本地语义，不写游戏端门禁。
         self.hud_gate_round=None; self.hud_single_shot=False; self.hud_gate_standby=False
+        # HUD Ctrl+左键运行意图停止锁：Stop 语义专用，不被自动启停清零。
+        self.hud_intent_stopped=False
         self._spell_name_dirty=False
         # 启动后只做一次：首帧动作栏可用时自动校准并保存工作区。
         self._startup_workspace_synced=False
@@ -258,12 +260,15 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.semi_key_combo.setEnabled(mode=='semi')
         if mode=='stop': self.stop_current_dispatch()
         self.hud_gate_standby=False
+        self.hud_intent_stopped=False
         self.auto_paused=False; self.auto_last_combat=None
         self._apply_semi_key(); self.sync_dispatch_toggle()
 
     def _drive_auto_mode(self,fields,journal_pending=False):
         """自动启动模式：进战斗自动开始，脱战暂停并保留进度。"""
         if self.dispatch_mode!='auto': return
+        # HUD Ctrl+左键的 Stop 意图是硬停止：未再次点击恢复前，自动模式不得重新 arm。
+        if self.hud_intent_stopped: return
         combat=1 if isinstance(fields,dict) and fields.get('战斗')==1 else 0
         # HUD 右键关门／单发后的待机是显式手动意图：同场战斗中不替用户重新开门。
         # 但待机不能跨战斗轮次永久锁死：一旦脱战（combat 由 1 变 0），清除待机与
@@ -719,6 +724,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if enabled:
             self._clear_hud_gate_round('工作台显式启动')
             self.hud_gate_standby=False
+            self.hud_intent_stopped=False
             if self.dispatch_mode=='auto': self.auto_paused=False
             kind=self.selected[0] if self.selected else None
             if kind=='增益与紧急': self.arm_maintenance()
@@ -836,6 +842,37 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.stop_maintenance('用户结束运行意图')
         elif self.priority_active or self.priority_paused_config is not None or self.sequence_paused_config is not None:
             self.stop_priority('用户结束运行意图')
+
+    def hud_toggle_dispatch(self):
+        """HUD Ctrl+左键：对齐原版 ToggleIntent —— 开=真正启动，关=真正停止并禁止自动重启。
+
+        与工作台按钮的 toggle_dispatch（暂停、保留进度）不同：原版意图开关是 Stop，
+        不保留暂停配置。用独立的 hud_intent_stopped 标志而不是 auto_paused/standby，
+        因为这两者会被 _drive_auto_mode 在战斗状态 0↔1 跳变或脱战时清零，导致停不下来。
+        再次点击或工作台显式启动时清除该标志，恢复自动启停。
+        """
+        if self.hud_intent_stopped:
+            # 已停止态：再次点击恢复运行意图。
+            self.hud_intent_stopped=False
+            self.hud_gate_standby=False
+            self.hud_single_shot=False
+            if self.dispatch_mode=='auto': self.auto_paused=False
+            self.toggle_dispatch(True)
+            return True
+        if self.priority_active or self.maintenance_active:
+            # 运行中：真正停止（Stop 语义，清空暂停进度），并锁住自动重启。
+            self.stop_current_dispatch()
+            self.hud_intent_stopped=True
+            self.hud_gate_standby=True
+            if self.dispatch_mode=='auto': self.auto_paused=True
+            self.sync_dispatch_toggle()
+            return False
+        # 空闲态：按启动处理。
+        self.hud_gate_standby=False
+        self.hud_single_shot=False
+        if self.dispatch_mode=='auto': self.auto_paused=False
+        self.toggle_dispatch(True)
+        return True
 
     def reset_dispatch_progress(self):
         if self.maintenance_journal.exists():

@@ -11,7 +11,7 @@ from PySide6.QtTest import QTest
 from qt_prototype.hud import ObservationHud
 from qt_prototype.workbench import Workbench
 from hud_binding_formatter import format_hud_binding
-from hud_visual_state import HudVisualState,HudEventLog,game_dot_state,COLORS
+from hud_visual_state import HudVisualState,HudEventLog,game_dot_state,hud_dot_state,COLORS
 
 @pytest.fixture
 def hud():
@@ -93,10 +93,10 @@ def test_log_adapter_never_changes_audit_outcome_or_calls_input():
 
 def test_workbench_hud_controls_use_only_existing_local_handlers(tmp_path):
     app=QApplication.instance() or QApplication([]);w=Workbench(tmp_path,observe=False);calls=[]
-    w.toggle_dispatch=lambda enabled:calls.append(('local',enabled));w.bring_to_front=lambda:calls.append(('front',None))
+    w.hud_toggle_dispatch=lambda:calls.append(('hud_toggle',None));w.bring_to_front=lambda:calls.append(('front',None))
     w.open_hud_gate_round=lambda:calls.append(('gate',None));w.close_or_single_hud=lambda:calls.append(('close_or_single',None))
     w.hud_controller.command('gate');w.hud_controller.command('close_or_single');w.priority_active=True;w.hud_controller.command('toggle');w.hud_controller.command('front')
-    assert calls==[('gate',None),('close_or_single',None),('local',False),('front',None)]
+    assert calls==[('gate',None),('close_or_single',None),('hud_toggle',None),('front',None)]
     w.priority_active=False;w.close()
 
 
@@ -179,4 +179,46 @@ def test_actual_audit_adapter_drives_hud_once_without_input(tmp_path,source):
     assert w.hud.diagnostic_state()['完整键位']=='SHIFT+MOUSEWHEELDOWN'
     assert w.hud.diagnostic_state()['显示缩写']=='S-MwD'
     assert not w.priority_run.attempted and not w.maintenance_run.attempted
+    w.close()
+
+
+@pytest.mark.parametrize('local_active,game,expected',[(False,'open','off'),(False,'waiting','off'),(False,'unknown','off'),
+    (True,'open','open'),(True,'waiting','waiting'),(True,'unknown','unknown'),(True,'off','unknown'),(True,None,'unknown')])
+def test_hud_single_dot_merges_local_intent_and_game_gate(local_active,game,expected):
+    assert hud_dot_state(local_active,game)==expected
+
+
+def test_hud_toggle_stop_uses_stop_semantics_and_blocks_auto_restart(tmp_path):
+    app=QApplication.instance() or QApplication([])
+    w=Workbench(tmp_path,observe=False);calls=[]
+    w.selected=('优先级推荐','MAGE:single','single',{})
+    w.stop_current_dispatch=lambda:calls.append(('stop',None))
+    w.toggle_dispatch=lambda enabled:calls.append(('toggle',enabled))
+    w.priority_active=True; w.dispatch_mode='auto'
+    # 运行中点击：必须走 stop（清空进度），并置停止锁与待机，而不是 pause 分支。
+    assert w.hud_toggle_dispatch() is False
+    assert calls==[('stop',None)] and w.hud_intent_stopped is True and w.hud_gate_standby is True and w.auto_paused is True
+    # auto 停止锁生效：即使战斗状态在战斗中，自动编排也不得重启。
+    w.arm_priority_once=lambda:calls.append(('arm',None))
+    w._drive_auto_mode({'战斗':1})
+    assert ('arm',None) not in calls
+    # 再次点击：解除停止锁并恢复运行。
+    assert w.hud_toggle_dispatch() is True
+    assert w.hud_intent_stopped is False and w.hud_gate_standby is False
+    assert ('toggle',True) in calls
+    w.close()
+
+
+def test_hud_toggle_from_idle_starts_and_workbench_start_clears_stop_lock(tmp_path):
+    app=QApplication.instance() or QApplication([])
+    w=Workbench(tmp_path,observe=False)
+    w.selected=('优先级推荐','MAGE:single','single',{})
+    # 空闲态点击按启动处理：用真实 toggle_dispatch，仅隔离方案装载副作用。
+    w.arm_priority_once=lambda:setattr(w,'priority_active',True)
+    w._clear_hud_gate_round=lambda reason=None:None
+    assert w.hud_toggle_dispatch() is True and w.priority_active is True
+    # 模拟 HUD 停止留下的锁；工作台显式启动走真实 toggle_dispatch 必须清除它。
+    w.hud_intent_stopped=True; w.hud_gate_standby=True; w.priority_active=False
+    w.toggle_dispatch(True)
+    assert w.hud_intent_stopped is False and w.hud_gate_standby is False
     w.close()

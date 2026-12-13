@@ -17,7 +17,7 @@ class HudController(QObject):
         elif action=='close_or_single':w.close_or_single_hud()
         elif action=='start' and not active:w.toggle_dispatch(True)
         elif action=='pause' and active:w.toggle_dispatch(False)
-        elif action=='toggle':w.toggle_dispatch(not active)
+        elif action=='toggle':w.hud_toggle_dispatch()
         w.sync_dispatch_toggle()
     def sync(self,fields,fresh):
         self.w.hud.set_control_state(game_dot_state(fields.get('游戏派发控制') if isinstance(fields,dict) else None,fresh),self.w.priority_active or self.w.maintenance_active)

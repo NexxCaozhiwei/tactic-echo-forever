@@ -37,3 +37,12 @@ def game_dot_state(control,fresh):
     if control.get('permission') is not True or control.get('signal') is not True:return 'unknown'
     gate=control.get('gate')
     return 'open' if type(gate) is int and gate==1 else 'waiting' if type(gate) is int and gate in (0,2) else 'unknown'
+
+def hud_dot_state(local_active,game_state):
+    """单点四态：把原「圆点=游戏门禁」与「方点=本地意图」合并为一个点，对齐原版单点多色。
+
+    本地未运行 → off(红，等同原版「意图关闭」)；本地运行时按游戏门禁 open(绿)/waiting(蓝)/unknown(灰)。
+    这样一个点同时表达「本地是否在跑」与「游戏许可是否通」，不再需要第二个方点。
+    """
+    if not local_active:return 'off'
+    return game_state if game_state in ('open','waiting','unknown') else 'unknown'

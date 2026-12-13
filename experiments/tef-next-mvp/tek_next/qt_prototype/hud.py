@@ -4,7 +4,7 @@ from PySide6.QtCore import Qt,QRectF,Signal,QTimer
 from PySide6.QtGui import QColor,QPainter,QPen,QFont,QIcon,QPainterPath
 from PySide6.QtWidgets import QApplication,QWidget
 from hud_binding_formatter import format_hud_binding
-from hud_visual_state import HudVisualState,COLORS,DOT_COLORS
+from hud_visual_state import HudVisualState,COLORS,DOT_COLORS,hud_dot_state
 
 class ObservationHud(QWidget):
     mode_changed=Signal(str)
@@ -26,11 +26,14 @@ class ObservationHud(QWidget):
         self.visual=HudVisualState(clock);self.game_state='unknown';self.local_active=False
         self.visual_timer=QTimer(self);self.visual_timer.setTimerType(Qt.TimerType.PreciseTimer);self.visual_timer.setSingleShot(True);self.visual_timer.timeout.connect(self.update)
         self._resize();self._tooltip()
+    def _dot_meaning(self):
+        return {'off':'本地未运行（停止／暂停）','open':'本地运行中，游戏门禁开放',
+                'waiting':'本地运行中，游戏门禁等待','unknown':'本地运行中，游戏门禁未知／过期'}[hud_dot_state(self.local_active,self.game_state)]
     def _tooltip(self):
         game={'off':'意图关闭','waiting':'意图开启，门禁等待','open':'意图开启，门禁开放','unknown':'未知／过期'}[self.game_state]
         self.setToolTip('\n'.join((*self.standard_lines,f'推荐：{self.recommendation_name}',f'完整键位：{self.binding or "无"}',
-            f'方案：{self.source}',f'Qt本地：{"运行" if self.local_active else "停止／暂停"}；游戏端：{game}',
-            '左键：本地开门轮次（脱战等进战，进战启动）；右键：关门待机／未运行时单发当前推荐技能；Ctrl+左键：本地启停；Ctrl+右键：唤起工作台至前台。',
+            f'方案：{self.source}',f'状态点：{self._dot_meaning()}；游戏端：{game}',
+            '左键：本地开门轮次（脱战等进战，进战启动）；右键：关门待机／未运行时单发当前推荐技能；Ctrl+左键：运行意图开关（开=启动、关=真正停止且不被自动启停重启）；Ctrl+右键：唤起工作台至前台。',
             '游戏门禁仅显示，需在游戏内控制；后续图标仅为只读预览。')))
     def set_snapshot(self,mode,run_state,cast,dispatch,issue):
         values=tuple(str(x or '未知') for x in (mode,run_state,cast,dispatch,issue));old=(self.mode,self.run_state,self.cast,self.dispatch,self.issue)
@@ -57,7 +60,8 @@ class ObservationHud(QWidget):
                 'offset':2 if active and self.command_press else 0,'overlay':.22 if self.pressed else .12 if self.hover else .025}
     def diagnostic_state(self):
         return {'完整键位':self.binding,'显示缩写':format_hud_binding(self.binding),'游戏状态点':self.game_state,
-                'Qt本地意图':self.local_active,'请求脉冲':self.visual.active,'请求类型':self.visual.kind if self.visual.active else None}
+                'Qt本地意图':self.local_active,'单点状态':hud_dot_state(self.local_active,self.game_state),
+                '请求脉冲':self.visual.active,'请求类型':self.visual.kind if self.visual.active else None}
     def set_visual_options(self,*,binding=None,glow=None,press=None):
         if binding is not None:self.show_binding=bool(binding)
         if glow is not None:self.command_glow=bool(glow)
@@ -141,9 +145,10 @@ class ObservationHud(QWidget):
             p.setPen(shadow);p.drawText(text_rect.adjusted(1,1,1,1),Qt.AlignmentFlag.AlignCenter,text)
             p.setPen(QColor('#eef8ff'));p.drawText(text_rect,Qt.AlignmentFlag.AlignCenter,text)
             p.restore()
-        dot=DOT_COLORS[self.game_state];p.setBrush(QColor(dot));p.setPen(QColor('#101b28'));p.drawEllipse(QRectF(r.x()+4,r.y()+34,7,7))
-        # 小方点单独表示Qt本地意图，不能把它当成游戏门禁。
-        p.setBrush(QColor('#e6f0fa' if self.local_active else '#555d68'));p.drawRect(QRectF(r.x()+14,r.y()+36,4,4))
+        # 单点多色（对齐原版 dispatchDotColors）：本地未运行=红，运行且门禁开放=绿，
+        # 运行但门禁等待=蓝，门禁未知/过期=灰。已将原本地意图方点合并，避免两点含义重复。
+        single=hud_dot_state(self.local_active,self.game_state)
+        dot=DOT_COLORS[single];p.setBrush(QColor(dot));p.setPen(QColor('#101b28'));p.drawEllipse(QRectF(r.x()+4,r.y()+34,7,7))
         if standard:
             self._text(p,self.recommendation_name,QRectF(56,7,116,20),9,bold=True);self._text(p,self.run_state,QRectF(56,30,116,18),8,color=dot)
             self._text(p,self.cast,QRectF(6,58,248,16),8);self._text(p,self.source,QRectF(6,74,248,15),8,color='#b7c9dc');self._text(p,self.issue,QRectF(6,90,248,16),8,color='#efc277')
