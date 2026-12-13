@@ -14,6 +14,10 @@ local function id(value)
  local n=public(value,"number")
  if n and n>=1 and n<=2147483647 and n%1==0 then return n end
 end
+-- 注意索引约定：本函数从 offset 起直接写 4 字节（out[offset..offset+3]），
+-- 与 Format10Codec/Format10Lifecycle 的 put32（写 out[offset+1..offset+4]）不同。
+-- 差异来自 Lua payload 为 1 基、帧缓冲为零基的映射；调用处的 b+3/b+7 已按本约定核对过绝对字节位置，
+-- 修改此处必须同步核对 Format10AutoAttack.write 的注释与桌面 format10_observer 的解码偏移。
 local function put32(out,offset,value)
  local v=value or 0
  out[offset]=math.floor(v/16777216)%256

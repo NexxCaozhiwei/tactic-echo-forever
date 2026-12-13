@@ -190,14 +190,13 @@ local function bounds(a,b)
     if a==nil or b==nil or a<0 or a>63 or b<0 or b>63 then return 4095 end
     return a*64+b
 end
-local function tricode(value) if value==true then return 1 elseif value==false then return 0 else return 2 end end
 function E.page(page)
     if page==0 then return ({none=0,self=1,enemy=2,friendly=3,neutral=4})[E.target()] or 4095 end
     if page==1 then return E.targetDetails() end
     if page==2 then return bounds(E.distance("target")) end
     if page==3 then return bounds(E.count()) end
     if page>=4 and page<=9 then return bounds(E.count(({5,10,20,25,30,35})[page-3])) end
-    if page==10 then local a,b,c=E.control(); return tricode(a)*16+tricode(b)*4+tricode(c) end
+    if page==10 then local a,b,c=E.control(); return tri(a)*16+tri(b)*4+tri(c) end
     if page==11 then
         if call(UnitExists,"boolean","target")~=true then return 4095 end
         local level=call(UnitLevel,"number","target")

@@ -44,34 +44,6 @@ end
 -- 探测值来自公开 isHelpful（PUBLIC），仅用于配置录入；返回的是配置草稿，必须经用户暂存并保存才生效，
 -- 不写入运行时观察、不改变 NATIVE_VISUAL／OBSERVATION_ONLY 标签、不参与资格判定。
 function P.unifyFilter(profile,spellID,filter)
- if type(issecretvalue)~="function" then return nil,"受限值检测器不可用" end
- local okSid,secretSid=pcall(issecretvalue,spellID)
- if not okSid or secretSid~=false or type(spellID)~="number"
-  or spellID~=spellID or spellID<1 or spellID%1~=0 then return nil,"光环 ID 无效" end
- if filter~="HELPFUL" and filter~="HARMFUL" then return nil,"光环类型无效" end
- if type(profile)~="table" or type(profile.aura)~="table" then return nil,"观察配置无效" end
- local copy={}
- for k,v in pairs(profile) do copy[k]=v end
- copy.aura={}
- local count=0
- for i,row in ipairs(profile.aura) do
-  local r={}; for k,v in pairs(row) do r[k]=v end
-  if r.spellID==spellID and r.filter~=filter then r.filter=filter; count=count+1 end
-  copy.aura[i]=r
- end
- if not lab.ObservationValidator or type(lab.ObservationValidator.profile)~="function" then
-  return nil,"配置校验器不可用"
- end
- local clean,invalid=lab.ObservationValidator.profile(copy)
- if not clean then return nil,invalid or "统一类型后配置无效" end
- return clean,count
-end
-
--- unifyFilter(profile, spellID, filter) -> cleanProfile|nil, count|reason
--- 只把同一 spellID 的所有光环观察条目 filter 统一为探测值，不改 mode/threshold/unit/优先级。
--- 探测值来自公开 isHelpful（PUBLIC），仅用于配置录入；返回的是配置草稿，必须经用户暂存并保存才生效，
--- 不写入运行时观察、不改变 NATIVE_VISUAL／OBSERVATION_ONLY 标签、不参与资格判定。
-function P.unifyFilter(profile,spellID,filter)
  local okSid,secretSid=pcall(issecretvalue,spellID)
  if type(issecretvalue)~="function" or not okSid or secretSid~=false
   or type(spellID)~="number" or spellID~=spellID or spellID<1 or spellID%1~=0 then

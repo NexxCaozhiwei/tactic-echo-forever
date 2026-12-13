@@ -1,4 +1,4 @@
--- 独立只读信号；不得与现有实验信号源同时显示。
+-- 独立公开状态信号：游戏端只输出观察帧，是否派发由桌面端运行模式决定；不得与旧实验信号源同时显示。
 local _,lab=...
 local frame=CreateFrame("Frame",nil,UIParent)
 frame:SetFrameStrata("TOOLTIP"); frame:EnableMouse(false); frame:Hide()
@@ -125,7 +125,7 @@ local function start(mode)
   end
   if performance then performance.frameEnd(frameStarted,changed) end
  end)
- frame:Show(); print(mode==0 and "TEF Format 10：模拟帧已显示，不包含真实状态或输入。" or "TEF Format 10：公开状态只读观察已启动，不允许派发。")
+ frame:Show(); print(mode==0 and "TEF Format 10：模拟帧已显示，不包含真实状态或输入。" or "TEF Format 10：公开状态观察帧已启动；派发由桌面端运行模式决定。")
 end
 SLASH_TEFFORMAT10PROBE1="/tef10probe"
 SlashCmdList.TEFFORMAT10PROBE=function(message)
