@@ -18,14 +18,14 @@ APP = QApplication.instance() or QApplication([])
 def test_settings_defaults_validation_and_atomic_roundtrip(tmp_path):
     path = tmp_path / "app-settings.json"
     store = AppSettingsStore(path)
-    assert store.load()["poll_interval_ms"] == 200
+    assert store.load()["poll_interval_ms"] == 50
     saved = store.save({"poll_interval_ms": 300, "capture_backend": "pillow",
                         "auto_start_observation": False, "log_retention_days": 90,
                         "log_file_size_mb": 5, "ignored_private_field": "discard"})
     assert saved["poll_interval_ms"] == 300
     assert "ignored_private_field" not in saved
     assert AppSettingsStore(path).load() == saved
-    assert normalize_settings({"poll_interval_ms": True, "capture_backend": "unknown"})["poll_interval_ms"] == 200
+    assert normalize_settings({"poll_interval_ms": True, "capture_backend": "unknown"})["poll_interval_ms"] == 50
     assert normalize_settings({"capture_backend": "wgc"})["capture_backend"] == "wgc"
 
 

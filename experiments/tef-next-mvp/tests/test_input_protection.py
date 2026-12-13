@@ -129,19 +129,40 @@ def test_semi_auto_trigger_follows_frame_session_and_cancels_on_invalid_frame():
     assert p.configure_semi_auto('CTRL-E') is None
 
 
-def test_dispatch_rate_limit_reserves_rolls_back_and_caps_bursts():
+def test_dispatch_rate_limit_reserves_rolls_back_and_enforces_min_interval():
     from tek.src.input_planner import plan_binding
-    p,_,_,_,_=setup(); plan=plan_binding('1')
+    p,now,_,_,_=setup(); plan=plan_binding('1')
     reservation,reason=p.reserve_dispatch(plan)
     assert reservation is not None and reason=='dispatch_rate_ok'
     assert p.rollback_dispatch(reservation)
     snapshot=p.rate_limiter.snapshot()
-    assert snapshot['used_global']==0
-    for _ in range(10):
-        reservation,reason=p.reserve_dispatch(plan)
-        assert reservation is not None and p.commit_dispatch(reservation)
+    assert snapshot['used_global']==0 and snapshot['semantics']=='min_interval'
+    assert snapshot['min_interval_ms']==100 and snapshot['max_per_second']==10
+
+    # 同一时刻第二次预留必须被拒（最小间隔 100ms），间隔到达后可再次预留。
     reservation,reason=p.reserve_dispatch(plan)
-    assert reservation is None and reason=='dispatch_rate_limited:global:10'
+    assert reservation is not None and p.commit_dispatch(reservation)
+    reservation,reason=p.reserve_dispatch(plan)
+    assert reservation is None and reason=='dispatch_rate_limited:global:min_interval_100ms'
+    now[0]+=0.099
+    assert p.reserve_dispatch(plan)[0] is None
+    now[0]+=0.001
+    reservation,reason=p.reserve_dispatch(plan)
+    assert reservation is not None and reason=='dispatch_rate_ok'
+
+
+def test_dispatch_rate_limit_wheel_min_interval_is_100ms():
+    from tek.src.input_planner import plan_binding
+    p,now,_,_,_=setup(); wheel=plan_binding('MOUSEWHEELUP')
+    reservation,reason=p.reserve_dispatch(wheel)
+    assert reservation is not None and reason=='dispatch_rate_ok'
+    assert p.rate_limiter.snapshot()['min_interval_ms']==100
+    assert p.rate_limiter.snapshot()['wheel_min_interval_ms']==100
+    # 滚轮是全局子集：全局 100ms 先命中；两次滚轮间隔不会小于全局间隔。
+    assert p.reserve_dispatch(wheel)[1]=='dispatch_rate_limited:global:min_interval_100ms'
+    now[0]+=0.1
+    reservation,reason=p.reserve_dispatch(wheel)
+    assert reservation is not None and reason=='dispatch_rate_ok'
 
 
 def test_repeated_sendinput_failures_require_explicit_recovery():

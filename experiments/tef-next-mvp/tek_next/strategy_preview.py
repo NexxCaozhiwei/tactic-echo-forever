@@ -326,8 +326,50 @@ def action_identity(action):
     return None
 
 
-def public_state(fields, now, *, mode='public'):
-    """根据统一能力表构造状态来源权限，再独立验证身份、质量与新鲜度。"""
+def arcane_stack_observations(fields, now):
+    """把游戏端已染色的奥冲层数四格转成标准 threshold 观察记录。
+
+    奥冲层数的真实信号来自 Format10Arcane 的固定四格（visual 1787-1790，
+    表达 >=1/>=2/>=3/>=4 层），由 BuffIconCooldownViewer 的 secret applications
+    经 SetValue 染色成 NATIVE_VISUAL 像素；桌面在 format10_observer 解码为
+    fields['奥冲观察']['CDM层数阈值']。该通道不依赖 TEFN 可配置光环槽，
+    因此当用户配置的光环观察槽恒为假时，它是唯一能反映层数的已授权观察。
+
+    只在四格全为明确布尔、来源/质量合规且时间新鲜时返回四条记录；
+    否则返回空列表，保持 UNKNOWN 语义，绝不伪造层数或写 PUBLIC 精确值。
+    """
+    arcane = fields.get('奥冲观察') if isinstance(fields, dict) else None
+    if not isinstance(arcane, dict):
+        return []
+    if arcane.get('来源') != 'NATIVE_VISUAL' or arcane.get('质量') != 'OBSERVATION_ONLY':
+        return []
+    bits = arcane.get('CDM层数阈值')
+    if not isinstance(bits, (list, tuple)) or len(bits) < 4:
+        return []
+    bits = tuple(bits[:4])
+    if any(type(value) is not bool for value in bits):
+        return []
+    stamp = fields.get('观察帧时间')
+    if type(stamp) not in (int, float) or not math.isfinite(stamp) or now < stamp or now - stamp > 0.5:
+        return []
+    # 身份用观察条件登记的 spellID 400573（官方配置为 HARMFUL）；来源/质量
+    # 沿用 NATIVE_VISUAL／OBSERVATION_ONLY，交回通用聚合器按同一套规则处理。
+    return [
+        {'spellID': 400573, 'threshold': index + 1, 'condition': 'threshold',
+         'unit': 'player', 'filter': 'HARMFUL', 'enabled': True, 'reason_code': 9,
+         'value': value, 'source': 'NATIVE_VISUAL', 'quality': 'OBSERVATION_ONLY',
+         'observed_at': stamp}
+        for index, value in enumerate(bits)
+    ]
+
+
+def public_state(fields, now, *, mode='public', arcane_stack_hold=None):
+    """根据统一能力表构造状态来源权限，再独立验证身份、质量与新鲜度。
+
+    arcane_stack_hold（可选，实例级短时缓存）仅在四格权威信号全灭的瞬间沿用
+    最近有效层数；来源质量不变，超过新鲜度上限仍保持 UNKNOWN。默认 None 时
+    行为与既有实现完全一致。
+    """
     if not isinstance(fields, dict) or type(now) not in (int, float) or not math.isfinite(now):
         return None
     cdm_native_allowed = all(observation_source_allowed(kind, 'NATIVE_VISUAL', mode)
@@ -339,6 +381,27 @@ def public_state(fields, now, *, mode='public'):
     if type(stamp) not in (int, float) or not math.isfinite(stamp) or now < stamp or now - stamp > 0.5:
         return None
 
+    # 奥冲层数的权威信号是游戏端已染色的固定四格（secret applications →
+    # NATIVE_VISUAL），而非 TEFN 可配置光环槽：实测同帧四格随层数 1→4 真实
+    # 变化、配置槽却恒假。四格可用时以其聚合结果为准覆盖 400573；不可用时
+    # 保留配置通道结果（含 UNKNOWN），不伪造层数。
+    # 接入点放在状态构造，condition／通用聚合器零改动，来源质量与新鲜度仍由
+    # 通用聚合器按同一套规则校验。
+    aura_rows = fields.get('光环观察')
+    aura_stacks = aura_stack_state(aura_rows, now)
+    arcane_rows = arcane_stack_observations(fields, now)
+    if arcane_rows:
+        arcane_stack = aura_stack_state(arcane_rows, now).get(400573)
+        if isinstance(arcane_stack, dict) and type(arcane_stack.get('value')) is int:
+            aura_stacks[400573] = arcane_stack
+    elif arcane_stack_hold is not None:
+        # 四格权威信号瞬间全灭（[null]*4）时，不用配置槽的全假聚合成 0 层放行，
+        # 而是在游戏时钟新鲜度内沿用最近有效层数；超时仍未保持 UNKNOWN。
+        held = arcane_stack_hold.held(fields) if hasattr(arcane_stack_hold, 'held') else None
+        if isinstance(held, dict) and type(held.get('value')) is int and held.get('value') >= 0 \
+                and held.get('source') == 'NATIVE_VISUAL' and held.get('quality') == 'OBSERVATION_ONLY':
+            aura_stacks[400573] = held
+
     state = {
         'combat': _boolean(fields.get('战斗')),
         'moving': _boolean(fields.get('移动')),
@@ -349,8 +412,8 @@ def public_state(fields, now, *, mode='public'):
         'cdm_buff': {}, 'cdm_cooldown': {}, 'cdm_identity': {}, 'cdm_identity_spell': {},
         'cdm_buff_quality': {}, 'cdm_cooldown_quality': {}, 'cdm_identity_quality': {},
         'cdm_buff_reason': {}, 'cdm_cooldown_reason': {}, 'cdm_identity_reason': {},
-        'aura_presence': aura_presence_state(fields.get('光环观察'),now),
-        'aura_stacks': aura_stack_state(fields.get('光环观察'),now),
+        'aura_presence': aura_presence_state(aura_rows,now),
+        'aura_stacks': aura_stacks,
         'allow_native_cdm': allow_native_cdm,
         'allow_native_aura': allow_native_aura,
         'evaluation_mode': mode,

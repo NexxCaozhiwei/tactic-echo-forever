@@ -138,6 +138,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
         # 【临时探针·验证后删除】奥冲四格层数：只在诊断面板显示并落独立会话日志。
         from .arcane_stack_probe import Probe as ArcaneStackProbe
         self.arcane_stack_probe=ArcaneStackProbe(self._session_log(self.root/'arcane-stack-probe'))
+        # 奥冲层数短时保持：四格瞬间全灭时在新鲜度内沿用最近有效层数，供 APL 判定。
+        from arcane_stack_hold import ArcaneStackHold
+        self.arcane_stack_hold=ArcaneStackHold()
         self.refresh_plans()
         self.icon_timer=QTimer(self); self.icon_timer.setSingleShot(True); self.icon_timer.timeout.connect(self.update_icons)
         self.assets.changed.connect(self.queue_icon_refresh); self.assets.failed.connect(lambda reason:self.statusBar().showMessage('资源处理失败：'+reason,10000))
@@ -1971,6 +1974,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 if self.priority_group_run is not None and type(self.priority_group_index) is int:
                     runtime['priority_group_run']=self.priority_group_run
                     runtime['priority_group_index']=self.priority_group_index
+            runtime['arcane_stack_hold']=self.arcane_stack_hold
             report=preview_priority(self.selected[3],self.latest_fields,now,runtime_state=runtime,
                                     trigger_policy=self.priority_trigger_policy,
                                     trigger_namespace=(class_token,scene,'apl') if class_token and scene else None)
@@ -4011,6 +4015,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             namespace=(class_token,self.priority_config[1],'apl') if self.priority_config else None
             runtime=self.cast_history.state_for_rows(self.priority_config[2],observed_at,class_token) if self.priority_config else {}
             runtime['group_consumed']=self.priority_group_consumed
+            runtime['arcane_stack_hold']=self.arcane_stack_hold
             observe_priority_edges(self.priority_config[2] if self.priority_config else {},fields,
                                    observed_at,self.priority_trigger_policy,runtime,namespace)
             if self.priority_group_run is not None:
@@ -4036,6 +4041,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                         and self.priority_config and self.protection and self.protection.started):
                     try:
                         pending_now=time.monotonic()
+                        runtime['arcane_stack_hold']=self.arcane_stack_hold
                         pending_selection=preview_priority(self.priority_config[2],fields,pending_now,runtime,
                             trigger_policy=self.priority_trigger_policy,observe_triggers=False,
                             trigger_namespace=namespace)
@@ -4239,6 +4245,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             runtime['priority_usage_counts']=dict(self.priority_usage_counts)
             runtime['group_consumed']=self.priority_group_consumed
             if self.priority_group_run is None:
+                runtime['arcane_stack_hold']=self.arcane_stack_hold
                 selection=preview_priority(priority_rows,fields,now,runtime,
                                             trigger_policy=self.priority_trigger_policy,
                                             observe_triggers=True,trigger_namespace=namespace)
@@ -4809,6 +4816,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
         # 【临时探针·验证后删除】读取四格层数信号并只在变化时落日志；不影响派发。
         from .arcane_stack_probe import describe as describe_arcane_probe
         probe_sample=self.arcane_stack_probe.observe(self.latest_fields,time.monotonic())
+        # 每帧更新奥冲短时保持缓存；会话切换时清空，避免跨会话沿用旧层数。
+        self.arcane_stack_hold.observe(self.latest_fields)
         probe_text=describe_arcane_probe(probe_sample)
         if self.arcane_stack_probe_label.text()!=probe_text: self.arcane_stack_probe_label.setText(probe_text)
         if self.diag.isVisible():

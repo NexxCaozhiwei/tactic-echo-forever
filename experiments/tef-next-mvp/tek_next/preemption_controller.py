@@ -2,7 +2,8 @@
 
 输入全部来自第十版 AP 的公开观察（生命周期页的停止宏绑定与精确读条起止）。
 未知、Secret、冲突、过期一律阻断；独立 stopSerial 上限 4096；尝试即封存；
-0.5s 候选窗、原施法尾部 0.15s 保护、followup 0.75s 复核。
+候选成立即封存（无候选确认等待窗）、原施法尾部 0.15s 保护、
+停止请求 pending 等待窗 0.5s、followup 0.75s 复核。
 本模块只做决策与发键封装，Workbench 负责在采样循环中调用与重新求值。
 """
 from dataclasses import dataclass
@@ -11,7 +12,7 @@ import time
 from binding_codes import binding_from_token
 from tek.src.input_planner import plan_binding
 
-CANDIDATE_WINDOW = 0.5      # 候选确认窗（原版 ConditionSample / PreemptTick 0.5s）
+PENDING_WINDOW = 0.5        # 已发停止请求后等待原施法结束的窗（原版 0.5s）
 TAIL_PROTECT = 0.15         # 原施法尾保护（含末跳）
 FOLLOWUP_WINDOW = 0.75      # 抢占后 followup 复核窗
 STOP_SERIAL_MAX = 4096      # 控制编号上限（单会话 1..4096）
@@ -126,7 +127,7 @@ class PreemptionController:
         if self.pending is not None:
             # 已发停止请求：等待原施法结束或超时，不再重复发键。
             p = self.pending
-            if now - p['at'] >= CANDIDATE_WINDOW or generation != p['generation'] \
+            if now - p['at'] >= PENDING_WINDOW or generation != p['generation'] \
                     or cast is None or cast.spell_id != p['origin_spell'] \
                     or not _finite(cast.end_ms):
                 self.pending = None
@@ -172,18 +173,12 @@ class PreemptionController:
             self.last_reason = '原施法剩余不足或时间未知'
             self.candidate = None
             return None
-        # 候选确认窗：同一原施法身份需连续观察满 CANDIDATE_WINDOW。
+        # 候选确认窗已取消：身份、停止宏、尾保护等前置门控通过即当帧封存。
         identity = (origin['guid'], candidate_spell, generation)
-        if self.candidate is None or self.candidate['identity'] != identity:
-            self.candidate = {'identity': identity, 'at': now, 'spell': candidate_spell,
-                              'origin_guid': origin['guid'], 'origin_spell': origin['spell'],
-                              'channel': origin['channel'], 'generation': generation,
-                              'slot': stop.slot, 'token': stop.token, 'macro_id': stop.macro_id}
-            self.last_reason = '抢占候选已确认，等待候选窗'
-            return None
-        if now - self.candidate['at'] < CANDIDATE_WINDOW:
-            self.last_reason = '抢占候选确认窗未满'
-            return None
+        self.candidate = {'identity': identity, 'at': now, 'spell': candidate_spell,
+                          'origin_guid': origin['guid'], 'origin_spell': origin['spell'],
+                          'channel': origin['channel'], 'generation': generation,
+                          'slot': stop.slot, 'token': stop.token, 'macro_id': stop.macro_id}
         binding = binding_from_token(stop.token)
         if not binding:
             self.last_reason = '停止宏按键编码无效'

@@ -71,11 +71,18 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
         return {'status':'UNKNOWN','reason':'APL 求值入口未知','candidate':None,'rows':[]}
     try: rows=sequence(rows,16)
     except ValueError: return {'status':'UNKNOWN','reason':'优先级列表格式未知','candidate':None,'rows':[]}
-    state=public_state(fields,now,mode=selection_mode)
+    # 奥冲层数短时保持缓存经 runtime_state 传入，仅用于四格信号瞬间全灭时沿用
+    # 最近有效层数；它不写盘、不改变来源质量，超时仍保持 UNKNOWN。
+    stack_hold=runtime_state.get('arcane_stack_hold') if isinstance(runtime_state,dict) else None
+    state_kwargs={'mode':selection_mode}
+    if stack_hold is not None: state_kwargs['arcane_stack_hold']=stack_hold
+    state=public_state(fields,now,**state_kwargs)
     if state is None: return {'status':'UNKNOWN','reason':'等待有效且新鲜的 Format 10 公开帧','candidate':None,'rows':[]}
     if not isinstance(fields,dict): return {'status':'UNKNOWN','reason':'观察字段未知','candidate':None,'rows':[]}
     state['read_only']=True; state['engine_available']=False
-    if isinstance(runtime_state,dict): state.update(runtime_state)
+    if isinstance(runtime_state,dict):
+        runtime_copy={k:v for k,v in runtime_state.items() if k!='arcane_stack_hold'}
+        state.update(runtime_copy)
     trigger_policy = trigger_policy if isinstance(trigger_policy, TriggerPolicyState) else TriggerPolicyState()
     qualifications=action_public_state(fields.get('动作目录'),fields.get('技能属性目录'))
     actions=fields.get('动作目录') if isinstance(fields.get('动作目录'),list) else []
@@ -400,10 +407,15 @@ def observe_priority_edges(rows, fields, now, trigger_policy, runtime_state=None
     if not isinstance(trigger_policy, TriggerPolicyState):
         return
     # 重触发观察与实际求值使用相同的来源能力及状态校验，避免边沿状态分叉。
-    state=public_state(fields,now,mode='priority')
+    # 奥冲短时保持缓存按同一口径透传，防止边沿判定与派发判定不一致。
+    stack_hold=runtime_state.get('arcane_stack_hold') if isinstance(runtime_state,dict) else None
+    state_kwargs={'mode':'priority'}
+    if stack_hold is not None: state_kwargs['arcane_stack_hold']=stack_hold
+    state=public_state(fields,now,**state_kwargs)
     if state is None:
         return
-    if isinstance(runtime_state,dict): state.update(runtime_state)
+    if isinstance(runtime_state,dict):
+        state.update({k:v for k,v in runtime_state.items() if k!='arcane_stack_hold'})
     trigger_policy.observe_combat(state.get('combat'))
     try: normalized=sequence(rows,16)
     except ValueError: return

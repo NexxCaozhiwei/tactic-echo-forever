@@ -42,9 +42,9 @@ class SoftwareSettingsDialog(QDialog):
         page, layout = self._page("常规", "调整Qt界面读取工作频率和启动时是否连接Format 10观察。界面刷新间隔不会改变游戏端AP采样频率。")
         form = QFormLayout()
         self.poll_interval = QComboBox()
-        for value in (100, 200, 300, 500):
+        for value in (50, 100, 200, 300, 500):
             self.poll_interval.addItem(f"{value} 毫秒", value)
-        index = self.poll_interval.findData(settings.get("poll_interval_ms", 200))
+        index = self.poll_interval.findData(settings.get("poll_interval_ms", 50))
         self.poll_interval.setCurrentIndex(max(0, index))
         self.auto_observe = QCheckBox("启动工作台后自动开始只读观察")
         self.auto_observe.setChecked(settings.get("auto_start_observation", True) is True)

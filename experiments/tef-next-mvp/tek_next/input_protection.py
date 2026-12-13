@@ -4,7 +4,7 @@ import math
 import time
 import ctypes
 import win32gui
-from tek.src.dispatch_rate_limiter import DispatchRateLimiter
+from min_interval_rate_limiter import MinIntervalRateLimiter
 from tek.src.dispatch_failure_tracker import DispatchFailureTracker
 from tek.src.physical_input import PhysicalInputPause, WindowsPhysicalInputMonitor, SemiAutoTrigger
 from tek.src.windows_foreground import WindowsForegroundDetector
@@ -36,7 +36,7 @@ class InputProtection:
         self.physical_query=physical_query or self._async_key_down
         self.window_bounds=window_bounds or self._window_bounds
         self.dispatcher=dispatcher or WindowsSendInputDispatcher(physical_key_checker=self._physical_key_down)
-        self.rate_limiter=DispatchRateLimiter(clock=clock)
+        self.rate_limiter=MinIntervalRateLimiter(clock=clock)
         self.failure_tracker=DispatchFailureTracker(clock=clock)
         self.error_locked=False
         self.last_dispatch_outcome=INPUT_NOT_CALLED; self.last_dispatch_reason=None

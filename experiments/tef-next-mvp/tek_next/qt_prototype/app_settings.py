@@ -9,7 +9,7 @@ from pathlib import Path
 DEFAULTS = {
     "schema_version": 1,
     "diagnostic_manual_receipt_guard": False,
-    "poll_interval_ms": 200,
+    "poll_interval_ms": 50,
     "capture_backend": "gdi",
     "auto_start_observation": True,
     "log_retention_days": 30,
@@ -27,7 +27,7 @@ def normalize_settings(value):
     if type(source.get('continue_dispatch_on_problem')) is bool:
         result['continue_dispatch_on_problem']=source['continue_dispatch_on_problem']
     poll = source.get("poll_interval_ms", DEFAULTS["poll_interval_ms"])
-    if type(poll) is int and poll in (100, 200, 300, 500):
+    if type(poll) is int and poll in (50, 100, 200, 300, 500):
         result["poll_interval_ms"] = poll
     backend = source.get("capture_backend")
     if backend in ("gdi", "pillow", "wgc"):

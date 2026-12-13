@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tek_next'))
 from preemption_controller import (PreemptionController, read_lifecycle,
-                                    CANDIDATE_WINDOW, TAIL_PROTECT, FOLLOWUP_WINDOW, STOP_SERIAL_MAX)
+                                    PENDING_WINDOW, TAIL_PROTECT, FOLLOWUP_WINDOW, STOP_SERIAL_MAX)
 
 
 def fields(token=5, slot=1, macro=7, kind='cast', spell=133, start=1000, end=11000,
@@ -53,16 +53,19 @@ def test_read_lifecycle_rejects_stale_and_degraded():
     assert err == '生命周期公开观察不可用'
 
 
-def test_preemption_requires_candidate_window_and_serial():
+def test_preemption_seals_on_first_valid_candidate():
     c = PreemptionController(clock=lambda: 10.0)
     f = fields()
-    assert c.tick(f, now=10.0, **BASE) is None           # 候选刚确认
-    decision = tick_until(c, f, 10.1, **BASE)
-    assert decision is not None
+    decision = c.tick(f, now=10.0, **BASE)
+    assert decision is not None                          # 候选成立即封存，无确认窗
     assert decision.binding == '1' and decision.stop_slot == 1
     assert decision.origin_guid == 'guid-a' and decision.origin_spell == 133
-    # pending 期间不重复发键
-    assert c.tick(f, now=10.6, **BASE) is None
+    # pending 等待窗仍为 0.5s：窗内不重复发键
+    assert c.tick(f, now=10.0 + PENDING_WINDOW - 0.01, **BASE) is None
+    assert '等待原施法结束' in c.last_reason
+    expired_at = 10.0 + PENDING_WINDOW + 0.01
+    assert c.tick(with_time(f, expired_at), now=expired_at, **BASE) is None
+    assert '停止等待窗过期' in c.last_reason
 
 
 def test_tail_protection_blocks_near_end():
