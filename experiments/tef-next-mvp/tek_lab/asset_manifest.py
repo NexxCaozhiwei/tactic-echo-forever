@@ -244,6 +244,7 @@ def read_spellbook_snapshot(path: str | Path) -> dict:
     if not isinstance(rows, dict) or len(rows) > 2048 or set(rows) != set(range(1, len(rows) + 1)):
         raise ValueError("法术书条目无效或超限")
     allowed_row = {"spellID", "actionID", "name", "skillLine", "slot", "learned", "passive", "lowRank", "itemType", "source", "quality",
+                   "iconID", "originalIconID",
                    "minRange", "maxRange", "harmful", "helpful", "selfBuff", "hasRange",
                    "targetProfile", "targetProfileQuality", "targetProfileSource"}
     clean_rows = []
@@ -255,6 +256,9 @@ def read_spellbook_snapshot(path: str | Path) -> dict:
         for key in ("spellID", "actionID"):
             if key in row and (type(row[key]) is not int or not 1 <= row[key] <= 2_147_483_647):
                 raise ValueError("法术书 SpellID 无效")
+        for key in ("iconID", "originalIconID"):
+            if key in row and (type(row[key]) is not int or not 1 <= row[key] <= 2_147_483_647):
+                raise ValueError("法术书图标 FileDataID 无效")
         if "spellID" not in row or type(row.get("slot")) is not int or not 1 <= row["slot"] <= 4096 or row["slot"] in seen_slots:
             raise ValueError("法术书条目身份重复或无效")
         seen_slots.add(row["slot"])

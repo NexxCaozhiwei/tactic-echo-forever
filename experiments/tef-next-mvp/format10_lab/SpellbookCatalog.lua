@@ -20,6 +20,7 @@ local function sameRows(left,right)
   if not old or row.spellID~=old.spellID or row.name~=old.name or row.skillLine~=old.skillLine
     or row.learned~=old.learned or row.passive~=old.passive or row.lowRank~=old.lowRank
     or row.slot~=old.slot or row.actionID~=old.actionID or row.itemType~=old.itemType
+    or row.iconID~=old.iconID or row.originalIconID~=old.originalIconID
     or row.minRange~=old.minRange or row.maxRange~=old.maxRange or row.harmful~=old.harmful
     or row.helpful~=old.helpful or row.selfBuff~=old.selfBuff or row.hasRange~=old.hasRange or row.targetProfile~=old.targetProfile
     or row.targetProfileQuality~=old.targetProfileQuality then return false end
@@ -57,6 +58,32 @@ local function spellTargetMetadata(id)
  elseif helpful==true and harmful==false then result.targetProfile="friendly"
  else return result end
  result.targetProfileQuality="PUBLIC"
+ return result
+end
+-- 图标在采集当帧取回，避免清单阶段二次查询时形态/覆盖改变结果。
+local function spellIconMetadata(id)
+ local result={}
+ local api=C_Spell
+ if type(api)=="table" then
+  if type(api.GetSpellTexture)=="function" then
+   local ok,raw,rawOriginal=pcall(api.GetSpellTexture,id)
+   local icon,original=validID(raw),validID(rawOriginal)
+   if ok and icon then result.iconID=icon end
+   if ok and original then result.originalIconID=original end
+  end
+  if not result.iconID and type(api.GetSpellInfo)=="function" then
+   local ok,raw=pcall(api.GetSpellInfo,id)
+   local info,infoPublic=public(raw,"table")
+   if ok and infoPublic and info then
+    local fieldOK,rawID,rawIcon,rawOriginal=pcall(function() return info.spellID,info.iconID,info.originalIconID end)
+    local identity,idPublic=public(rawID,"number")
+    if fieldOK and idPublic and identity==id then
+     result.iconID=validID(rawIcon)
+     result.originalIconID=validID(rawOriginal)
+    end
+   end
+  end
+ end
  return result
 end
 local function playerClass()
@@ -159,8 +186,10 @@ local function scan()
        end
        if not name or not skillLine or passive==nil or lowRank==nil or learned==nil then partial=true end
        local targetMetadata=spellTargetMetadata(exactID)
+       local iconMetadata=spellIconMetadata(exactID)
        rows[#rows+1]={spellID=exactID,actionID=actionID,name=name,skillLine=skillLine,slot=slot,itemType=isFuture and "FUTURE_SPELL" or "SPELL",
         learned=learned,passive=passive,lowRank=lowRank,source="C_SpellBook",quality=name and skillLine and "PUBLIC" or "UNKNOWN",
+        iconID=iconMetadata.iconID,originalIconID=iconMetadata.originalIconID,
         minRange=targetMetadata.minRange,maxRange=targetMetadata.maxRange,harmful=targetMetadata.harmful,helpful=targetMetadata.helpful,
         selfBuff=targetMetadata.selfBuff,hasRange=targetMetadata.hasRange,
         targetProfile=targetMetadata.targetProfile,targetProfileQuality=targetMetadata.targetProfileQuality,

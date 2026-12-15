@@ -87,3 +87,85 @@ def test_asset_manifest_adds_config_catalog_source_without_marking_partial():
       assert(count==1,"同一配置引用被重复写入")
       assert(manifest.partial==false,"配置引用缺图标不应把清单标为残缺")
     ''')
+
+
+def test_spell_texture_api_recovers_icon_when_spell_identity_is_overridden():
+    lua=_runtime()
+    lua.execute('''
+      C_Spell.GetSpellTexture=function(id) if id==75 then return 400075,400176 end end
+      C_Spell.GetSpellInfo=function(id) if id==75 then return {spellID=999,iconID=111} end return {spellID=id,iconID=id+200000} end
+      local actions={available=true,buttons={}}
+      local book={status="PUBLIC",rows={}}
+      local cdm={partial=false,rows={}}
+      local plan={entries={}}
+      local config={{kind="spell",id=75}}
+      local manifest=lab.AssetCatalog.build(actions,cdm,book,plan,config)
+      local found=nil
+      for _,entry in ipairs(manifest.entries) do if entry.source=="ConfigCatalog" then found=entry end end
+      assert(found and found.fileDataID==400075,"覆盖法术的公开纹理没有被采集")
+    ''')
+
+
+def test_action_bar_visible_texture_takes_priority_for_manifest():
+    lua=_runtime()
+    lua.execute('''
+      ACTION_ICON="Interface/Icons/Temp"
+      function GetActionTexture(slot) if slot==1 then return ACTION_ICON end end
+      function GetFileIDFromPath(path) if path=="Interface/Icons/Temp" then return 555001 end end
+      local actions={available=true,buttons={{id=10157,slot=1}}}
+      local book={status="PUBLIC",rows={{spellID=10157,quality="PUBLIC"}}}
+      local cdm={partial=false,rows={}}
+      local plan={entries={}}
+      local manifest=lab.AssetCatalog.build(actions,cdm,book,plan)
+      local action,spellbook
+      for _,entry in ipairs(manifest.entries) do
+        if entry.source=="ActionCatalog" then action=entry end
+        if entry.source=="SpellbookCatalog" then spellbook=entry end
+      end
+      assert(action and action.fileDataID==555001,"动作栏实际纹理没有进入清单")
+      assert(spellbook and spellbook.fileDataID==210157,"法术书来源不应被动作栏纹理覆盖")
+    ''')
+
+
+def test_spellbook_catalog_records_icon_ids_from_game_api():
+    lua=_runtime()
+    lua.execute('assert(loadstring(...))("TEF",lab)',(ROOT/"SpellbookCatalog.lua").read_text(encoding="utf-8"))
+    lua.execute('''
+      Enum={SpellBookSpellBank={Player=1},SpellBookItemType={Spell=1,FutureSpell=2}}
+      C_Spell.GetSpellTexture=function(id) if id==10157 then return 20927,20922 end end
+      C_Spell.GetSpellInfo=function(id) return {spellID=id,minRange=0,maxRange=0} end
+      function C_Spell.IsSpellHarmful() return false end
+      function C_Spell.IsSpellHelpful() return true end
+      function C_Spell.IsSelfBuff() return true end
+      function C_Spell.SpellHasRange() return false end
+      C_SpellBook={
+        GetNumSpellBookSkillLines=function() return 1 end,
+        GetSpellBookSkillLineInfo=function() return {itemIndexOffset=0,numSpellBookItems=1,name="奥术"} end,
+        GetSpellBookItemType=function(slot,bank) return 1,10157,10157 end,
+        GetSpellBookItemName=function(slot,bank) return "奥术智慧" end,
+        IsSpellBookItemPassive=function() return false end,
+        IsSpellBookItemLowRank=function() return false end,
+        IsSpellKnown=function() return true end}
+      function UnitClass() return "法师","MAGE" end
+      TEF10SpellbookCharacterDB={}
+      lab.SpellbookCatalog.refresh()
+      local row=lab.SpellbookCatalog.rows[1]
+      assert(row and row.iconID==20927 and row.originalIconID==20922,"法术书采集阶段没有记录游戏内图标ID")
+    ''')
+
+
+def test_live_auto_attack_icon_is_always_in_manifest():
+    lua=_runtime()
+    lua.execute('''
+      lab.Format10AutoAttack={fileDataID=999001}
+      local actions={available=true,buttons={}}
+      local book={status="PUBLIC",rows={}}
+      local cdm={partial=false,rows={}}
+      local plan={entries={}}
+      local manifest=lab.AssetCatalog.build(actions,cdm,book,plan)
+      local found
+      for _,entry in ipairs(manifest.entries) do
+        if entry.source=="ActionCatalog" and entry.objectID==6603 then found=entry end
+      end
+      assert(found and found.fileDataID==999001,"实时主手图标未进入资源清单，同步不会提取该 PNG")
+    ''')
