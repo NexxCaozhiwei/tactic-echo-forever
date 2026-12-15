@@ -27,13 +27,14 @@ class ObservationHud(QWidget):
         self.visual_timer=QTimer(self);self.visual_timer.setTimerType(Qt.TimerType.PreciseTimer);self.visual_timer.setSingleShot(True);self.visual_timer.timeout.connect(self.update)
         self._resize();self._tooltip()
     def _dot_meaning(self):
-        return {'off':'本地未运行（停止／暂停）','open':'本地运行中，游戏门禁开放',
-                'waiting':'本地运行中，游戏门禁等待','unknown':'本地运行中，游戏门禁未知／过期'}[hud_dot_state(self.local_active,self.game_state)]
+        return {'off':'红灯：运行意图关闭（停止／未启动）','open':'绿灯：运行意图开启且游戏门禁放行',
+                'waiting':'蓝灯：运行意图开启，等待游戏门禁放行（含脱战待机）',
+                'unknown':'灰灯：游戏数据过期或无效'}[hud_dot_state(self.local_active,self.game_state)]
     def _tooltip(self):
         game={'off':'意图关闭','waiting':'意图开启，门禁等待','open':'意图开启，门禁开放','unknown':'未知／过期'}[self.game_state]
         self.setToolTip('\n'.join((*self.standard_lines,f'推荐：{self.recommendation_name}',f'完整键位：{self.binding or "无"}',
             f'方案：{self.source}',f'状态点：{self._dot_meaning()}；游戏端：{game}',
-            '左键：本地开门轮次（脱战等进战，进战启动）；右键：关门待机／未运行时单发当前推荐技能；Ctrl+左键：运行意图开关（开=启动、关=真正停止且不被自动启停重启）；Ctrl+右键：唤起工作台至前台。',
+            '左键：开门（红→蓝，进战且门禁放行转绿）；右键：关门待机／未运行时单发；Ctrl+左键：运行意图开关（开=启动、关=真正停止回红且不被自动启停重启）；Ctrl+右键：唤起工作台至前台。',
             '游戏门禁仅显示，需在游戏内控制；后续图标仅为只读预览。')))
     def set_snapshot(self,mode,run_state,cast,dispatch,issue):
         values=tuple(str(x or '未知') for x in (mode,run_state,cast,dispatch,issue));old=(self.mode,self.run_state,self.cast,self.dispatch,self.issue)
@@ -141,12 +142,13 @@ class ObservationHud(QWidget):
             p.save()
             p.translate(rect.center().x(),rect.center().y()+style['offset']);p.scale(factor,1)
             text_rect=QRectF(-rect.width()/factor/2,-8,rect.width()/factor,16)
-            shadow=QColor('#9aa7b4');shadow.setAlpha(210)
+            shadow=QColor('#000000');shadow.setAlpha(210)
             p.setPen(shadow);p.drawText(text_rect.adjusted(1,1,1,1),Qt.AlignmentFlag.AlignCenter,text)
             p.setPen(QColor('#eef8ff'));p.drawText(text_rect,Qt.AlignmentFlag.AlignCenter,text)
             p.restore()
-        # 单点多色（对齐原版 dispatchDotColors）：本地未运行=红，运行且门禁开放=绿，
-        # 运行但门禁等待=蓝，门禁未知/过期=灰。已将原本地意图方点合并，避免两点含义重复。
+        # 单点三色（对齐原版 dispatchDotColors）：运行意图关闭（停止／未启动）=红，
+        # 意图开启且游戏门禁放行=绿，意图开启但门禁等待／脱战待机=蓝，数据过期/无效=灰。
+        # 已将原本地意图方点合并，避免两点含义重复。
         single=hud_dot_state(self.local_active,self.game_state)
         dot=DOT_COLORS[single];p.setBrush(QColor(dot));p.setPen(QColor('#101b28'));p.drawEllipse(QRectF(r.x()+4,r.y()+34,7,7))
         if standard:

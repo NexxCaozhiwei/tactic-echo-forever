@@ -83,6 +83,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.hud_gate_round=None; self.hud_single_shot=False; self.hud_gate_standby=False
         # HUD Ctrl+左键运行意图停止锁：Stop 语义专用，不被自动启停清零。
         self.hud_intent_stopped=False
+        # HUD 单点「运行意图」锁存：对齐原版 intent 与「是否正在派发」分离。
+        # 绿灯关门/脱战暂停只关门禁、不关意图 → 保持蓝灯；只有 Stop 才回红灯。
+        self.hud_run_intent=False
         self._spell_name_dirty=False
         # 启动后只做一次：首帧动作栏可用时自动校准并保存工作区。
         self._startup_workspace_synced=False
@@ -728,6 +731,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self._clear_hud_gate_round('工作台显式启动')
             self.hud_gate_standby=False
             self.hud_intent_stopped=False
+            self.hud_run_intent=True
             if self.dispatch_mode=='auto': self.auto_paused=False
             kind=self.selected[0] if self.selected else None
             if kind=='增益与紧急': self.arm_maintenance()
@@ -762,8 +766,11 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.statusBar().showMessage('请先选择派发方案，再使用 HUD 左键开门',4000)
             return
         # 左键是一次新的开门轮次：撤销右键关门／单发留下的本地待机。
+        # 开门即视为运行意图开启；未进战时状态点停在蓝灯（等门禁），进战后由
+        # toggle_dispatch(True) 启动派发，门禁开放再转绿。
         self.hud_gate_standby=False
         self.hud_single_shot=False
+        self.hud_run_intent=True
         fields=self.latest_fields if isinstance(self.latest_fields,dict) else {}
         combat=fields.get('战斗')
         if combat==1:
@@ -796,6 +803,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.statusBar().showMessage('HUD 单发不可启动：'+str(reason),4000)
             return
         self.hud_single_shot=True
+        self.hud_run_intent=True
         self.arm_priority_once()
         if not self.priority_active:
             self.hud_single_shot=False
@@ -839,6 +847,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.statusBar().showMessage('本地开门轮次：已脱战，派发回到待机',4000)
 
     def stop_current_dispatch(self):
+        # 真正停止（Stop 语义）：运行意图清零，HUD 回红灯。
+        self.hud_run_intent=False
         self.hud_gate_standby=False
         if self.dispatch_mode=='auto': self.auto_paused=True
         if self.maintenance_active:

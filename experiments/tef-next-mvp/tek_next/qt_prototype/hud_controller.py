@@ -20,7 +20,10 @@ class HudController(QObject):
         elif action=='toggle':w.hud_toggle_dispatch()
         w.sync_dispatch_toggle()
     def sync(self,fields,fresh):
-        self.w.hud.set_control_state(game_dot_state(fields.get('游戏派发控制') if isinstance(fields,dict) else None,fresh),self.w.priority_active or self.w.maintenance_active)
+        # 单一状态点：本地「运行意图」用锁存值，脱战暂停仍保持意图开启（蓝灯等待门禁），
+        # 只有 Stop（真正停止）才清零回红灯；游戏门禁由只读上报决定蓝→绿。
+        intent=getattr(self.w,'hud_run_intent',False) or self.w.priority_active or self.w.maintenance_active
+        self.w.hud.set_control_state(game_dot_state(fields.get('游戏派发控制') if isinstance(fields,dict) else None,fresh),intent)
     def save(self):
         h=self.w.hud;s=self.w.settings
         for key,value in {'locked':h.locked,'mouse_passthrough':h.passthrough,'show_binding':h.show_binding,'command_glow':h.command_glow,'command_press':h.command_press,'position':h.pos()}.items():s.setValue('hud/'+key,value)

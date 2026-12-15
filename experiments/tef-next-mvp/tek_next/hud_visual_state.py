@@ -39,10 +39,15 @@ def game_dot_state(control,fresh):
     return 'open' if type(gate) is int and gate==1 else 'waiting' if type(gate) is int and gate in (0,2) else 'unknown'
 
 def hud_dot_state(local_active,game_state):
-    """单点四态：把原「圆点=游戏门禁」与「方点=本地意图」合并为一个点，对齐原版单点多色。
+    """单点三态，对齐原版 dispatchDotColors 的红/蓝/绿。
 
-    本地未运行 → off(红，等同原版「意图关闭」)；本地运行时按游戏门禁 open(绿)/waiting(蓝)/unknown(灰)。
-    这样一个点同时表达「本地是否在跑」与「游戏许可是否通」，不再需要第二个方点。
+    - 本地停止 → off(红，等同原版「意图关闭」)，与游戏数据无关。
+    - 本地运行且游戏门禁开放 → open(绿)。
+    - 本地运行但门禁未开 → waiting(蓝)；游戏端意图关闭也算「已开门待机」的蓝，
+      不再因为游戏端尚未上报 intent=true 而落灰。
+    - 仅当游戏数据无效或过期 → unknown(灰)。
     """
     if not local_active:return 'off'
-    return game_state if game_state in ('open','waiting','unknown') else 'unknown'
+    if game_state=='open':return 'open'
+    if game_state in ('off','waiting'):return 'waiting'
+    return 'unknown'

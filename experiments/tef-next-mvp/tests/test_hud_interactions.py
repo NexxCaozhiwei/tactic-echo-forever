@@ -182,9 +182,11 @@ def test_actual_audit_adapter_drives_hud_once_without_input(tmp_path,source):
     w.close()
 
 
-@pytest.mark.parametrize('local_active,game,expected',[(False,'open','off'),(False,'waiting','off'),(False,'unknown','off'),
-    (True,'open','open'),(True,'waiting','waiting'),(True,'unknown','unknown'),(True,'off','unknown'),(True,None,'unknown')])
+@pytest.mark.parametrize('local_active,game,expected',[(False,'open','off'),(False,'waiting','off'),(False,'unknown','off'),(False,'off','off'),
+    (True,'open','open'),(True,'waiting','waiting'),(True,'unknown','unknown'),(True,'off','waiting'),(True,None,'unknown'),(True,'bogus','unknown')])
 def test_hud_single_dot_merges_local_intent_and_game_gate(local_active,game,expected):
+    # 对齐原版三态：意图关闭=红；意图开启而门禁未开（含游戏端 intent=false 的 off）=蓝；
+    # 门禁放行=绿；仅数据过期或无效=灰。
     assert hud_dot_state(local_active,game)==expected
 
 
@@ -206,6 +208,44 @@ def test_hud_toggle_stop_uses_stop_semantics_and_blocks_auto_restart(tmp_path):
     assert w.hud_toggle_dispatch() is True
     assert w.hud_intent_stopped is False and w.hud_gate_standby is False
     assert ('toggle',True) in calls
+    w.close()
+
+
+def test_hud_dot_follows_latched_intent_not_transient_active(tmp_path):
+    """红→蓝→绿由锁存意图驱动：脱战暂停仍蓝，只有 Stop 回红，游戏门禁放行转绿。"""
+    app=QApplication.instance() or QApplication([])
+    w=Workbench(tmp_path,observe=False);game_gate={'quality':'VALID','intent':True,'permission':True,'signal':True,'gate':0}
+    # _stopped 关闭意图后，即使游戏门禁开放也是红灯。
+    w.hud_run_intent=False
+    w.hud_controller.sync({'游戏派发控制':game_gate},True)
+    assert w.hud.local_active is False and hud_dot_state(w.hud.local_active,w.hud.game_state)=='off'
+    # 左键开门：锁存意图开启，门禁仍未放行 → 蓝灯。
+    w.selected=('优先级推荐','MAGE:single','single',{})
+    w.open_hud_gate_round()
+    w.hud_controller.sync({'游戏派发控制':game_gate},True)
+    assert w.hud_run_intent is True and w.hud.local_active is True
+    assert hud_dot_state(w.hud.local_active,w.hud.game_state)=='waiting'
+    # 游戏端门禁放行 → 绿灯。
+    gate_open=dict(game_gate,gate=1)
+    w.hud_controller.sync({'游戏派发控制':gate_open},True)
+    assert hud_dot_state(w.hud.local_active,w.hud.game_state)=='open'
+    w.close()
+
+
+def test_workbench_stop_clears_latched_intent_while_pause_keeps_it(tmp_path):
+    app=QApplication.instance() or QApplication([])
+    w=Workbench(tmp_path,observe=False)
+    w.selected=('优先级推荐','MAGE:single','single',{})
+    w.arm_priority_once=lambda:setattr(w,'priority_active',True)
+    w._clear_hud_gate_round=lambda reason=None:None
+    # 启动置位意图；暂停（toggle_dispatch(False)）保留意图为蓝灯待机。
+    w.toggle_dispatch(True);assert w.hud_run_intent is True
+    w.priority_active=True
+    w.toggle_dispatch(False);assert w.hud_run_intent is True
+    # Stop 语义清零意图回红灯。
+    w.stop_current_dispatch();assert w.hud_run_intent is False
+    # Ctrl+左键从停止态恢复重新置位。
+    w.hud_toggle_dispatch();assert w.hud_run_intent is True
     w.close()
 
 
