@@ -31,16 +31,12 @@ def golden_readiness(maintenance_active, priority_active, error_locked, journal_
                      selected, current_class):
     if maintenance_active: return True, '持续增益维护已手动启动'
     if priority_active: return True, '派发已启动'
-    if error_locked: return False, '输入异常达到保护阈值；请核查日志并手动恢复'
-    pending = journal_exists
-    if pending: return False, '存在输入结果待人工核查；核查前禁止启动或继续'
+    # 全部豁免口径：error_locked / journal_exists 不再作为启动门禁（与领域服务同步）。
     if workspace_error: return False, '工作区读取失败'
     if workspace_dirty: return False, '草稿未保存，请先保存工作区'
     if not isinstance(workspace_saved, dict): return False, '工作区尚未保存'
     if not selected: return False, '请先选择增益与紧急、APL 或列表循环方案'
     kind, class_ref, scene, rows = selected
-    if kind != '优先级推荐' and pending:
-        return False, '存在待核查的输入尝试；检查游戏和审计日志后，使用界面顶部的“核查并解除旧锁定”'
     class_token = class_ref.split(':')[0] if isinstance(class_ref, str) else None
     if not current_class or current_class != class_token:
         return False, '实时职业未知或与所选方案不匹配'
@@ -176,6 +172,30 @@ def test_game_gate_matches_golden_across_all_scenarios():
     ]
     for control, fields in zip(controls, fields_list):
         assert dispatch_game_gate(control, fields) == golden_game_gate(control, fields)
+
+
+def test_pending_and_error_lock_never_block_readiness():
+    """全部豁免：账本 pending 与连续异常锁定都不再作为启动门禁。
+
+    领域服务的其它前提（工作区已保存、职业匹配、方案有效）仍照常生效，
+    所以用一个完整的有效 APL 场景，确保除这两项外没有任何多余阻断。
+    """
+    rows = ROWS
+    saved = {'apl': {'custom': {'MAGE': {'single': rows}}},
+             'selectedPlans': {'apl': 'single'},
+             'enabledPlans': {'apl': {'single': True}}}
+    base = dict(maintenance_active=False, priority_active=False,
+                workspace_error=None, workspace_dirty=False,
+                workspace_saved=saved, workspace_data={},
+                selected=('优先级推荐', 'MAGE:base', 'single', rows),
+                current_class='MAGE')
+    clean = dispatch_start_readiness(ReadinessContext(**base))
+    assert clean[0] is True
+    for override in ({'error_locked': True}, {'journal_exists': True},
+                     {'error_locked': True, 'journal_exists': True}):
+        ready, reason = dispatch_start_readiness(ReadinessContext(**{**base, **override}))
+        assert ready is True, f'{override} must not block: {reason}'
+        assert '核查' not in reason and '回执' not in reason and '锁定' not in reason
 
 
 def test_workbench_delegates_to_service_identically(tmp_path):

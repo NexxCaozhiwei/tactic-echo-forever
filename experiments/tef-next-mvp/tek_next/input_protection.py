@@ -66,7 +66,8 @@ class InputProtection:
             except Exception: pass
 
     def start(self):
-        if self.error_locked: return False
+        # 全部豁免口径：连续输入异常锁定只作为诊断记录（diagnostics 仍可见），
+        # 不再阻止监控启动。用户已明确要求任何问题都不暂停派发。
         if self.started: return self.monitor.health_reason() is None
         if self.dispatcher.recovery_pending(): return False
         if not self.monitor.start(): return False
@@ -125,7 +126,7 @@ class InputProtection:
         except Exception: return None
 
     def _reason(self,binding):
-        if self.error_locked: return '连续输入异常已锁定；需人工核查并恢复'
+        # 全部豁免口径：error_locked 不再作为发键阻断理由（仅 diagnostics 记录）。
         if not self.started: return '监控未启动'
         health=self.monitor.health_reason()
         if health: return '物理输入监控异常：'+health
@@ -186,7 +187,7 @@ class InputProtection:
             return False,'按键释放异常；恢复状态保留：'+type(exc).__name__
 
     def reserve_dispatch(self,plan):
-        if self.error_locked: return None,'dispatch_error_locked'
+        # 全部豁免口径：error_locked 不再拒绝派发预留（仅 diagnostics 记录）。
         return self.rate_limiter.reserve(plan)
 
     def rollback_dispatch(self,reservation):

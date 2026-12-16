@@ -165,14 +165,22 @@ def test_dispatch_rate_limit_wheel_min_interval_is_100ms():
     assert reservation is not None and reason=='dispatch_rate_ok'
 
 
-def test_repeated_sendinput_failures_require_explicit_recovery():
+def test_repeated_sendinput_failures_recorded_but_never_pause_dispatch():
+    """全部豁免口径：连续异常仍如实记录（error_locked / 计数供诊断），
+    但不再作为发键门禁——preflight / reserve_dispatch 照常放行；任何问题都不暂停派发。"""
+    from tek.src.input_planner import plan_binding
     p,_,_,_,_=setup()
     for _ in range(2):
         state=p.record_dispatch_result(SimpleNamespace(sent=False,reason='sendinput_partial:1:2'))
         assert not p.error_locked and state['recent_failures']<3
     state=p.record_dispatch_result(SimpleNamespace(sent=False,reason='sendinput_exception:OSError'))
     assert p.error_locked and state['recent_failures']==3
-    assert not p.preflight('1')[0] and '异常已锁定' in p.preflight('1')[1]
+    # 异常锁定只记录，不再拒绝发键门禁。
+    permit,reason=p.preflight('1')
+    assert permit is not None and '异常已锁定' not in reason
+    assert p.reserve_dispatch(plan_binding('1'))[0] is not None
+    # 诊断快照仍可见锁定状态与失败计数。
+    assert p.diagnostics()['error_locked'] is True
     assert p.stop()[0] and p.error_locked
     assert p.recover_dispatch_error()[0] and not p.error_locked
 

@@ -311,10 +311,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if not hasattr(self,'dispatch_toggle'): return
         pending=self.maintenance_journal.exists() if journal_exists is None else journal_exists
         ready,reason=self._dispatch_start_readiness(pending)
-        # 展示层口径：未知输入由系统自动留证并继续派发，界面不再用“待人工核查/禁止”
-        # 之类措辞要求用户介入（领域判定与安全门禁本身保持不变）。
-        if self.app_settings.get('continue_dispatch_on_problem',True) is True and pending:
-            reason='输入回执待定，系统已自动留证；暂不重复派发'
+        # 全部豁免口径：账本 pending 与 error_locked 都不再作为门禁/等待提示，
+        # 领域判定已移除这两类阻断；这里不再注入“等待回执/暂不派发”措辞。
         mode_ok,mode_reason=dispatch_mode_gate(self.dispatch_mode,self._dispatch_semi_key_value())
         selected_kind=self.selected[0] if self.selected else None
         error_locked=bool(self.protection and getattr(self.protection,'error_locked',False))
@@ -338,16 +336,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if isinstance(detail,str) and detail.startswith(prefix): detail=detail[len(prefix):]
             short_state='运行中：'+kind+(' · '+detail if detail else '')
             tooltip='暂停当前派发并保留运行进度；使用“继续派发”恢复。'
-        elif pending:
-            if self.app_settings.get('continue_dispatch_on_problem',True) is True:
-                label='等待输入回执'; short_state='上一条输入回执待定；系统自动留证，不要求人工核查'
-                tooltip='输入已发出，回执尚未确认；系统会自动留证并从下一轮按实时条件继续，无需人工解锁。'
-            else:
-                label='待核查输入已锁定'; short_state='输入结果未知；派发已停止'
-                tooltip='请检查游戏状态和实验日志，并确认相关按键已释放，再使用界面顶部“核查并解除旧锁定”。'
-        elif self.protection and getattr(self.protection,'error_locked',False):
-            label='输入异常已锁定'; short_state='连续输入异常；派发已停止'
-            tooltip='请检查游戏状态和实验日志，并确认相关按键已释放，再使用界面顶部“核查并解除旧锁定”。'
+        # 全部豁免口径：pending（回执未决）与 error_locked 都不再阻断启动、也不再
+        # 显示“等待回执/已锁定/不可启动”。这两类只作独立留证与诊断记录，按钮按
+        # 正常方案走下面的可启动分支；用户已明确要求任何问题都不暂停派发。
         elif selected_kind=='增益与紧急' and self.maintenance_run.phase=='LOCKED' and self.maintenance_run.attempted:
             label='增益维护已停止'; short_state='上次尝试已锁定；需要核查后再启动'
             tooltip='未确认回执不会自动重发。只有确认输入函数未调用时，才能人工重新启动；调用后结果未知必须先检查日志并核查解除。'
@@ -401,8 +392,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
             state_reader=getattr(self.maintenance_journal,'state',None)
             journal_state=state_reader() if callable(state_reader) else None
             unreadable=bool(pending and journal_state=='UNREADABLE')
-            show_pending_banner=bool(pending and (not auto_continue or unreadable or error_locked))
-            self.pending_lock_banner.setVisible(show_pending_banner or error_locked)
+            # 全部豁免口径：回执 pending 与 error_locked 都不弹横幅（不要求用户介入）。
+            # 仅账本本身不可读（UNREADABLE，属存储损坏而非“回执等待”）仍提示。
+            show_pending_banner=bool(unreadable)
+            self.pending_lock_banner.setVisible(show_pending_banner)
             if show_pending_banner:
                 snapshot_reader=getattr(self.maintenance_journal,'snapshot',None)
                 snapshot=snapshot_reader() if callable(snapshot_reader) else {'state':'INPUT_UNKNOWN'}
@@ -430,10 +423,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
                     message='已停止，待人工核查：'+stage_text+'；技能 ID '+str(snapshot.get('spellID','未知'))+'。'+detail+'。请核对游戏状态和按键释放；解除锁定不会认定旧施法成功。'
             elif error_locked:
                 message='输入保护处于异常锁定。请先核查实验日志和按键状态；手动恢复不会自动派发。'
-            if show_pending_banner or error_locked:
+            if show_pending_banner:
                 self.pending_lock_label.setText(message)
-            # 被抑制的 pending 不显示按钮，用户无需为问题原因手动解锁。
-            self.pending_lock_action.setVisible((show_pending_banner or error_locked) and (not active or error_locked))
+            # 全部豁免口径：回执 pending 与 error_locked 都不显示手动解锁按钮。
+            self.pending_lock_action.setVisible(show_pending_banner)
             self.pending_lock_action.setEnabled(not maintenance_active and not priority_active)
         if hasattr(self,'dispatch_stop_button'):
             self.dispatch_stop_button.setEnabled(maintenance_active or priority_active or
@@ -645,7 +638,19 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 live=(fields or {}).get('自动攻击图标')
                 if isinstance(live,dict) and live.get('质量')=='PUBLIC' and live.get('图标ID'):
                     live_icon=live['图标ID']
-            hud_icon=self.assets.icon_file(live_icon) if live_icon else self.assets.icon('spell',sid)
+            if live_icon:
+                # 实时主手图标可能从未进入游戏内清单、缓存里没有它的 PNG。登记后
+                # 用户下次点“同步缺失图标资源”就会把它一起提取，避免长期显示 ?。
+                # getattr 兼容不带这些方法的资源服务替身。
+                note=getattr(self.assets,'note_live_icon',None)
+                if callable(note): note(live_icon)
+            # 实时图标尚未缓存时先用清单映射（静态武器图标）兜底，避免同步前长期显示 ?。
+            # 替身没有 has_icon 时按其“有图标”处理，保持既有调用习惯。
+            has=getattr(self.assets,'has_icon',None)
+            if live_icon and (not callable(has) or has(live_icon)):
+                hud_icon=self.assets.icon_file(live_icon)
+            else:
+                hud_icon=self.assets.icon('spell',sid)
             self.hud.set_recommendation(hud_icon,self._hud_spell_name(sid))
         else:
             # 与原版 HUD 一致：APL 无候选时显示当前职业图标。公开帧短暂过期时

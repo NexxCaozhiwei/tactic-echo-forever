@@ -104,7 +104,12 @@ def test_global_dispatch_toggle_starts_and_stops_the_selected_plan(app,tmp_path)
     assert w.dispatch_toggle.text()=='启动列表循环派发'
     w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
 
-def test_unresolved_attempt_blocks_all_runtime_readiness(app,tmp_path):
+def test_unresolved_attempt_never_blocks_runtime_readiness(app,tmp_path):
+    """全部豁免口径：账本未决输入只独立留证，不再阻挡任何派发入口的就绪。
+
+    用户明确要求“永远不要因为输入回执这种事情暂停派发”。未决记录仍然存在
+    （exists() 为真、可查证），但就绪判定与按钮启用不再因它而锁死。
+    """
     import copy
     from maintenance_journal import PendingJournal
     from types import SimpleNamespace
@@ -119,19 +124,21 @@ def test_unresolved_attempt_blocks_all_runtime_readiness(app,tmp_path):
         control_revision=4,row_index=1,source='priority',event_baseline=81)
     assert w.maintenance_journal.seal(decision,'old-request')
     assert w.maintenance_journal.mark_input_calling('old-request')
-    assert w.maintenance_journal.exists()
+    assert w.maintenance_journal.exists()  # 留证仍在，可被查证
     w.sync_dispatch_toggle()
-    assert w._dispatch_start_readiness()[0] is False
-    assert not w.dispatch_toggle.isEnabled()
-    assert '待人工核查' in w._dispatch_start_readiness()[1]
-    # 同一条未知记录仍继续保护列表循环入口。
+    ready,reason=w._dispatch_start_readiness()
+    assert ready is True
+    assert '待人工核查' not in reason and '回执待定' not in reason
+    assert w.dispatch_toggle.isEnabled()
+    assert '不可启动' not in w.dispatch_toggle.text()
+    # 同一条未决记录也不阻挡列表循环入口。
     sequence_rows={1:{'spellID':10157,'enabled':True}}
     w.workspace.data['classProfiles']={'MAGE:base':{'single':sequence_rows}}
     w.workspace.data['selectedPlans']['manual']='single'
     w.workspace.data['enabledPlans']['manual']={'single':True}
     w.workspace.saved=copy.deepcopy(w.workspace.data)
     w.selected=('列表循环','MAGE:base','single',sequence_rows); w.sync_dispatch_toggle()
-    assert not w._dispatch_start_readiness()[0]
+    assert w._dispatch_start_readiness()[0] is True
     w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
 
 def test_priority_single_attempt_observes_exact_cast_identity_but_keeps_lock(app,tmp_path):
@@ -542,13 +549,11 @@ def test_pending_input_lock_hidden_under_continue_on_problem(app,tmp_path):
     assert w.pending_lock_banner.isHidden()
     assert w.pending_lock_action.isHidden()
     assert journal.exists()  # 账本事实仍在，仅不再打扰用户
-    # 关闭口径后仍保留旧的人工核查界面（兼容用户显式关闭自动继续）。
+    # 全部豁免：即使关闭 continue 口径，也不回退到“人工核查”界面——永不因回执介入。
     w.app_settings['continue_dispatch_on_problem']=False
     w.sync_dispatch_toggle()
-    assert not w.pending_lock_banner.isHidden()
-    assert not w.pending_lock_action.isHidden() and w.pending_lock_action.isEnabled()
-    assert '输入函数可能已调用' in w.pending_lock_label.text()
-    assert w.pending_lock_action.text()=='核查并解除旧锁定…'
+    assert w.pending_lock_banner.isHidden()
+    assert w.pending_lock_action.isHidden()
     w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
 
 def test_row_edit_undo_and_empty_plan_insertion(app,tmp_path):
@@ -2021,26 +2026,26 @@ def test_hud_uses_running_saved_plan_during_receipt_wait(app,tmp_path):
     w.priority_active=False; w.close()
 
 
-def test_pending_receipt_banner_distinguishes_waiting_from_review(app,tmp_path):
+def test_pending_receipt_never_shows_review_banner(app,tmp_path):
+    """全部豁免口径：回执 pending 不再弹“待人工核查”横幅、不显示手动解锁按钮，
+    即使关闭 continue_dispatch_on_problem 也不要求用户介入——永不因回执暂停。"""
     from maintenance_journal import PendingJournal
     w=Workbench(tmp_path,observe=False)
-    # 关闭自动继续口径才能看到横幅（默认口径下会隐藏，避免打扰用户）。
     w.app_settings['continue_dispatch_on_problem']=False
     w.maintenance_journal=PendingJournal(tmp_path/'pending.json')
     w.maintenance_journal.path.write_text(json.dumps({'version':2,'history':[],'active':{
         'request_id':'waiting','status':'PENDING','stage':'INPUT_UNKNOWN','spellID':20271,
         'source':'priority','input_outcome':'INTERFACE_ACCEPTED_GAME_PENDING'}}),encoding='utf8')
     w.priority_active=True; w.sync_dispatch_toggle()
-    assert '未锁定' in w.pending_lock_label.text()
+    assert w.pending_lock_banner.isHidden()
     assert w.pending_lock_action.isHidden()
     w.priority_active=False
     w.priority_receipt.failure_code='OTHER_CAST_START_SPELL'
     w.priority_receipt.reason='在途期间观察到其他施法起手'
     w.sync_dispatch_toggle()
-    assert '已停止，待人工核查' in w.pending_lock_label.text()
-    assert 'OTHER_CAST_START_SPELL' in w.pending_lock_label.text()
-    assert '20271' in w.pending_lock_label.text()
-    assert not w.pending_lock_action.isHidden()
+    assert w.pending_lock_banner.isHidden()
+    assert w.pending_lock_action.isHidden()
+    # 账本留证仍在、可查证，只是不再要求人工介入。
     assert w.maintenance_journal.exists()
     w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
 
@@ -2639,6 +2644,38 @@ def test_qt_auto_attack_hud_uses_live_mainhand_icon(app,tmp_path):
     assert not any(c[0]=='icon_file' for c in w.assets.calls)
     w.close()
 
+def test_qt_auto_attack_live_icon_registers_and_falls_back_when_uncached(app,tmp_path):
+    """实时主手图标应登记以便后续同步；未缓存时先用清单映射兜底，避免长期 ?。"""
+    import time
+    from PySide6.QtGui import QIcon
+    class FakeAssets:
+        def __init__(self): self.calls=[]; self.cached=set(); self.noted=[]
+        def icon(self,category,object_id,*a,**k):
+            self.calls.append(('icon',category,object_id)); return QIcon()
+        def icon_file(self,file_id):
+            self.calls.append(('icon_file',file_id)); return QIcon()
+        def class_icon(self,token): return QIcon()
+        def has_icon(self,file_id): return file_id in self.cached
+        def note_live_icon(self,file_id): self.noted.append(file_id)
+        def close(self): return True
+    w=Workbench(tmp_path,observe=False)
+    w.assets=FakeAssets()
+    w.observation_status='VALID'
+    fields={'观察帧时间':time.monotonic(),'自动攻击图标':
+        {'质量':'PUBLIC','图标ID':135999,'物品ID':17237}}
+    w.latest_fields=fields
+    w._hud_recommendation_report=lambda f,now:{'status':'CANDIDATE','candidate':{'spellID':6603},'rows':[]}
+    # 未缓存：登记 + 回退到清单映射。
+    w.sync_hud()
+    assert w.assets.noted==[135999]
+    assert ('icon_file',135999) not in w.assets.calls
+    assert any(c[0]=='icon' and c[1]=='spell' and c[2]==6603 for c in w.assets.calls)
+    # 缓存后：直接用实时图标。
+    w.assets.calls.clear(); w.assets.cached.add(135999)
+    w.sync_hud()
+    assert ('icon_file',135999) in w.assets.calls
+    w.close()
+
 def test_qt_hud_no_recommendation_uses_last_known_class_icon_when_frame_is_stale(app,tmp_path):
     import time
     from PySide6.QtGui import QIcon
@@ -2785,7 +2822,8 @@ def test_pending_banner_hidden_and_neutral_label_under_continue_on_problem(app,t
     w.sync_dispatch_toggle()
     assert w.pending_lock_banner.isHidden()
     assert w.pending_lock_action.isHidden()
-    assert '等待输入回执' in w.dispatch_toggle.text()
+    assert '回执' not in w.dispatch_toggle.text()
+    assert '不可启动' not in w.dispatch_toggle.text()
     assert '核查' not in w.dispatch_toggle.toolTip()
     assert '人工核查' not in w.dispatch_readiness.text()
     w.close()

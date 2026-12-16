@@ -51,6 +51,7 @@ class AssetService(QObject):
                 self.base_cache=shared
         self.cache=self.base_cache/'unverified'; self.mapping={}; self.generation=0; self.pending=set(); self.missing=set()
         self.resource_index_status='missing'; self._index_warned=False
+        self.live_icon_ids=[]  # 实时上报但缓存缺失的图标（如主手武器），供下次同步一并提取
         self.game_root=None; self.local_identity=None; self.manifest_identity=None; self.manifest=None; self.manifest_entries=[]; self.file_hashes={}; self.spellbook_catalogs=[]; self.performance_snapshots=[]
         self.pool=QThreadPool(self); self.pool.setMaxThreadCount(1); self.signals=_Signals(self)
         self.signals.finished.connect(self._finished); self.signals.failed.connect(self._job_failed)
@@ -211,7 +212,12 @@ class AssetService(QObject):
         selected=Path(self.game_root)
         storage=selected if (selected/'_forever_'/'.flavor.info').is_file() else selected.parent if selected.name.lower()=='_forever_' else selected
         entries=list(self.manifest_entries)+[{'quality':'PUBLIC','fileDataID':CLASS_ATLAS_ID}]
-        self.resource_audit.write('resource_sync_started',client=list(self.local_identity),entries=len(entries),file_ids=len({e.get('fileDataID') for e in entries if isinstance(e,dict)}))
+        # 游戏实时上报的主手武器图标可能不在游戏内清单里（清单采集时刻尚未命中实时值），
+        # 这类图标此前从未被同步提取，HUD 按实时 ID 取图只会长期显示 ?。一并纳入同步。
+        for live_id in self.live_icon_ids:
+            if type(live_id) is int and live_id not in self.file_hashes:
+                entries.append({'quality':'PUBLIC','category':'live','objectID':live_id,'fileDataID':live_id})
+        self.resource_audit.write('resource_sync_started',client=list(self.local_identity),entries=len(entries),file_ids=len({e.get('fileDataID') for e in entries if isinstance(e,dict)}),live_icons=list(self.live_icon_ids))
         self.casc.start(tool,storage,self.local_identity,self.cache,entries,self.file_hashes)
     def cancel_sync(self):
         queued=self._queued_sync_tool is not None
@@ -310,6 +316,17 @@ class AssetService(QObject):
         def entry_key(entry): return (entry.get('category'),entry.get('objectID'),entry.get('cdmCategory'),entry.get('spellID'))
         merged={entry_key(e):e for e in previous if isinstance(e,dict) and e.get('quality')=='PUBLIC' and type(e.get('fileDataID')) is int}
         current_keys={entry_key(entry) for entry in self.manifest_entries}
+        # 历史映射按 client 身份累积；但客户端 Build 升级后旧 fileDataID 在新资源索引里
+        # 没有哈希，界面按这些失效 ID 找图会长期显示 ?。仅剔除“当前索引确实可用”且
+        # “该 ID 无哈希、且已被当前清单同名条目覆盖或根本不在当前清单”的历史条目；
+        # 索引缺失（首次同步前）时不删，避免误伤尚未提取的有效映射。
+        if self.resource_index_status=='ok' and self.file_hashes:
+            hashes=self.file_hashes
+            current_ids={e.get('fileDataID') for e in self.manifest_entries if isinstance(e.get('fileDataID'),int)}
+            def still_valid(entry):
+                fid=entry.get('fileDataID')
+                return fid in hashes or fid in current_ids
+            merged={key:entry for key,entry in merged.items() if still_valid(entry)}
         self.manifest_entries=[entry for key,entry in merged.items() if key not in current_keys]+self.manifest_entries
         temporary=catalog_path.with_suffix('.tmp')
         temporary.write_text(json.dumps({'client':list(manifest_identity or self.local_identity or ()), 'entries':self.manifest_entries},ensure_ascii=False),encoding='utf8')
@@ -338,7 +355,21 @@ class AssetService(QObject):
         self.resource_audit.write('resource_sync_finished',client=result.get('identity'),requested=result.get('requested'),cached=result.get('cached'),converted=result.get('converted'),cancelled=result.get('cancelled'),failed={str(k):v for k,v in list(result.get('failed',{}).items())[:32]})
         if isinstance(result,dict) and isinstance(result.get('fileHashes'),dict):
             self.file_hashes={int(key):value for key,value in result['fileHashes'].items() if type(key) is int and isinstance(value,str)}
+        # 已成功缓存的实时图标不再需要保留在待同步登记里，避免每帧触发重复同步请求。
+        if self.live_icon_ids:
+            self.live_icon_ids=[file_id for file_id in self.live_icon_ids if file_id not in self.file_hashes]
         self.generation+=1; self.missing.clear(); self.changed.emit(); self.sync_finished.emit(result)
+    def note_live_icon(self,file_id):
+        """登记实时上报的图标 ID（如主手武器），下次同步时一并提取其资源。
+
+        只登记正整数且当前缓存尚无哈希的 ID，避免重复堆积；已在缓存中的无需再取。
+        """
+        if type(file_id) is int and file_id>=1 and file_id not in self.file_hashes and file_id not in self.live_icon_ids:
+            self.live_icon_ids.append(file_id)
+    def has_icon(self,file_id):
+        """缓存里是否已有该 FileDataID 的图标（哈希索引命中或旧式单文件存在）。"""
+        if type(file_id) is not int or file_id<1: return False
+        return file_id in self.file_hashes or (self.cache/(str(file_id)+'.png')).is_file()
     def icon_file(self,file_id):
         """按 fileDataID 直接取图标；用于游戏实时报告的主手武器图标，不经清单映射。"""
         file_id=file_id if type(file_id) is int and file_id>=1 else None

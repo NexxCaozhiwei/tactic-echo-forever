@@ -78,10 +78,18 @@ class PendingJournal:
                 if active.get('stage') not in ACTIVE_STAGES: return None
         if any(not isinstance(item,dict) for item in data['history']): return None
         for record in data['history']+([active] if isinstance(active,dict) else []):
-            if record.get('status')=='UNCONFIRMED' and (record.get('stage')!='REVIEW_RECORDED'
+            if record.get('status')!='UNCONFIRMED': continue
+            if (record.get('stage')!='REVIEW_RECORDED'
                     or type(record.get('spellID')) is not int or record['spellID']<=0
-                    or not isinstance(record.get('request_id'),str) or not record['request_id']
-                    or record.get('input_outcome')!='INTERFACE_ACCEPTED_GAME_PENDING'):return None
+                    or not isinstance(record.get('request_id'),str) or not record['request_id']):return None
+            # 常规留证来自 INPUT_UNKNOWN，必带 INTERFACE_ACCEPTED_GAME_PENDING。
+            # 非运行态 INPUT_CALLING 残留（接口结果未落盘）由 defer_unconfirmed 留证，
+            # 无 input_outcome，靠 evidence.basis 标记；两者都必须被识别为合法账本，
+            # 否则 _parse 返回 None → state()=UNREADABLE → 全局锁再次卡死。
+            if record.get('input_outcome')=='INTERFACE_ACCEPTED_GAME_PENDING': continue
+            basis=(record.get('evidence') or {}).get('basis') if isinstance(record.get('evidence'),dict) else None
+            if basis=='AUTO_DEFER_NONRUNNING': continue
+            return None
         return data
 
     def _data(self):
@@ -411,12 +419,28 @@ class PendingJournal:
         except ValueError:return None
 
     def defer_unconfirmed(self,request_id,reason,evidence):
-        """独立保留未知事实，不写成功／失败，不占用全局在途槽。"""
+        """独立保留未知事实，不写成功／失败，不占用全局在途槽。
+
+        接受两类非运行态残留：
+        - INPUT_UNKNOWN + INTERFACE_ACCEPTED_GAME_PENDING：接口已接受、游戏回执未知；
+        - INPUT_CALLING 且无 input_outcome：进程在“输入函数可能已调用”之后、接口结果
+          落盘之前中断（崩溃/强关）。此时同样既不能认定成功、也不能当作未发送，
+          必须与 INPUT_UNKNOWN 一样独立留证释放，否则非运行态每帧自动留证都会
+          被这里拒绝，全局锁永久卡住“等待输入回执”。
+        """
         data=self._read();active=data.get('active') if isinstance(data,dict) else None
         if (not isinstance(active,dict) or active.get('status')!='PENDING'
-                or active.get('stage')!='INPUT_UNKNOWN' or active.get('request_id')!=request_id
-                or active.get('input_outcome')!='INTERFACE_ACCEPTED_GAME_PENDING'
+                or active.get('request_id')!=request_id
                 or type(active.get('spellID')) is not int or active['spellID']<=0):return False
+        stage=active.get('stage')
+        if stage=='INPUT_UNKNOWN':
+            if active.get('input_outcome')!='INTERFACE_ACCEPTED_GAME_PENDING':return False
+        elif stage=='INPUT_CALLING':
+            # 仅接受接口结果尚未落盘的残留；已带 outcome 的 INPUT_CALLING 不合规，
+            # 不应由留证路径吞掉，避免掩盖 mark_input_outcome 的异常。
+            if 'input_outcome' in active:return False
+        else:
+            return False
         record=dict(active,status='UNCONFIRMED',stage='REVIEW_RECORDED',reason=str(reason)[:800],evidence=evidence)
         return self._replace({'version':2,'history':self._bounded_history(data.get('history',[])),'active':record})
 

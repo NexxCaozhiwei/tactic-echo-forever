@@ -202,6 +202,42 @@ def test_clearing_another_lock_does_not_erase_independent_unknown_records(tmp_pa
     assert j.snapshot()['state']=='CLEAR'
 
 
+def test_input_calling_without_outcome_can_be_deferred_to_release_global_lock(tmp_path):
+    """非运行态残留的 INPUT_CALLING（接口结果未落盘）必须能独立留证释放。
+
+    否则 _auto_defer_stale_pending 每帧放行、这里每帧拒绝，全局锁永久卡在
+    “等待输入回执”，下次启动不可派发。留证不认定成功、可被公开回执结清。
+    """
+    j=PendingJournal(tmp_path/'pending.json')
+    assert j.seal(decision(),'stuck') and j.mark_input_calling('stuck')
+    assert j.exists() and j.state()=='INPUT_CALLING'
+    assert j.defer_unconfirmed('stuck','非运行态未知输入自动留证',{'basis':'AUTO_DEFER_NONRUNNING'})
+    assert not j.exists()
+    # 留证记录无 input_outcome，但带 AUTO_DEFER_NONRUNNING 标记；账本必须仍可读，
+    # 否则 _parse 判 UNREADABLE → exists() 再次为真 → 全局锁又卡死。
+    assert j.state()=='CLEAR'
+    reopened=PendingJournal(j.path)
+    assert reopened.state()=='CLEAR' and not reopened.exists()
+    record=reopened.unconfirmed()[0]
+    assert record['status']=='UNCONFIRMED' and record['stage']=='REVIEW_RECORDED'
+    assert record['spellID']>0
+    # 留证记录仍可被后续公开终态结清，语义与 INPUT_UNKNOWN 留证一致。
+    receipt={'status':'OBSERVED_SUCCEEDED','sequence':90,'spellID':record['spellID'],
+             'castToken':9,'kind':8,'basis':'MATCHED_CASTGUID_TERMINAL'}
+    assert j.resolve_deferred('stuck','SUCCEEDED',receipt)
+    assert not j.has_deferred('stuck')
+
+
+def test_input_calling_with_outcome_is_not_deferred_as_unknown(tmp_path):
+    """已带 input_outcome 的 INPUT_CALLING 属异常中间态，不按未知留证处理。"""
+    j=PendingJournal(tmp_path/'pending.json')
+    assert j.seal(decision(),'r') and j.mark_input_calling('r')
+    data=j._read(); data['active']['input_outcome']='INTERFACE_ACCEPTED_GAME_PENDING'
+    assert j._replace(data)
+    assert not j.defer_unconfirmed('r','误留证',{})
+    assert j.exists() and j.state()=='INPUT_CALLING'
+
+
 def test_polling_does_not_reread_unchanged_journal_but_notices_external_change(tmp_path,monkeypatch):
     """高频轮询只在文件变化时读盘；外部写入必须立即被看到，不能被缓存掩盖。"""
     path=tmp_path/'pending.json'; j=PendingJournal(path)

@@ -34,16 +34,15 @@ def dispatch_start_readiness(ctx: ReadinessContext):
     """返回 (可启动, 原因)；判断顺序与文案与原 workbench._dispatch_start_readiness 完全一致。"""
     if ctx.maintenance_active: return True, '持续增益维护已手动启动'
     if ctx.priority_active: return True, '派发已启动'
-    if ctx.error_locked: return False, '输入异常达到保护阈值；请核查日志并手动恢复'
-    pending = ctx.journal_exists
-    if pending: return False, '存在输入结果待人工核查；核查前禁止启动或继续'
+    # 实验口径（全部豁免）：账本 pending（回执未决）与输入异常锁定（error_locked）
+    # 只作为独立留证/诊断记录，不再作为启动或继续派发的门禁。用户已明确要求
+    # “永远不要因为输入回执这种事情暂停派发”。真实的暂停语义只保留用户主动
+    # 停止/暂停、运行模式（stop/脱战）、职业与配置不匹配等正确性前提。
     if ctx.workspace_error: return False, '工作区读取失败'
     if ctx.workspace_dirty: return False, '草稿未保存，请先保存工作区'
     if not isinstance(ctx.workspace_saved, dict): return False, '工作区尚未保存'
     if not ctx.selected: return False, '请先选择增益与紧急、APL 或列表循环方案'
     kind, class_ref, scene, rows = ctx.selected
-    if kind != '优先级推荐' and pending:
-        return False, '存在待核查的输入尝试；检查游戏和审计日志后，使用界面顶部的“核查并解除旧锁定”'
     class_token = class_ref.split(':')[0] if isinstance(class_ref, str) else None
     if not ctx.current_class or ctx.current_class != class_token:
         return False, '实时职业未知或与所选方案不匹配'
