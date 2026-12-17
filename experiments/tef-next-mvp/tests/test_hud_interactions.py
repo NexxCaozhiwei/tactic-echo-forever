@@ -100,7 +100,8 @@ def test_workbench_hud_controls_use_only_existing_local_handlers(tmp_path):
     w.priority_active=False;w.close()
 
 
-def test_hud_gate_round_waits_for_combat_then_starts_and_closes_on_exit(tmp_path):
+def test_hud_standby_round_waits_for_combat_then_starts_and_closes_on_exit(tmp_path):
+    """Ctrl+左键红→蓝建立待命轮次：不立即派发，进战自动转绿，脱战回蓝。"""
     app=QApplication.instance() or QApplication([])
     w=Workbench(tmp_path,observe=False);calls=[]
     w.selected=('优先级推荐','MAGE:single','single',{})
@@ -110,8 +111,9 @@ def test_hud_gate_round_waits_for_combat_then_starts_and_closes_on_exit(tmp_path
         w._clear_hud_gate_round('工作台显式启动' if enabled else '本地派发关闭')
         w.priority_active=enabled
     w.toggle_dispatch=toggle
-    w.open_hud_gate_round()
+    assert w.hud_toggle_dispatch() is True
     assert w.hud_gate_round is not None and w.hud_gate_round['state']=='opened' and calls==[]
+    assert w.hud_run_intent is True
     w._drive_hud_gate_round({'战斗':1})
     assert calls==[True] and w.hud_gate_round['state']=='combat'
     w._drive_hud_gate_round({'战斗':0})
@@ -194,7 +196,7 @@ def test_hud_toggle_stop_uses_stop_semantics_and_blocks_auto_restart(tmp_path):
     app=QApplication.instance() or QApplication([])
     w=Workbench(tmp_path,observe=False);calls=[]
     w.selected=('优先级推荐','MAGE:single','single',{})
-    w.stop_current_dispatch=lambda:calls.append(('stop',None))
+    w.stop_current_dispatch=lambda:(calls.append(('stop',None)),setattr(w,'priority_active',False))
     w.toggle_dispatch=lambda enabled:calls.append(('toggle',enabled))
     w.priority_active=True; w.dispatch_mode='auto'
     # 运行中点击：必须走 stop（清空进度），并置停止锁与待机，而不是 pause 分支。
@@ -204,31 +206,41 @@ def test_hud_toggle_stop_uses_stop_semantics_and_blocks_auto_restart(tmp_path):
     w.arm_priority_once=lambda:calls.append(('arm',None))
     w._drive_auto_mode({'战斗':1})
     assert ('arm',None) not in calls
-    # 再次点击：解除停止锁并恢复运行。
+    # 再次点击：解除停止锁，恢复待命（红→蓝，不直接派发）。
     assert w.hud_toggle_dispatch() is True
     assert w.hud_intent_stopped is False and w.hud_gate_standby is False
-    assert ('toggle',True) in calls
+    assert w.hud_run_intent is True and w.priority_active is False
     w.close()
 
 
-def test_hud_dot_follows_latched_intent_not_transient_active(tmp_path):
-    """红→蓝→绿由锁存意图驱动：脱战暂停仍蓝，只有 Stop 回红，游戏门禁放行转绿。"""
+def test_hud_lamp_three_states_driven_by_local_state_not_game_gate(tmp_path):
+    """红灯=停止/未派发、蓝灯=待命、绿灯=派发中；点色只由本地状态决定，游戏门禁仅作诊断。"""
     app=QApplication.instance() or QApplication([])
-    w=Workbench(tmp_path,observe=False);game_gate={'quality':'VALID','intent':True,'permission':True,'signal':True,'gate':0}
-    # _stopped 关闭意图后，即使游戏门禁开放也是红灯。
-    w.hud_run_intent=False
-    w.hud_controller.sync({'游戏派发控制':game_gate},True)
-    assert w.hud.local_active is False and hud_dot_state(w.hud.local_active,w.hud.game_state)=='off'
-    # 左键开门：锁存意图开启，门禁仍未放行 → 蓝灯。
+    w=Workbench(tmp_path,observe=False)
+    # 游戏端门禁始终放行且有效；即使如此，本地三档仍独立决定点色。
+    game_open={'游戏派发控制':{'quality':'VALID','intent':True,'permission':True,'signal':True,'gate':1}}
+    game_stale={'游戏派发控制':{'quality':'VALID','intent':True,'permission':True,'signal':True,'gate':1}}
+    # 停止态：即使游戏门禁开放也是红灯。
+    w.hud_run_intent=False; w.hud_intent_stopped=False
+    w.hud_controller.sync(game_open,True)
+    assert w.hud.lamp=='off' and w.hud.diagnostic_state()['单点状态']=='off'
+    # Ctrl+左键红→蓝待命：不派发即蓝灯，且游戏数据无效也不吞掉蓝灯。
     w.selected=('优先级推荐','MAGE:single','single',{})
-    w.open_hud_gate_round()
-    w.hud_controller.sync({'游戏派发控制':game_gate},True)
-    assert w.hud_run_intent is True and w.hud.local_active is True
-    assert hud_dot_state(w.hud.local_active,w.hud.game_state)=='waiting'
-    # 游戏端门禁放行 → 绿灯。
-    gate_open=dict(game_gate,gate=1)
-    w.hud_controller.sync({'游戏派发控制':gate_open},True)
-    assert hud_dot_state(w.hud.local_active,w.hud.game_state)=='open'
+    assert w.hud_toggle_dispatch() is True
+    w.hud_controller.sync(game_stale,False)
+    assert w.hud_run_intent is True and w.priority_active is False and w.hud.lamp=='standby'
+    # 派发中：绿灯（本地 active），不依赖门禁 gate。
+    w.priority_active=True
+    w.hud_controller.sync({'游戏派发控制':{}},True)
+    assert w.hud.lamp=='dispatch'
+    # 待机（关门但意图仍在）：派发关闭后回蓝。
+    w.priority_active=False; w.hud_gate_standby=True
+    w.hud_controller.sync(game_open,True)
+    assert w.hud.lamp=='standby'
+    # Stop：回红并锁住。
+    w.hud_intent_stopped=True
+    w.hud_controller.sync(game_open,True)
+    assert w.hud.lamp=='off'
     w.close()
 
 
@@ -249,16 +261,59 @@ def test_workbench_stop_clears_latched_intent_while_pause_keeps_it(tmp_path):
     w.close()
 
 
-def test_hud_toggle_from_idle_starts_and_workbench_start_clears_stop_lock(tmp_path):
+def test_hud_toggle_from_idle_enters_standby_and_workbench_start_clears_stop_lock(tmp_path):
     app=QApplication.instance() or QApplication([])
     w=Workbench(tmp_path,observe=False)
     w.selected=('优先级推荐','MAGE:single','single',{})
-    # 空闲态点击按启动处理：用真实 toggle_dispatch，仅隔离方案装载副作用。
     w.arm_priority_once=lambda:setattr(w,'priority_active',True)
     w._clear_hud_gate_round=lambda reason=None:None
-    assert w.hud_toggle_dispatch() is True and w.priority_active is True
+    # 空闲态 Ctrl+左键：红→蓝待命，不直接派发（进战或左键才派发）。
+    assert w.hud_toggle_dispatch() is True
+    assert w.hud_run_intent is True and w.priority_active is False
     # 模拟 HUD 停止留下的锁；工作台显式启动走真实 toggle_dispatch 必须清除它。
     w.hud_intent_stopped=True; w.hud_gate_standby=True; w.priority_active=False
     w.toggle_dispatch(True)
     assert w.hud_intent_stopped is False and w.hud_gate_standby is False
     w.close()
+
+
+def test_hud_left_click_toggles_dispatch_green_and_back_to_blue(tmp_path):
+    """左键是派发开关：非派发→绿（启动），派发中→蓝（关派发回待命，不回红）。"""
+    app=QApplication.instance() or QApplication([])
+    w=Workbench(tmp_path,observe=False);calls=[]
+    w.selected=('优先级推荐','MAGE:single','single',{})
+    w.arm_priority_once=lambda:(calls.append('arm'),setattr(w,'priority_active',True))
+    w.stop_current_dispatch=lambda:(calls.append('stop'),setattr(w,'priority_active',False))
+    w._clear_hud_gate_round=lambda reason=None:None
+    # 红（未启动）→ 左键派发 → 绿
+    w.open_hud_gate_round()
+    assert w.priority_active is True and w.hud_run_intent is True
+    w.hud_controller.sync({},True); assert w.hud.lamp=='dispatch'
+    # 派发中 → 左键关派发 → 蓝待命（不是红）
+    w.open_hud_gate_round()
+    assert w.priority_active is False and w.hud_intent_stopped is False
+    w.hud_controller.sync({},True); assert w.hud.lamp=='standby'
+    w.close()
+
+
+def test_hud_right_click_closes_to_blue_not_red(tmp_path):
+    """右键关门只回蓝待命，不置硬停止（红由 Ctrl+左键负责）。"""
+    app=QApplication.instance() or QApplication([])
+    w=Workbench(tmp_path,observe=False)
+    w.selected=('优先级推荐','MAGE:single','single',{})
+    w.priority_active=True; w.hud_run_intent=True
+    w.close_or_single_hud()
+    assert w.priority_active is False and w.hud_intent_stopped is False and w.hud_run_intent is True
+    w.hud_controller.sync({},True)
+    assert w.hud.lamp=='standby'
+    w.close()
+
+
+def test_hud_lamp_state_pure_matrix():
+    """三档纯函数：停止优先红，派发绿，意图开待命蓝，无意图红。"""
+    from hud_visual_state import hud_lamp_state
+    assert hud_lamp_state(True,True,True)=='off'
+    assert hud_lamp_state(True,False,False)=='off'
+    assert hud_lamp_state(False,True,False)=='dispatch'
+    assert hud_lamp_state(False,False,True)=='standby'
+    assert hud_lamp_state(False,False,False)=='off'

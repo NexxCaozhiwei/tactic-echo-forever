@@ -1,6 +1,6 @@
 """HUD本地控制及只读游戏状态适配；不控制游戏门禁，不新增发键。"""
 from PySide6.QtCore import QObject
-from hud_visual_state import game_dot_state
+from hud_visual_state import game_dot_state,hud_lamp_state
 
 class HudController(QObject):
     def __init__(self,workbench):
@@ -20,10 +20,18 @@ class HudController(QObject):
         elif action=='toggle':w.hud_toggle_dispatch()
         w.sync_dispatch_toggle()
     def sync(self,fields,fresh):
-        # 单一状态点：本地「运行意图」用锁存值，脱战暂停仍保持意图开启（蓝灯等待门禁），
-        # 只有 Stop（真正停止）才清零回红灯；游戏门禁由只读上报决定蓝→绿。
-        intent=getattr(self.w,'hud_run_intent',False) or self.w.priority_active or self.w.maintenance_active
-        self.w.hud.set_control_state(game_dot_state(fields.get('游戏派发控制') if isinstance(fields,dict) else None,fresh),intent)
+        # 本地三档状态机是点色唯一来源：Stop 硬停止=红，派发中=绿，意图开启未派发=蓝。
+        # 游戏门禁读数只写入只读诊断字段，不再决定蓝/绿，避免过期或 quality 非 VALID 吞掉蓝灯。
+        intent_stopped=bool(getattr(self.w,'hud_intent_stopped',False))
+        dispatching=bool(self.w.priority_active or self.w.maintenance_active)
+        # 运行意图：显式锁存、正在派发、或存在暂停配置（auto 脱战暂停仍属待命蓝灯）。
+        # arm_* 原语不经过 toggle_dispatch，可能不置 hud_run_intent，故并入暂停配置判断。
+        run_intent=bool(getattr(self.w,'hud_run_intent',False) or dispatching
+                        or getattr(self.w,'priority_paused_config',None) is not None
+                        or getattr(self.w,'sequence_paused_config',None) is not None)
+        lamp=hud_lamp_state(intent_stopped,dispatching,run_intent)
+        game=game_dot_state(fields.get('游戏派发控制') if isinstance(fields,dict) else None,fresh)
+        self.w.hud.set_control_state(game,run_intent,lamp)
     def save(self):
         h=self.w.hud;s=self.w.settings
         for key,value in {'locked':h.locked,'mouse_passthrough':h.passthrough,'show_binding':h.show_binding,'command_glow':h.command_glow,'command_press':h.command_press,'position':h.pos()}.items():s.setValue('hud/'+key,value)

@@ -3,6 +3,25 @@ import time
 
 COLORS={'ordinary':(0.96,0.68,0.20),'queue':(0.25,0.78,1.00)}
 DOT_COLORS={'off':'#ed6570','waiting':'#399ff3','open':'#32d875','unknown':'#929aa8'}
+# 本地三档状态点颜色：红=停止不派发、蓝=待命进战派发、绿=派发中。
+# 与 game_dot_state 的游戏门禁读数彻底分离，避免蓝灯被门禁上报/新鲜度门槛吞掉。
+LAMP_COLORS={'off':'#ed6570','standby':'#399ff3','dispatch':'#32d875'}
+
+
+def hud_lamp_state(intent_stopped,dispatching,run_intent):
+    """本地三档灯，对齐用户确认的语义：红=一定不派发，蓝=待命进战派发，绿=派发中。
+
+    只依赖本机运行意图与派发状态，不读游戏门禁上报，因此蓝灯是稳定的中间态：
+
+    - intent_stopped（Stop 硬停止）优先 → off 红，且派发链据此停止。
+    - 正在派发（优先级/列表/增益任一 active）→ dispatch 绿。
+    - 意图已开启但尚未派发（待命、脱战暂停、开门等进战、关门待机）→ standby 蓝。
+    - 从未开启 → off 红。
+    """
+    if intent_stopped: return 'off'
+    if dispatching: return 'dispatch'
+    if run_intent: return 'standby'
+    return 'off'
 
 class HudVisualState:
     def __init__(self,clock=time.monotonic):

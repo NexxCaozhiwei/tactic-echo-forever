@@ -763,38 +763,42 @@ class Workbench(ProjectTransferActions,QMainWindow):
         return bool(self.priority_active or self.maintenance_active)
 
     def open_hud_gate_round(self):
-        """HUD 左键：对齐原版开门轮次；脱战等待进战，进战后启动本地派发。"""
+        """HUD 左键：红／蓝 ↔ 绿。派发中→关派发回蓝待命；非派发→启动派发转绿。
+
+        对齐用户确认的三档语义：左键是「是否派发」的开关，不再只做单向开门轮次。
+        """
         if self._hud_round_active():
-            self.statusBar().showMessage('已有本地派发运行；右键可关门回到待机',4000)
+            # 绿 → 蓝：关掉派发但保留运行意图为待命，不回红（红由 Ctrl+左键 Stop 负责）。
+            self.toggle_dispatch(False)
+            self.hud_intent_stopped=False
+            self.hud_run_intent=True
+            self.hud_gate_standby=True
+            self._clear_hud_gate_round('左键关闭派发回蓝')
+            self.statusBar().showMessage('派发已关闭，回到蓝灯待命；进战后左键可重新派发',4000)
             return
         if not self.selected:
-            self.statusBar().showMessage('请先选择派发方案，再使用 HUD 左键开门',4000)
+            self.statusBar().showMessage('请先选择派发方案，再使用 HUD 左键派发',4000)
             return
-        # 左键是一次新的开门轮次：撤销右键关门／单发留下的本地待机。
-        # 开门即视为运行意图开启；未进战时状态点停在蓝灯（等门禁），进战后由
-        # toggle_dispatch(True) 启动派发，门禁开放再转绿。
+        # 红/蓝 → 绿：解除硬停止、置运行意图，立即按当前方案启动派发。
+        self.hud_intent_stopped=False
         self.hud_gate_standby=False
         self.hud_single_shot=False
         self.hud_run_intent=True
-        fields=self.latest_fields if isinstance(self.latest_fields,dict) else {}
-        combat=fields.get('战斗')
-        if combat==1:
-            self.toggle_dispatch(True)
-            if self._hud_round_active():
-                self.hud_gate_round={'state':'combat','started':time.monotonic()}
-                self.statusBar().showMessage('本地开门轮次：已在战斗中启动派发',4000)
-            return
-        self.hud_gate_round={'state':'opened','started':time.monotonic()}
-        self.statusBar().showMessage('本地开门轮次：等待进战（最多 15 秒）',4000)
+        self._clear_hud_gate_round('左键启动派发')
+        self.toggle_dispatch(True)
+        self.statusBar().showMessage('HUD 左键：已启动派发（绿灯）',4000)
 
     def close_or_single_hud(self):
-        """HUD 右键：运行中关门待机；未运行时单发当前优先级推荐。"""
+        """HUD 右键：派发中/待命中关门回蓝待机；停止态单发当前优先级推荐。"""
         if self._hud_round_active() or self.hud_gate_round is not None:
             self._clear_hud_gate_round('HUD 右键关门')
             if self._hud_round_active(): self.toggle_dispatch(False)
+            # 关门=保留运行意图回蓝待命，不置硬停止（红由 Ctrl+左键负责）。
+            self.hud_intent_stopped=False
+            self.hud_run_intent=True
             self.hud_gate_standby=True
             if self.dispatch_mode=='auto': self.auto_paused=True
-            self.statusBar().showMessage('本地派发已关门待机；右键可单发，左键重新开门',4000)
+            self.statusBar().showMessage('已关门回到蓝灯待命；右键可单发，左键重新派发',4000)
             return
         self.dispatch_single_candidate()
 
@@ -862,34 +866,36 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.stop_priority('用户结束运行意图')
 
     def hud_toggle_dispatch(self):
-        """HUD Ctrl+左键：对齐原版 ToggleIntent —— 开=真正启动，关=真正停止并禁止自动重启。
+        """HUD Ctrl+左键：红↔蓝（停止↔待命），这是运行意图总开关。
 
-        与工作台按钮的 toggle_dispatch（暂停、保留进度）不同：原版意图开关是 Stop，
-        不保留暂停配置。用独立的 hud_intent_stopped 标志而不是 auto_paused/standby，
-        因为这两者会被 _drive_auto_mode 在战斗状态 0↔1 跳变或脱战时清零，导致停不下来。
-        再次点击或工作台显式启动时清除该标志，恢复自动启停。
+        红灯=停止且不派发；蓝灯=待命，进战后按当前方案自动派发。与左键的派发开关
+        （红/蓝↔绿）分工：Ctrl+左键只切意图，不直接派发；派发由进战或左键触发。
+        用独立的 hud_intent_stopped 标志锁住自动重启，避免被 _drive_auto_mode 清零。
         """
-        if self.hud_intent_stopped:
-            # 已停止态：再次点击恢复运行意图。
-            self.hud_intent_stopped=False
-            self.hud_gate_standby=False
-            self.hud_single_shot=False
-            if self.dispatch_mode=='auto': self.auto_paused=False
-            self.toggle_dispatch(True)
-            return True
-        if self.priority_active or self.maintenance_active:
-            # 运行中：真正停止（Stop 语义，清空暂停进度），并锁住自动重启。
+        dispatching=self._hud_round_active()
+        # 停止态（hud_intent_stopped）优先：红→蓝恢复，即使测试替身残留派发标志。
+        if not self.hud_intent_stopped and (
+                dispatching or self.hud_run_intent):
+            # 蓝或绿 → 红：真正停止（Stop 语义，清空暂停进度），并锁住自动重启。
+            # 派发中优先按停止；待命（意图开）也按停止；只有停止态才走下面的红→蓝。
             self.stop_current_dispatch()
             self.hud_intent_stopped=True
+            self.hud_run_intent=False
             self.hud_gate_standby=True
+            self._clear_hud_gate_round('Ctrl+左键停止回红')
             if self.dispatch_mode=='auto': self.auto_paused=True
             self.sync_dispatch_toggle()
             return False
-        # 空闲态：按启动处理。
+        # 红 → 蓝：解除硬停止、置运行意图为待命，但不立即派发。
+        # 建立待命轮次，使进战后由 _drive_hud_gate_round 自动启动派发转绿。
+        self.hud_intent_stopped=False
+        self.hud_run_intent=True
         self.hud_gate_standby=False
         self.hud_single_shot=False
         if self.dispatch_mode=='auto': self.auto_paused=False
-        self.toggle_dispatch(True)
+        if self.selected:
+            self.hud_gate_round={'state':'opened','started':time.monotonic()}
+        self.sync_dispatch_toggle()
         return True
 
     def reset_dispatch_progress(self):
@@ -2851,6 +2857,56 @@ class Workbench(ProjectTransferActions,QMainWindow):
                  if isinstance(key,str) and key.split(':',1)[0]==class_token and isinstance(profile,dict)
                  and profile.get(scene)==rows]
         return len(matches)==1
+    def _credit_group_step_on_dispatch(self,reason):
+        """方案1（免回执推进）：输入已发送且接口接受即按派发次数计入技能组当前步骤。
+
+        回执只作诊断留证，不决定步骤是否推进。每个已发送请求只会走「精确成功」
+        与本路径之一，互斥，因此同一请求不会重复计数。组完成后按与精确成功相同
+        的口径结算父策略与触发额度。返回 True 表示已推进或已完成结算。
+        """
+        group=self.priority_group_run
+        if group is None: return False
+        index=self.priority_group_step_index
+        if not group.succeeded(index):
+            # 身份不匹配也不整组回退（方案1：不因回执/匹配问题暂停派发）；留诊断。
+            if self.priority_audit:
+                self.priority_audit.write('priority_group_step_credit_skipped',
+                    reason=str(reason),step_index=index,group_index=self.priority_group_index,
+                    group_reason=group.reason,input_outcome=getattr(self.priority_run,'input_outcome',None))
+            self.priority_group_step_index=None
+            return False
+        if self.priority_audit:
+            self.priority_audit.write('priority_group_step_credited_on_dispatch',
+                step_index=index,group_index=self.priority_group_index,reason=str(reason),
+                phase=group.phase,note='接口已接受；按派发次数计入步骤，回执仅留证')
+        group_finished=False; group_completed=False
+        if group.phase=='COMPLETED':
+            terminal=group.last_group_terminal
+            group_finished=(isinstance(terminal,dict) and terminal.get('finished') is True
+                and terminal.get('parent_index')==1)
+            group_completed=(group_finished and terminal.get('completed') is True)
+            if group_finished and type(self.priority_group_index) is int:
+                self.priority_group_consumed.add(self.priority_group_index)
+                pending=self.priority_pending_trigger
+                if (group_completed and isinstance(pending,dict)
+                        and pending.get('group') is True and pending.get('index')==self.priority_group_index):
+                    if not self.priority_trigger_policy.succeeded(pending.get('key'),pending.get('trigger'),
+                            epoch=pending.get('epoch')):
+                        if self.priority_audit:
+                            self.priority_audit.write('priority_trigger_state_error',
+                                index=pending.get('index'),source='group_credit_on_dispatch')
+                    self.priority_pending_trigger=None
+        if group_finished:
+            if self.priority_audit:
+                self.priority_audit.write('priority_group_completed',group_index=self.priority_group_index,
+                    successful_groups=group.completed_groups,source='credit_on_dispatch')
+            self.priority_group_run=None; self.priority_group_index=None; self.priority_group_step_index=None
+            if isinstance(self.priority_pending_trigger,dict) and self.priority_pending_trigger.get('group') is True:
+                self.priority_pending_trigger=None
+        else:
+            # 组内部 step_index 已前进；清游标让下一帧 prepare 选下一步。
+            self.priority_group_step_index=None
+        return True
     def retry_unconfirmed_dispatch(self,reason,event_sequence=None,*,allow_review=False):
         kind='list' if self.dispatch_kind=='sequence' else 'priority'
         if self.settle_rejected_interface(self.priority_run,self.priority_audit,self.priority_request_id,kind):
@@ -2862,18 +2918,15 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if allow_review and self.defer_accepted_attempt(self.priority_run,self.priority_audit,self.priority_request_id,kind,reason):
             self.priority_input_sent=False;self.priority_receipt=ReceiptMatcher()
             if self.priority_group_run is not None:
-                # 组从头重来：保留组运行对象，每战斗额度与触发记忆随对象留存；
-                # 只清步骤进度，避免新建对象把额度清零后超发。
-                if self.priority_group_run.restart_group('本步结果未知；组从头重来，不结算父额度'):
-                    self.priority_group_step_index=None
-                else:
-                    self.priority_group_run=None;self.priority_group_index=None;self.priority_group_step_index=None
+                # 方案1（免回执推进）：该请求已确认「输入已发送且接口接受」，
+                # 按派发次数计入当前步骤，不因回执未知整组回退。回执只作诊断留证。
+                self._credit_group_step_on_dispatch(reason)
             self.priority_run=SingleAttempt();self.priority_pending_trigger=None
             self.priority_request_id=uuid.uuid4().hex;self.priority_retry_at=time.monotonic()+DISPATCH_FAILURE_RETRY_SECONDS
             self.priority_receipt_epoch=None;self.priority_receipt_state=None
             if kind=='priority' and self.priority_config:self.priority_run.arm_priority(self.priority_config[2],self.priority_config[0])
             label=self.sequence_status if kind=='list' else self.priority_status
-            label.setText('回执未知已独立收集；运行意图保持，其他APL条目继续；所有技能按实时条件重新评估，不计旧成功')
+            label.setText('回执未知已独立留证；本步按派发次数计入，运行意图保持，其他APL条目继续')
             self.sync_dispatch_toggle();return True
         if not self.priority_run.external_call_started and self.maintenance_journal.exists():
             if self.priority_audit:
