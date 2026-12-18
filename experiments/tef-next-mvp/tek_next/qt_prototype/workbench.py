@@ -141,9 +141,12 @@ class Workbench(ProjectTransferActions,QMainWindow):
         # 【临时探针·验证后删除】奥冲四格层数：只在诊断面板显示并落独立会话日志。
         from .arcane_stack_probe import Probe as ArcaneStackProbe
         self.arcane_stack_probe=ArcaneStackProbe(self._session_log(self.root/'arcane-stack-probe'))
-        # 奥冲层数短时保持：四格瞬间全灭时在新鲜度内沿用最近有效层数，供 APL 判定。
-        from arcane_stack_hold import ArcaneStackHold
-        self.arcane_stack_hold=ArcaneStackHold()
+        # 奥冲层数窗口：首次 debuff 起 18 秒硬清零，四格 NULL 战斗中沿用/脱战按 0；
+        # 供 APL 判定与预派发前瞻门槛共用同一份真值。
+        from arcane_stack_window import ArcaneStackWindow
+        self.arcane_stack_window=ArcaneStackWindow()
+        # arcane_stack_hold 保留为空占位以兼容旧诊断调用；实际层数以 window 为准。
+        self.arcane_stack_hold=None
         self.refresh_plans()
         self.icon_timer=QTimer(self); self.icon_timer.setSingleShot(True); self.icon_timer.timeout.connect(self.update_icons)
         self.assets.changed.connect(self.queue_icon_refresh); self.assets.failed.connect(lambda reason:self.statusBar().showMessage('资源处理失败：'+reason,10000))
@@ -1947,7 +1950,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
         fields=self.latest_fields
         # 同一帧只构造一次完整公开状态，避免重复遍历动作目录与 CDM 分页。
         now=time.monotonic()
-        state=public_state(fields,now,mode='priority') if isinstance(fields,dict) else None
+        state=public_state(fields,now,mode='priority',
+                           arcane_stack_window=getattr(self,'arcane_stack_window',None)) if isinstance(fields,dict) else None
         if state is None:
             text='默认技能资格：观察未知或过期，不能作为有效资格。'
         else:
@@ -1995,7 +1999,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 if self.priority_group_run is not None and type(self.priority_group_index) is int:
                     runtime['priority_group_run']=self.priority_group_run
                     runtime['priority_group_index']=self.priority_group_index
-            runtime['arcane_stack_hold']=self.arcane_stack_hold
+            runtime['arcane_stack_window']=self.arcane_stack_window
             report=preview_priority(self.selected[3],self.latest_fields,now,runtime_state=runtime,
                                     trigger_policy=self.priority_trigger_policy,
                                     trigger_namespace=(class_token,scene,'apl') if class_token and scene else None)
@@ -3673,6 +3677,63 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 kind=kind)
         return self.priority_tail_handoff
 
+    def _arcane_predispatch_gate(self,fields,now,candidate,info):
+        """奥冲前瞻门槛（2026-12-18 确认）。
+
+        下一跳候选是带 400573 层数条件的奥冲行时，用前瞻层数判定：
+        前瞻 = 真值 +（当前在读技能是奥冲 ? 1 : 0）；达配置上限则不预派该奥冲，
+        用 excluded_spell_id 重跑 APL 取下一个非奥冲候选。不写回真值、不建链。
+        返回 (candidate,row,info)；row 为 None 表示门槛未触发；
+        返回 None 表示达上限且无替代技能——放弃本次预派，绝不预派第 3 发奥冲。
+        """
+        rows=self.priority_config[2] if isinstance(self.priority_config,tuple) and len(self.priority_config)>=3 else None
+        if not isinstance(rows,dict) or not isinstance(candidate,dict): return candidate,None,None
+        from arcane_stack_window import predispatch_cap, predicted_stack
+        cap,arcane_id=predispatch_cap(rows)
+        if cap is None or arcane_id is None or candidate.get('spellID')!=arcane_id:
+            return candidate,None,None
+        identity=public_cast_identity(fields)
+        reading=identity[1] if isinstance(identity,tuple) and len(identity)>=2 else None
+        window=getattr(self,'arcane_stack_window',None)
+        predicted=predicted_stack(window,reading,arcane_id)
+        if predicted<cap:
+            return candidate,None,None
+        # 达上限：排除奥冲行重跑 APL，取下一个非奥冲候选。
+        runtime=self.cast_history.state_for_rows(rows,now,
+            self.priority_config[0] if isinstance(self.priority_config,tuple) else None)
+        runtime['arcane_stack_window']=window
+        runtime['group_consumed']=self.priority_group_consumed
+        report=preview_priority(rows,fields,now,runtime,
+            trigger_policy=self.priority_trigger_policy,observe_triggers=False,
+            trigger_namespace=((self.priority_config[0],self.priority_config[1],'apl')
+                if isinstance(self.priority_config,tuple) else None),
+            excluded_spell_id=arcane_id)
+        log=self.priority_audit
+        if log is not None:
+            log.write('predispatch_arcane_cap',reading_spell=reading,predicted=predicted,cap=cap,
+                excluded_spell=arcane_id,next_spell=(report.get('candidate') or {}).get('spellID'))
+        self._predispatch_block('奥冲前瞻层数 '+str(predicted)+' 达上限 '+str(cap)+'，跳过奥冲改走下一技能')
+        alt=report.get('candidate')
+        if not isinstance(alt,dict):
+            return None  # 达上限且无替代技能：放弃预派，绝不放第 3 发奥冲
+        # 用替代候选构造 row/info（非技能组行）。
+        index=alt.get('index')
+        alt_row=rows.get(index) if type(index) is int else None
+        if not isinstance(alt_row,dict) or alt_row.get('group') is not None:
+            return None
+        alt_info={'group':False,'index':index}
+        if alt.get('trigger') in ('edge','combat'):
+            alt_info['pending_trigger']={'key':alt.get('trigger_key'),'trigger':alt.get('trigger'),
+                'index':index,'group':False,'epoch':alt.get('trigger_epoch')}
+        # 把替换写回冻结候选：后续帧复用同一 handoff 时直接拿到已 gated 的候选，
+        # 避免每帧重跑 APL，也保证审计与实发一致。
+        handoff=getattr(self,'priority_tail_handoff',None)
+        if isinstance(handoff,dict) and handoff.get('candidate',{}).get('spellID')==arcane_id:
+            handoff['candidate']=alt
+            handoff['row']=copy.deepcopy(alt_row)
+            handoff['info']=copy.deepcopy(alt_info)
+        return alt,alt_row,alt_info
+
     def _prepare_cast_tail(self,fields,selection,now):
         """方案E：预热候选与到点发键解耦；只在精确 wakeAt 之后才请求下一跳。
 
@@ -3689,6 +3750,14 @@ class Workbench(ProjectTransferActions,QMainWindow):
         # 精确时间轴：wake_at = endMS/1000 - lead。未到点只预热、不发键。
         if now<handoff['wake_at']: return False
         candidate=handoff['candidate']; row=handoff['row']; info=handoff['info']
+        gated=self._arcane_predispatch_gate(fields,now,candidate,info)
+        if gated is None:
+            # 达上限且无下一技能：本次不预派，清掉冻结 handoff 以便下一帧重算。
+            self.priority_tail_handoff=None
+            return False
+        candidate,gate_row,gate_info=gated
+        if gate_row is not None:
+            row=gate_row; info=gate_info
         spell=candidate.get('spellID')
         guid=handoff['origin_guid']
         decision=self.cast_tail.tick(fields,now=now,candidate_spell=spell,candidate_row=row,
@@ -4083,7 +4152,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             namespace=(class_token,self.priority_config[1],'apl') if self.priority_config else None
             runtime=self.cast_history.state_for_rows(self.priority_config[2],observed_at,class_token) if self.priority_config else {}
             runtime['group_consumed']=self.priority_group_consumed
-            runtime['arcane_stack_hold']=self.arcane_stack_hold
+            runtime['arcane_stack_window']=self.arcane_stack_window
             observe_priority_edges(self.priority_config[2] if self.priority_config else {},fields,
                                    observed_at,self.priority_trigger_policy,runtime,namespace)
             if self.priority_group_run is not None:
@@ -4109,7 +4178,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                         and self.priority_config and self.protection and self.protection.started):
                     try:
                         pending_now=time.monotonic()
-                        runtime['arcane_stack_hold']=self.arcane_stack_hold
+                        runtime['arcane_stack_window']=self.arcane_stack_window
                         pending_selection=preview_priority(self.priority_config[2],fields,pending_now,runtime,
                             trigger_policy=self.priority_trigger_policy,observe_triggers=False,
                             trigger_namespace=namespace)
@@ -4313,7 +4382,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             runtime['priority_usage_counts']=dict(self.priority_usage_counts)
             runtime['group_consumed']=self.priority_group_consumed
             if self.priority_group_run is None:
-                runtime['arcane_stack_hold']=self.arcane_stack_hold
+                runtime['arcane_stack_window']=self.arcane_stack_window
                 selection=preview_priority(priority_rows,fields,now,runtime,
                                             trigger_policy=self.priority_trigger_policy,
                                             observe_triggers=True,trigger_namespace=namespace)
@@ -4884,8 +4953,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
         # 【临时探针·验证后删除】读取四格层数信号并只在变化时落日志；不影响派发。
         from .arcane_stack_probe import describe as describe_arcane_probe
         probe_sample=self.arcane_stack_probe.observe(self.latest_fields,time.monotonic())
-        # 每帧更新奥冲短时保持缓存；会话切换时清空，避免跨会话沿用旧层数。
-        self.arcane_stack_hold.observe(self.latest_fields)
+        # 每帧更新奥冲 18 秒窗口；会话切换/18 秒到期/四格真值均由窗口内部处理。
+        self.arcane_stack_window.observe(self.latest_fields)
         probe_text=describe_arcane_probe(probe_sample)
         if self.arcane_stack_probe_label.text()!=probe_text: self.arcane_stack_probe_label.setText(probe_text)
         if self.diag.isVisible():

@@ -363,12 +363,14 @@ def arcane_stack_observations(fields, now):
     ]
 
 
-def public_state(fields, now, *, mode='public', arcane_stack_hold=None):
+def public_state(fields, now, *, mode='public', arcane_stack_hold=None, arcane_stack_window=None):
     """根据统一能力表构造状态来源权限，再独立验证身份、质量与新鲜度。
 
-    arcane_stack_hold（可选，实例级短时缓存）仅在四格权威信号全灭的瞬间沿用
-    最近有效层数；来源质量不变，超过新鲜度上限仍保持 UNKNOWN。默认 None 时
-    行为与既有实现完全一致。
+    arcane_stack_window（可选，实例级 18 秒窗口）存在时无条件以其快照覆盖
+    aura_stacks[400573]：四格有效取真值，NULL 战斗中沿用/脱战按 0，18 秒到期
+    清零；禁止配置光环槽为 400573 兜底。旧参数 arcane_stack_hold 仅在没有
+    window 时保持既有行为（向后兼容旧调用方/测试）。默认均为 None 时与既有
+    实现完全一致。
     """
     if not isinstance(fields, dict) or type(now) not in (int, float) or not math.isfinite(now):
         return None
@@ -389,18 +391,25 @@ def public_state(fields, now, *, mode='public', arcane_stack_hold=None):
     # 通用聚合器按同一套规则校验。
     aura_rows = fields.get('光环观察')
     aura_stacks = aura_stack_state(aura_rows, now)
-    arcane_rows = arcane_stack_observations(fields, now)
-    if arcane_rows:
-        arcane_stack = aura_stack_state(arcane_rows, now).get(400573)
-        if isinstance(arcane_stack, dict) and type(arcane_stack.get('value')) is int:
-            aura_stacks[400573] = arcane_stack
-    elif arcane_stack_hold is not None:
-        # 四格权威信号瞬间全灭（[null]*4）时，不用配置槽的全假聚合成 0 层放行，
-        # 而是在游戏时钟新鲜度内沿用最近有效层数；超时仍未保持 UNKNOWN。
-        held = arcane_stack_hold.held(fields) if hasattr(arcane_stack_hold, 'held') else None
-        if isinstance(held, dict) and type(held.get('value')) is int and held.get('value') >= 0 \
-                and held.get('source') == 'NATIVE_VISUAL' and held.get('quality') == 'OBSERVATION_ONLY':
-            aura_stacks[400573] = held
+    if arcane_stack_window is not None and hasattr(arcane_stack_window, 'current'):
+        # 18 秒窗口是 400573 层数的唯一授权来源：无论配置槽报什么，都用窗口快照
+        # 覆盖，根除"配置槽全假聚合成 0 层兜底"导致的 3/4 层误放行。
+        record = arcane_stack_window.current(fields)
+        if isinstance(record, dict) and type(record.get('value')) is int and record.get('value') >= 0 \
+                and record.get('source') == 'NATIVE_VISUAL' and record.get('quality') == 'OBSERVATION_ONLY':
+            aura_stacks[400573] = record
+    else:
+        # 无 window 时保持旧行为（向后兼容）：四格真值覆盖，hold 仅在瞬间全灭沿用。
+        arcane_rows = arcane_stack_observations(fields, now)
+        if arcane_rows:
+            arcane_stack = aura_stack_state(arcane_rows, now).get(400573)
+            if isinstance(arcane_stack, dict) and type(arcane_stack.get('value')) is int:
+                aura_stacks[400573] = arcane_stack
+        elif arcane_stack_hold is not None:
+            held = arcane_stack_hold.held(fields) if hasattr(arcane_stack_hold, 'held') else None
+            if isinstance(held, dict) and type(held.get('value')) is int and held.get('value') >= 0 \
+                    and held.get('source') == 'NATIVE_VISUAL' and held.get('quality') == 'OBSERVATION_ONLY':
+                aura_stacks[400573] = held
 
     state = {
         'combat': _boolean(fields.get('战斗')),

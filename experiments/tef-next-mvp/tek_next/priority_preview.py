@@ -65,23 +65,30 @@ def record_finished_group_previews(report, consumed):
 
 
 def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None, observe_triggers=False,
-                     selection_mode='priority', trigger_namespace=None):
-    """求值优先级 APL；固定列表末次复核可显式选择 list 模式。"""
+                     selection_mode='priority', trigger_namespace=None, excluded_spell_id=None):
+    """求值优先级 APL；固定列表末次复核可显式选择 list 模式。
+
+    excluded_spell_id（可选）：候选扫描时跳过该 spellID 的行，用于预派发奥冲前瞻
+    门槛——前瞻层数达上限时排除奥冲行、自然落到下一个非奥冲技能。只影响候选
+    选择，不改状态、不改行配置，也不影响正式派发调用。
+    """
     if selection_mode not in ('priority','list'):
         return {'status':'UNKNOWN','reason':'APL 求值入口未知','candidate':None,'rows':[]}
     try: rows=sequence(rows,16)
     except ValueError: return {'status':'UNKNOWN','reason':'优先级列表格式未知','candidate':None,'rows':[]}
-    # 奥冲层数短时保持缓存经 runtime_state 传入，仅用于四格信号瞬间全灭时沿用
-    # 最近有效层数；它不写盘、不改变来源质量，超时仍保持 UNKNOWN。
+    # 奥冲层数：18 秒窗口优先；旧 hold 缓存仅在无 window 时向后兼容透传。
+    stack_window=runtime_state.get('arcane_stack_window') if isinstance(runtime_state,dict) else None
     stack_hold=runtime_state.get('arcane_stack_hold') if isinstance(runtime_state,dict) else None
     state_kwargs={'mode':selection_mode}
-    if stack_hold is not None: state_kwargs['arcane_stack_hold']=stack_hold
+    if stack_window is not None: state_kwargs['arcane_stack_window']=stack_window
+    elif stack_hold is not None: state_kwargs['arcane_stack_hold']=stack_hold
     state=public_state(fields,now,**state_kwargs)
     if state is None: return {'status':'UNKNOWN','reason':'等待有效且新鲜的 Format 10 公开帧','candidate':None,'rows':[]}
     if not isinstance(fields,dict): return {'status':'UNKNOWN','reason':'观察字段未知','candidate':None,'rows':[]}
     state['read_only']=True; state['engine_available']=False
     if isinstance(runtime_state,dict):
-        runtime_copy={k:v for k,v in runtime_state.items() if k!='arcane_stack_hold'}
+        runtime_copy={k:v for k,v in runtime_state.items()
+                      if k not in ('arcane_stack_hold','arcane_stack_window')}
         state.update(runtime_copy)
     trigger_policy = trigger_policy if isinstance(trigger_policy, TriggerPolicyState) else TriggerPolicyState()
     qualifications=action_public_state(fields.get('动作目录'),fields.get('技能属性目录'))
@@ -144,6 +151,10 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
             continue
         if type(sid) is not int or sid<=0:
             trace.append({'index':index,'result':None,'reason':'技能 ID 未知'}); unknown.append(index); continue
+        if excluded_spell_id is not None and sid==excluded_spell_id:
+            trace.append({'index':index,'spellID':sid,'result':False,
+                          'reason':'预派发奥冲前瞻门槛：前瞻层数已达上限，本行不参与本次预派发候选'})
+            continue
         row,state,resolve_note=runtime_dispatch_context(actions,row,state)
         sid=row.get('spellID')
         matches=by_spell.get(sid,[])
@@ -407,15 +418,18 @@ def observe_priority_edges(rows, fields, now, trigger_policy, runtime_state=None
     if not isinstance(trigger_policy, TriggerPolicyState):
         return
     # 重触发观察与实际求值使用相同的来源能力及状态校验，避免边沿状态分叉。
-    # 奥冲短时保持缓存按同一口径透传，防止边沿判定与派发判定不一致。
+    # 奥冲层数窗口按同一口径透传，防止边沿判定与派发判定不一致。
+    stack_window=runtime_state.get('arcane_stack_window') if isinstance(runtime_state,dict) else None
     stack_hold=runtime_state.get('arcane_stack_hold') if isinstance(runtime_state,dict) else None
     state_kwargs={'mode':'priority'}
-    if stack_hold is not None: state_kwargs['arcane_stack_hold']=stack_hold
+    if stack_window is not None: state_kwargs['arcane_stack_window']=stack_window
+    elif stack_hold is not None: state_kwargs['arcane_stack_hold']=stack_hold
     state=public_state(fields,now,**state_kwargs)
     if state is None:
         return
     if isinstance(runtime_state,dict):
-        state.update({k:v for k,v in runtime_state.items() if k!='arcane_stack_hold'})
+        state.update({k:v for k,v in runtime_state.items()
+                      if k not in ('arcane_stack_hold','arcane_stack_window')})
     trigger_policy.observe_combat(state.get('combat'))
     try: normalized=sequence(rows,16)
     except ValueError: return
