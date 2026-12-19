@@ -79,6 +79,13 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
     # 奥冲层数：18 秒窗口优先；旧 hold 缓存仅在无 window 时向后兼容透传。
     stack_window=runtime_state.get('arcane_stack_window') if isinstance(runtime_state,dict) else None
     stack_hold=runtime_state.get('arcane_stack_hold') if isinstance(runtime_state,dict) else None
+    # 统一奥冲门槛（真值口径）：显示 / 正式派发 / PENDING 重算在此声明开启后，
+    # 当前 debuff 层数已达 APL 配置上限即排除奥冲行，候选自然落到下一技能。
+    # 显式 excluded_spell_id（预派发前瞻口径）优先，避免两处重复裁决。
+    if excluded_spell_id is None and isinstance(runtime_state,dict) \
+            and runtime_state.get('arcane_gate_truth') is True:
+        from arcane_stack_window import arcane_excluded_spell
+        excluded_spell_id=arcane_excluded_spell(rows,stack_window)
     state_kwargs={'mode':selection_mode}
     if stack_window is not None: state_kwargs['arcane_stack_window']=stack_window
     elif stack_hold is not None: state_kwargs['arcane_stack_hold']=stack_hold
@@ -153,7 +160,7 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
             trace.append({'index':index,'result':None,'reason':'技能 ID 未知'}); unknown.append(index); continue
         if excluded_spell_id is not None and sid==excluded_spell_id:
             trace.append({'index':index,'spellID':sid,'result':False,
-                          'reason':'预派发奥冲前瞻门槛：前瞻层数已达上限，本行不参与本次预派发候选'})
+                          'reason':'奥冲层数门槛：当前层数已达配置上限，本行不参与本次候选（显示/派发/预派发统一）'})
             continue
         row,state,resolve_note=runtime_dispatch_context(actions,row,state)
         sid=row.get('spellID')

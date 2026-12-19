@@ -711,6 +711,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
             return {'status':'UNKNOWN','candidate':None,'rows':[],'reason':'运行职业与实时职业不一致'}
         runtime=copy.deepcopy(self.cast_history).state_for_rows(rows,now,token)
         runtime['priority_usage_counts']=dict(self.priority_usage_counts) if config else {}
+        # 显示与实际派发统一：HUD 推荐按真值口径应用奥冲门槛，
+        # debuff 层数已达 APL 上限即排除奥冲行，避免“显示奥冲、实发寒冰箭”。
+        runtime['arcane_stack_window']=getattr(self,'arcane_stack_window',None)
+        runtime['arcane_gate_truth']=True
         if config and self.dispatch_kind=='priority':
             runtime['group_consumed']=self.priority_group_consumed
             if self.priority_group_run is not None:
@@ -4179,6 +4183,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                     try:
                         pending_now=time.monotonic()
                         runtime['arcane_stack_window']=self.arcane_stack_window
+                        runtime['arcane_gate_truth']=True
                         pending_selection=preview_priority(self.priority_config[2],fields,pending_now,runtime,
                             trigger_policy=self.priority_trigger_policy,observe_triggers=False,
                             trigger_namespace=namespace)
@@ -4383,6 +4388,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             runtime['group_consumed']=self.priority_group_consumed
             if self.priority_group_run is None:
                 runtime['arcane_stack_window']=self.arcane_stack_window
+                runtime['arcane_gate_truth']=True
                 selection=preview_priority(priority_rows,fields,now,runtime,
                                             trigger_policy=self.priority_trigger_policy,
                                             observe_triggers=True,trigger_namespace=namespace)

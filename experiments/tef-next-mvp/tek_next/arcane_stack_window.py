@@ -138,6 +138,24 @@ def predicted_stack(window, reading_spell_id, arcane_spell_id):
     return int(value) + (1 if reading_spell_id == arcane_spell_id else 0)
 
 
+def arcane_excluded_spell(rows, window, *, prediction=False, reading_spell_id=None,
+                          spell_id=400573):
+    """统一奥冲门槛：达上限时返回应从 APL 候选中排除的奥冲 spellID，否则 None。
+
+    prediction=False（显示 / 正式派发 / PENDING 重算）：用真值层数。当前 debuff
+        已达配置上限（如 2 层）时不再把奥冲当候选，显示与实发都自然落到下一技能。
+    prediction=True（预派发尾窗）：用前瞻层数（真值 + 当前在读奥冲 ? 1 : 0），
+        即“第二次奥冲在读条时就按命中后 2 层转下一技能”。
+
+    不写回真值、不改行配置；调用方以 excluded_spell_id 重跑 APL 即可。
+    """
+    cap, arcane_id = predispatch_cap(rows, spell_id=spell_id)
+    if cap is None or arcane_id is None or not isinstance(window, ArcaneStackWindow):
+        return None
+    level = predicted_stack(window, reading_spell_id, arcane_id) if prediction else window.value()
+    return arcane_id if level >= cap else None
+
+
 def predispatch_cap(rows, spell_id=400573):
     """从 APL 行里找出奥冲层数条件（auraPresence + spellID + min/max）的上限 max。
 
