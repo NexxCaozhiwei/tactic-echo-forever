@@ -113,6 +113,14 @@ class ArcaneStackWindow:
         """当前真值层数（0..4）。"""
         return self._stack
 
+    def is_suppressed(self):
+        """18 秒到期后的抑制态：真值已被强制清零，但光环尚未真实结束
+        （四格仍报 >=1 层的陈旧信号）。此时不得再放奥冲，否则会在清零后
+        立刻重开、把层数叠到 3/4 层。必须等四格真实 0 层 / 脱战 / 会话变化
+        解除抑制后，才允许新一轮奥冲。
+        """
+        return bool(self._awaiting_zero)
+
     def current(self, fields=None):
         """只读快照，形状与 aura_stacks 记录对齐，供 public_state 覆盖 400573。"""
         reason = '窗口内真值'
@@ -152,6 +160,10 @@ def arcane_excluded_spell(rows, window, *, prediction=False, reading_spell_id=No
     cap, arcane_id = predispatch_cap(rows, spell_id=spell_id)
     if cap is None or arcane_id is None or not isinstance(window, ArcaneStackWindow):
         return None
+    # 18 秒到期抑制态：真值虽被强制清零，但光环未真实结束，不得再放奥冲。
+    # 否则清零后的假 0 会被门槛当成"可放"，在限制外一路叠到 3/4 层。
+    if window.is_suppressed():
+        return arcane_id
     level = predicted_stack(window, reading_spell_id, arcane_id) if prediction else window.value()
     return arcane_id if level >= cap else None
 

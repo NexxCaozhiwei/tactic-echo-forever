@@ -3700,9 +3700,11 @@ class Workbench(ProjectTransferActions,QMainWindow):
         reading=identity[1] if isinstance(identity,tuple) and len(identity)>=2 else None
         window=getattr(self,'arcane_stack_window',None)
         predicted=predicted_stack(window,reading,arcane_id)
-        if predicted<cap:
+        suppressed=window.is_suppressed() if hasattr(window,'is_suppressed') else False
+        if predicted<cap and not suppressed:
             return candidate,None,None
-        # 达上限：排除奥冲行重跑 APL，取下一个非奥冲候选。
+        # 达上限或 18 秒抑制态：排除奥冲行重跑 APL，取下一个非奥冲候选。
+        # 抑制态下真值被强制清零，若按 predicted<cap 放行，会在限制外重新放奥冲。
         runtime=self.cast_history.state_for_rows(rows,now,
             self.priority_config[0] if isinstance(self.priority_config,tuple) else None)
         runtime['arcane_stack_window']=window
@@ -3715,8 +3717,11 @@ class Workbench(ProjectTransferActions,QMainWindow):
         log=self.priority_audit
         if log is not None:
             log.write('predispatch_arcane_cap',reading_spell=reading,predicted=predicted,cap=cap,
-                excluded_spell=arcane_id,next_spell=(report.get('candidate') or {}).get('spellID'))
-        self._predispatch_block('奥冲前瞻层数 '+str(predicted)+' 达上限 '+str(cap)+'，跳过奥冲改走下一技能')
+                suppressed=suppressed,excluded_spell=arcane_id,
+                next_spell=(report.get('candidate') or {}).get('spellID'))
+        reason=('奥冲18秒窗口到期抑制态，禁止重新派发奥冲' if suppressed
+                else '奥冲前瞻层数 '+str(predicted)+' 达上限 '+str(cap)+'，跳过奥冲改走下一技能')
+        self._predispatch_block(reason)
         alt=report.get('candidate')
         if not isinstance(alt,dict):
             return None  # 达上限且无替代技能：放弃预派，绝不放第 3 发奥冲

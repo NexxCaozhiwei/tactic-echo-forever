@@ -179,3 +179,48 @@ def test_预览排除奥冲行后落到下一技能():
     assert normal['candidate']['spellID'] == AB, normal
     gated = preview_priority(rows, fields, 70.0, runtime_state=runtime, excluded_spell_id=AB)
     assert gated['candidate']['spellID'] == 1240047, gated
+
+
+# ---------- 18 秒到期抑制态（2026-12-19 回归） ----------
+
+def test_到期抑制态陈旧高层不重开且抑制标志置位():
+    window = ArcaneStackWindow()
+    window.observe(make_fields((True, False, False, False), 100.0))  # 开窗
+    window.observe(make_fields((True, True, True, True), 118.0))     # 到期，仍报4层
+    assert window.value() == 0
+    assert window.is_suppressed() is True
+    # 抑制期内持续报高层，真值始终锁 0，不得重开
+    for t in (119.0, 125.0, 130.0):
+        window.observe(make_fields((True, True, True, True), t))
+        assert window.value() == 0
+        assert window.is_suppressed() is True
+        assert window.current()['window_start'] is None
+
+
+def test_看到真实零层才解除抑制并允许新窗():
+    window = ArcaneStackWindow()
+    window.observe(make_fields((True, True, False, False), 100.0))
+    window.observe(make_fields((True, True, False, False), 118.0))  # 到期抑制
+    assert window.is_suppressed() is True
+    window.observe(make_fields((False, False, False, False), 119.0))  # 光环真实结束
+    assert window.is_suppressed() is False
+    window.observe(make_fields((True, False, False, False), 120.0))  # 新一轮首次1层
+    assert window.value() == 1
+    assert window.current()['window_start'] == 120.0
+    assert window.is_suppressed() is False
+
+
+def test_抑制态下真值门槛排除奥冲():
+    from arcane_stack_window import arcane_excluded_spell
+    rows = {
+        1: {'spellID': AB, 'enabled': True,
+            'strategies': {1: {'mode': 'use', 'conditions': {1: {'kind': 'auraPresence',
+                 'spellID': SID, 'min': 0, 'max': 2}}}}},
+    }
+    window = ArcaneStackWindow()
+    window.observe(make_fields((True, True, False, False), 100.0))
+    window.observe(make_fields((True, True, False, False), 118.0))  # 到期抑制，value=0
+    assert window.value() == 0
+    # 若无抑制判断，0<cap 会放行；修复后抑制态必须排除奥冲
+    assert arcane_excluded_spell(rows, window) == AB
+    assert arcane_excluded_spell(rows, window, prediction=True, reading_spell_id=None) == AB
