@@ -123,3 +123,38 @@ def test_显式前瞻门槛优先_不被真值门槛重复裁决():
     report = preview_priority(rows(), fields, time.monotonic(), runtime_state=runtime,
                               excluded_spell_id=AB)
     assert report['candidate']['spellID'] == FROST
+
+
+def test_UI只读预览面板_真值门槛与HUD一致(app, tmp_path):
+    """回归：update_strategy_preview（用户可见的策略条件预览面板）必须与
+    HUD/实发共用真值门槛。真值 2 层时面板当前候选应是寒冰箭而非奥冲。"""
+    from PySide6.QtWidgets import QApplication
+    from qt_prototype.workbench import Workbench
+    _ = QApplication.instance() or QApplication([])
+    fields = make_fields((True, True, False, False))  # 真值 2 层
+    plan = rows()
+    w = Workbench(str(tmp_path), observe=False)
+    w.dispatch_kind = 'priority'
+    w.priority_active = True
+    w.priority_config = ('MAGE', 'single', plan, 'MAGE:base')
+    w.priority_group_consumed = set()
+    w.arcane_stack_window = ArcaneStackWindow()
+    w.arcane_stack_window.observe(fields)
+    w.latest_fields = fields
+    w.selected = ('优先级推荐', 'MAGE:base', 'single', plan)
+    try:
+        w.update_strategy_preview()
+        text = w.strategy_preview.text()
+        assert '当前候选：第 2 项 · ID '+str(FROST) in text, text
+        arcane_line = next(line for line in text.split('\n') if ('ID '+str(AB)) in line)
+        assert 'False' in arcane_line and '门槛' in arcane_line, arcane_line
+    finally:
+        import copy
+        w.workspace.saved = copy.deepcopy(w.workspace.data)
+        w.close()
+
+
+@pytest.fixture(scope='module')
+def app():
+    from PySide6.QtWidgets import QApplication
+    return QApplication.instance() or QApplication([])

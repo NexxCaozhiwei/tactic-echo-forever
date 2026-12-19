@@ -2004,6 +2004,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
                     runtime['priority_group_run']=self.priority_group_run
                     runtime['priority_group_index']=self.priority_group_index
             runtime['arcane_stack_window']=self.arcane_stack_window
+            # 与 HUD/正式派发共用真值门槛：只读预览面板在 2 层/抑制态下
+            # 也应显示排除奥冲后的候选，避免面板与 HUD/实发分叉。
+            runtime['arcane_gate_truth']=True
             report=preview_priority(self.selected[3],self.latest_fields,now,runtime_state=runtime,
                                     trigger_policy=self.priority_trigger_policy,
                                     trigger_namespace=(class_token,scene,'apl') if class_token and scene else None)
@@ -4409,6 +4412,11 @@ class Workbench(ProjectTransferActions,QMainWindow):
                     runtime=self.cast_history.state_for_rows(priority_rows,now,class_token)
                     runtime['priority_usage_counts']=dict(self.priority_usage_counts)
                     runtime['group_consumed']=self.priority_group_consumed
+                    # 强制候选（停止宏 followup / 读条尾部 intent）封存后跨 0.75 秒
+                    # 复核窗，期间真值层数可能变化；复核必须重新应用真值门槛，
+                    # 否则达上限的奥冲会在复核时越限派发，与 HUD 显示分叉。
+                    runtime['arcane_stack_window']=self.arcane_stack_window
+                    runtime['arcane_gate_truth']=True
                 selected=selection.get('candidate')
                 if isinstance(selected,dict) and selected.get('trigger') in ('edge','combat'):
                     self.priority_pending_trigger={'key':selected.get('trigger_key'),'trigger':selected.get('trigger'),
@@ -4483,6 +4491,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
                     runtime=self.cast_history.state_for_rows(priority_rows,now,class_token)
                     runtime['priority_usage_counts']=dict(self.priority_usage_counts)
                     runtime['group_consumed']=self.priority_group_consumed
+                    # 技能组完成后回落到普通 APL：此处 arm_priority 走 preview_priority，
+                    # 与 HUD 显示统一应用真值门槛，避免回落首跳绕过奥冲上限。
+                    runtime['arcane_stack_window']=self.arcane_stack_window
+                    runtime['arcane_gate_truth']=True
                 elif group_status=='STOPPED':
                     self.stop_priority(group_report.get('reason','技能组已停止'))
                     self.priority_status.setText('优先级技能组已停止：'+group_report.get('reason','状态机停止')); return
