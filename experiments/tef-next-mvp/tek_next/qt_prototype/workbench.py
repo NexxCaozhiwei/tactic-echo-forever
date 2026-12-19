@@ -634,24 +634,11 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if action: candidate['binding']=binding_from_token(action['key'])
         sid=candidate.get('spellID') if isinstance(candidate,dict) else None
         if sid:
-            live_icon=None
-            # 自动攻击按钮显示的是当前主手武器图标；仅在公开实时图标新鲜且有效时使用，
-            # 未知或过期仍用清单映射，不用固定图标猜测武器。
-            if sid==6603 and fresh:
-                live=(fields or {}).get('自动攻击图标')
-                if isinstance(live,dict) and live.get('质量')=='PUBLIC' and live.get('图标ID'):
-                    live_icon=live['图标ID']
-            if live_icon:
-                # 实时主手图标可能从未进入游戏内清单、缓存里没有它的 PNG。登记后
-                # 用户下次点“同步缺失图标资源”就会把它一起提取，避免长期显示 ?。
-                # getattr 兼容不带这些方法的资源服务替身。
-                note=getattr(self.assets,'note_live_icon',None)
-                if callable(note): note(live_icon)
-            # 实时图标尚未缓存时先用清单映射（静态武器图标）兜底，避免同步前长期显示 ?。
-            # 替身没有 has_icon 时按其“有图标”处理，保持既有调用习惯。
-            has=getattr(self.assets,'has_icon',None)
-            if live_icon and (not callable(has) or has(live_icon)):
-                hud_icon=self.assets.icon_file(live_icon)
+            # 自动攻击 6603 固定显示实验自带的近战默认图标（双剑），不随主手武器变化；
+            # 游戏实时主手图标与清单映射都不再参与 6603 的 HUD 显示。
+            if sid==6603:
+                default_icon=getattr(self.assets,'default_attack_icon',None)
+                hud_icon=default_icon() if callable(default_icon) else self.assets.icon('spell',sid)
             else:
                 hud_icon=self.assets.icon('spell',sid)
             self.hud.set_recommendation(hud_icon,self._hud_spell_name(sid))

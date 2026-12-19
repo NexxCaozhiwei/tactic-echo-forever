@@ -11,12 +11,24 @@ if ($LASTEXITCODE -ne 0) { throw '未找到WGC运行依赖；请执行 python -m
 $previousPythonPath=$env:PYTHONPATH
 try {
     $env:PYTHONPATH=if ($previousPythonPath) { "$repo;$previousPythonPath" } else { $repo }
-    & $python -m pytest (Join-Path $lab 'tests/test_qt_workspace.py') (Join-Path $lab 'tests/test_qt_prototype.py') (Join-Path $lab 'tests/test_qt_software_services.py') (Join-Path $lab 'tests/test_wgc_matrix_capture.py') -q
+    & $python -m pytest (Join-Path $lab 'tests/test_qt_workspace.py') (Join-Path $lab 'tests/test_qt_prototype.py') (Join-Path $lab 'tests/test_qt_software_services.py') (Join-Path $lab 'tests/test_wgc_matrix_capture.py') (Join-Path $lab 'tests/test_attack_default_icon.py') (Join-Path $lab 'tests/test_casc_resources.py') (Join-Path $lab 'tests/test_resource_mapping_persistence.py') (Join-Path $lab 'tests/test_resource_sync_lifecycle.py') -q
 } finally {
     $env:PYTHONPATH=$previousPythonPath
 }
 if ($LASTEXITCODE -ne 0) { throw 'Qt 回归失败。' }
-& $python -m PyInstaller --noconfirm --clean --onedir --windowed --icon (Join-Path $repo 'tek/assets/tray-frieren.ico') --add-data "$(Join-Path $repo 'tek/assets/tray-frieren.ico');tek/assets" --add-data "$(Join-Path $repo 'tek/assets/tray-frieren.png');tek/assets" --name TEK-Next-Qt-Workbench --hidden-import windows_capture --hidden-import windows_capture.windows_capture --distpath $output --workpath (Join-Path $build 'work') --specpath $build --paths $repo --paths (Join-Path $lab 'tek_next') --paths (Join-Path $lab 'tek_lab') (Join-Path $lab 'tek_next/qt_workbench.py')
+# 将最近一次已缓存的 build 图标包随构建内置，新安装可从内置包继承真实 PNG，避免首次全量同步。
+$bundledArg = ''
+$wowfCache = Join-Path $repo 'local-data/resource-cache/wowf'
+if (Test-Path -LiteralPath $wowfCache) {
+    $latestBuild = Get-ChildItem -LiteralPath $wowfCache -Directory | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'resource-index.json') } | Sort-Object Name | Select-Object -Last 1
+    if ($latestBuild) {
+        $bundledArg = "--add-data=$($latestBuild.FullName);bundled-resource-cache/wowf/$($latestBuild.Name)"
+    }
+}
+$pyinstallerArgs = @('--noconfirm','--clean','--onedir','--windowed','--icon',(Join-Path $repo 'tek/assets/tray-frieren.ico'),"--add-data=$(Join-Path $repo 'tek/assets/tray-frieren.ico');tek/assets","--add-data=$(Join-Path $repo 'tek/assets/tray-frieren.png');tek/assets","--add-data=$(Join-Path $lab 'assets/attack_6603_default.png');experiments/tef-next-mvp/assets")
+if ($bundledArg) { $pyinstallerArgs += $bundledArg }
+$pyinstallerArgs += @('--name','TEK-Next-Qt-Workbench','--hidden-import','windows_capture','--hidden-import','windows_capture.windows_capture','--distpath',$output,'--workpath',(Join-Path $build 'work'),'--specpath',$build,'--paths',$repo,'--paths',(Join-Path $lab 'tek_next'),'--paths',(Join-Path $lab 'tek_lab'),(Join-Path $lab 'tek_next/qt_workbench.py'))
+& $python -m PyInstaller @pyinstallerArgs
 if ($LASTEXITCODE -ne 0) { throw 'Qt 工作台构建失败。' }
 $exe=Join-Path $output 'TEK-Next-Qt-Workbench/TEK-Next-Qt-Workbench.exe'
 $cascSource=Join-Path $repo 'build/casc-console-v1.0.240'

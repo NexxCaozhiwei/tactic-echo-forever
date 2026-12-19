@@ -83,6 +83,63 @@ def write_file_id_list(path: Path, file_ids: list[int]) -> list[int]:
     return unique
 
 
+def _inherit_from_build_dirs(cache: Path, product: str, build_dirs: list[Path],
+                             inherited: dict[int, str]) -> None:
+    """从若干 build 目录回收真实 PNG 到当前 cache 的 objects。就地累加 inherited。"""
+    objects = cache / "objects"
+    for sibling in build_dirs:
+        if not sibling.is_dir() or sibling.resolve() == cache.resolve():
+            continue
+        sibling_index, status = read_resource_index_report(sibling, (product, sibling.name))
+        if status != "ok":
+            continue
+        sibling_objects = sibling / "objects"
+        for file_id, digest in sibling_index.items():
+            if file_id in inherited:
+                continue
+            source = sibling_objects / f"{digest}.png"
+            if not _valid_png(source):
+                continue
+            target = objects / f"{digest}.png"
+            try:
+                if not target.exists():
+                    objects.mkdir(parents=True, exist_ok=True)
+                    temporary = objects / f".inherit-{digest}.png"
+                    temporary.write_bytes(source.read_bytes())
+                    os.replace(temporary, target)
+                inherited[file_id] = digest
+            except OSError:
+                continue
+
+
+def inherit_hashes_from_sibling_builds(cache: Path, identity: tuple[str, str],
+                                       extra_sources: list[Path] | None = None) -> dict[int, str]:
+    """新 build 首次使用时，复用同产品其他 build（含随构建内置的图标包）已缓存的真实 PNG。
+
+    PNG 按内容 SHA256 去重存于 objects/<digest>.png；同一 FileDataID 的图标在不同
+    build 间内容常常相同，可直接把旧 PNG 复制进当前 build 的 objects 并复用其哈希，
+    使新 build 免于全量重新提取。只复制真实存在的 PNG，绝不伪造索引或把旧 build 当成
+    新 build；当前 build 已有可用索引时不继承。extra_sources 为内置图标包的 build 目录。
+    """
+    product, build = identity
+    if product != "wowf" or not cache.is_dir():
+        return {}
+    # 当前 build 已有可用索引时不做继承，避免覆盖本 build 的真实映射。
+    current, _ = read_resource_index_report(cache, identity)
+    if current:
+        return {}
+    base = cache.parent
+    siblings = [p for p in (sorted(base.iterdir()) if base.is_dir() else []) if p.is_dir()]
+    for extra in extra_sources or []:
+        if extra.is_dir():
+            siblings.extend(p for p in sorted(extra.iterdir()) if p.is_dir())
+    inherited: dict[int, str] = {}
+    _inherit_from_build_dirs(cache, product, siblings, inherited)
+    if inherited:
+        _write_resource_index(cache, identity, inherited)
+    return inherited
+
+
 def _valid_png(path: Path) -> bool:
     if not path.is_file() or path.stat().st_size < 32:
         return False

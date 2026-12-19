@@ -11,7 +11,21 @@ from PySide6.QtGui import QColor, QIcon, QImage, QImageReader, QPainter, QPixmap
 from asset_manifest import discover_probe_data, discover_probe_manifests, discover_spellbook_snapshots, read_manifest
 from blp_poc import convert_blp
 from diagnostics import SessionLog
-from .casc_resources import CascResourceService, cache_png_path, read_resource_index_report
+from .casc_resources import CascResourceService, cache_png_path, read_resource_index_report, inherit_hashes_from_sibling_builds
+
+# 自动攻击 6603 的实验自带默认图标（近战攻击）。固定显示，不随主手武器变化。
+DEFAULT_ATTACK_ICON_REL='experiments/tef-next-mvp/assets/attack_6603_default.png'
+# 随构建内置的图标包（build 子目录集合），程序启动时作为跨 build 继承源。
+BUNDLED_RESOURCE_CACHE_REL='bundled-resource-cache'
+
+def bundled_resource_cache_dir():
+    """返回内置图标包根目录；源码与 PyInstaller 冻结两种布局都能定位。"""
+    try:
+        from tek.app.app_paths import resource_path
+        path=resource_path(BUNDLED_RESOURCE_CACHE_REL)
+        return path if path.is_dir() else None
+    except (ImportError,OSError,TypeError,ValueError):
+        return None
 
 # wowdev 公共名称表：interface/glues/charactercreate/ui-charactercreate-classes.blp。
 CLASS_ATLAS_ID=131146
@@ -156,6 +170,16 @@ class AssetService(QObject):
         self.cache=self.base_cache/(identity[0]+'/'+identity[1] if identity and identity[1] else identity[0]+'/unverified' if identity else 'unverified')
         self.cache.mkdir(parents=True,exist_ok=True)
         self.file_hashes,self.resource_index_status=read_resource_index_report(self.cache,identity)
+        # 新 build 首次使用时，从同产品其他 build 复用内容相同的 PNG，避免每次升级全量重提取。
+        # 继承只复制真实存在的 PNG 并写入当前 build 索引；已有索引或索引损坏时不介入。
+        if self.resource_index_status=='missing' and identity and identity[0]=='wowf' and identity[1]:
+            bundled=bundled_resource_cache_dir()
+            extras=[bundled/'wowf'] if bundled and (bundled/'wowf').is_dir() else []
+            inherited=inherit_hashes_from_sibling_builds(self.cache,identity,extras)
+            if inherited:
+                self.file_hashes.update(inherited)
+                self.resource_index_status='ok'
+                self.resource_audit.write('resource_index_inherited',client=list(identity),entries=len(inherited))
         if self.resource_index_status=='ok': self._index_warned=False
         elif self.resource_index_status!='missing':
             # 索引存在但读不出（版本不符或内容损坏）时不静默：这是整批图标变成 ? 的根因。
@@ -387,8 +411,28 @@ class AssetService(QObject):
                 painter=QPainter(pix); painter.setPen(QColor('#738398')); painter.drawText(pix.rect(),0x84,'?'); painter.end()
                 QPixmapCache.insert(placeholder,pix)
         return QIcon(pix)
+    def default_attack_icon(self):
+        """实验自带的 6603 默认图标；源码与打包两种布局都能定位。"""
+        key='tefqt:default_attack:'+DEFAULT_ATTACK_ICON_REL
+        pix=QPixmapCache.find(key)
+        if pix is None:
+            try:
+                from tek.app.app_paths import resource_path
+                path=resource_path(DEFAULT_ATTACK_ICON_REL)
+                pix=QPixmap(str(path)) if path.is_file() else QPixmap()
+            except (ImportError,OSError,TypeError,ValueError):
+                pix=QPixmap()
+            if pix.isNull():
+                pix=QPixmap(32,32); pix.fill(QColor('#e5ebf2'))
+                painter=QPainter(pix); painter.setPen(QColor('#738398')); painter.drawText(pix.rect(),0x84,'?'); painter.end()
+            QPixmapCache.insert(key,pix)
+        return QIcon(pix)
     def icon(self,category,object_id,cdm_category=None,spell_id=None):
         kind='spell' if category=='macro' else category
+        # 自动攻击 6603 固定显示实验自带近战图标；HUD 与各列表统一走这里，
+        # 不再使用游戏实时主手武器图标或清单映射。
+        if kind=='spell' and object_id==6603:
+            return self.default_attack_icon()
         map_key=('cdm',cdm_category,object_id,spell_id) if kind=='cdm' else (kind,object_id)
         return self.icon_file(self.mapping.get(map_key))
     def class_icon(self,class_token):

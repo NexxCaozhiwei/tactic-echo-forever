@@ -2674,15 +2674,18 @@ def test_qt_priority_sends_stop_macro_then_followup_candidate(app,tmp_path):
     w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
 
 
-def test_qt_auto_attack_hud_uses_live_mainhand_icon(app,tmp_path):
+def test_qt_auto_attack_hud_always_uses_default_icon(app,tmp_path):
+    """6603 固定显示实验默认图标；实时主手图标无论新旧都不参与 HUD。"""
     import time
-    from PySide6.QtGui import QIcon,QPixmap,QColor
+    from PySide6.QtGui import QIcon
     class FakeAssets:
         def __init__(self): self.calls=[]
         def icon(self,category,object_id,*a,**k):
             self.calls.append(('icon',category,object_id)); return QIcon()
         def icon_file(self,file_id):
             self.calls.append(('icon_file',file_id)); return QIcon()
+        def default_attack_icon(self):
+            self.calls.append(('default_attack_icon',)); return QIcon()
         def class_icon(self,token): return QIcon()
         def close(self): return True
     w=Workbench(tmp_path,observe=False)
@@ -2694,51 +2697,50 @@ def test_qt_auto_attack_hud_uses_live_mainhand_icon(app,tmp_path):
     # 让推荐报告直接给出 6603 候选，隔离图标选择逻辑。
     w._hud_recommendation_report=lambda f,now:{'status':'CANDIDATE','candidate':{'spellID':6603},'rows':[]}
     w.sync_hud()
-    assert ('icon_file',135999) in w.assets.calls
+    assert ('default_attack_icon',) in w.assets.calls
+    assert not any(c[0]=='icon_file' for c in w.assets.calls)
     assert not any(c[0]=='icon' and c[1]=='spell' and c[2]==6603 for c in w.assets.calls)
 
-    # 未知图标或过期帧都不得用实时图标替换。
+    # 未知图标、过期帧也不改变固定默认图标的行为。
     w.assets.calls.clear()
     fields['自动攻击图标']['质量']='UNKNOWN'
     w.sync_hud()
+    assert ('default_attack_icon',) in w.assets.calls
     assert not any(c[0]=='icon_file' for c in w.assets.calls)
     w.assets.calls.clear()
     w.observation_status='INVALID'
     fields['自动攻击图标']['质量']='PUBLIC'
     w.sync_hud()
+    # 过期帧不产生候选，走职业图标分支，仍不读取实时武器图标。
     assert not any(c[0]=='icon_file' for c in w.assets.calls)
+    assert not any(c[0]=='default_attack_icon' for c in w.assets.calls)
     w.close()
 
-def test_qt_auto_attack_live_icon_registers_and_falls_back_when_uncached(app,tmp_path):
-    """实时主手图标应登记以便后续同步；未缓存时先用清单映射兜底，避免长期 ?。"""
+def test_qt_auto_attack_no_longer_registers_live_icon(app,tmp_path):
+    """6603 不再登记实时主手图标：固定默认图标无需同步武器图标。"""
     import time
     from PySide6.QtGui import QIcon
     class FakeAssets:
-        def __init__(self): self.calls=[]; self.cached=set(); self.noted=[]
+        def __init__(self): self.calls=[]; self.noted=[]
         def icon(self,category,object_id,*a,**k):
             self.calls.append(('icon',category,object_id)); return QIcon()
         def icon_file(self,file_id):
             self.calls.append(('icon_file',file_id)); return QIcon()
+        def default_attack_icon(self):
+            self.calls.append(('default_attack_icon',)); return QIcon()
         def class_icon(self,token): return QIcon()
-        def has_icon(self,file_id): return file_id in self.cached
         def note_live_icon(self,file_id): self.noted.append(file_id)
         def close(self): return True
     w=Workbench(tmp_path,observe=False)
     w.assets=FakeAssets()
     w.observation_status='VALID'
-    fields={'观察帧时间':time.monotonic(),'自动攻击图标':
+    w.latest_fields={'观察帧时间':time.monotonic(),'自动攻击图标':
         {'质量':'PUBLIC','图标ID':135999,'物品ID':17237}}
-    w.latest_fields=fields
     w._hud_recommendation_report=lambda f,now:{'status':'CANDIDATE','candidate':{'spellID':6603},'rows':[]}
-    # 未缓存：登记 + 回退到清单映射。
     w.sync_hud()
-    assert w.assets.noted==[135999]
-    assert ('icon_file',135999) not in w.assets.calls
-    assert any(c[0]=='icon' and c[1]=='spell' and c[2]==6603 for c in w.assets.calls)
-    # 缓存后：直接用实时图标。
-    w.assets.calls.clear(); w.assets.cached.add(135999)
-    w.sync_hud()
-    assert ('icon_file',135999) in w.assets.calls
+    assert w.assets.noted==[]
+    assert ('default_attack_icon',) in w.assets.calls
+    assert not any(c[0]=='icon_file' for c in w.assets.calls)
     w.close()
 
 def test_qt_hud_no_recommendation_uses_last_known_class_icon_when_frame_is_stale(app,tmp_path):
