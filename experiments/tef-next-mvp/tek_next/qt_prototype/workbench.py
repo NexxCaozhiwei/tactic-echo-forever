@@ -1287,6 +1287,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
         for key in CLASSES.values(): self.class_box.addItem(key,key)
         self.class_box.currentIndexChanged.connect(self.change_class); lv.addWidget(self.class_box)
         lv.addWidget(QLabel('方案')); self.plan_model=QStandardItemModel(self); self.plan_tree=QTreeView(); self.plan_tree.setModel(self.plan_model); self.plan_tree.setHeaderHidden(True); self.plan_tree.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        # 方案树是平铺列表（所有方案都挂在根下、无子层级）：取消默认 20px 缩进与展开箭头占位，
+        # 让状态符号与方案名贴左顶格，与技能库/技能表一致，不浪费窄侧栏的横向空间。
+        self.plan_tree.setIndentation(0); self.plan_tree.setRootIsDecorated(False)
         self.plan_tree.selectionModel().currentChanged.connect(self.select_plan); lv.addWidget(self.plan_tree,2)
         lv.addWidget(QLabel('技能与资源库')); self.library_source=QComboBox()
         for label,value in (('全部','全部'),('本角色法术书','spellbook'),('动作栏技能','actionbar_spell'),('宏','macro'),('物品','item'),('光环观察配置','aura'),('CDM 目录','cdm'),('方案引用','plan')): self.library_source.addItem(label,value)

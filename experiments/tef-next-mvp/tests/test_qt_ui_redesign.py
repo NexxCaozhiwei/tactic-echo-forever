@@ -87,6 +87,17 @@ def test_library_list_is_read_only_but_double_click_still_adds(app, tmp_path):
     w.close()
 
 
+def test_plan_tree_is_flat_and_flush_left(app, tmp_path):
+    """方案树是平铺列表：须顶格（缩进0）、不预留展开箭头位，避免窄侧栏横向浪费。"""
+    w = Workbench(tmp_path, observe=False)
+    assert w.plan_tree.indentation() == 0
+    assert w.plan_tree.rootIsDecorated() is False
+    # 技能表/技能库的既有顶格语义不被本改动影响
+    assert w.rows.indentation() == 0
+    assert w.library.indentation() == 0
+    w.close()
+
+
 def test_group_rows_show_hierarchy_without_indent(app, tmp_path):
     """技能表顶格（缩进0）时，技能组父项/子步骤须靠文本标识而非缩进表达层级。"""
     w = Workbench(tmp_path, observe=False)
