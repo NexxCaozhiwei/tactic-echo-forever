@@ -1,12 +1,13 @@
 """常用策略条件原位编辑；不转换未知或旧版字段。"""
 import copy
-from PySide6.QtWidgets import QComboBox, QFormLayout, QLabel, QLineEdit, QWidget
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QLineEdit, QToolButton, QVBoxLayout, QWidget
 from PySide6.QtCore import Qt, QTimer
 from shiboken6 import isValid
 from strategy_validation import clean_condition
 from condition_capabilities import CONDITION_CAPABILITIES, kind_status, validate_editor_identity
 from .condition_dialog import (KINDS, NUMERIC, GROUPS, CDM_CATEGORIES, CDM_CATEGORY_NAMES,
     normalize_cdm_entries, cdm_identity_candidates)
+from .theme import PRIMARY_DARK, TEXT_MUTED, DANGER
 
 EDITABLE={'kind','value','min','max','spellID','cdmSpellID','cooldownID','cdmCategory','target','radius','control'}
 
@@ -15,19 +16,22 @@ class InlineCondition(QWidget):
         super().__init__(parent); self.condition=copy.deepcopy(condition); self.commit=commit; self.controls={}
         self.mode=mode; self.class_token=class_token; self.parent_spell_id=parent_spell_id
         self.cdm_entries=normalize_cdm_entries(cdm_entries); self.selected_cdm_entry=None; self.cdm_identity_edited=False
-        form=QFormLayout(self)
-        # 条件编辑区原先按默认行高紧贴，长说明和下拉被挤成一条；这里把标签、
-        # 字段和说明组织成适合右侧留白的可读表单，不改动条件本身的结构与提交时机。
-        form.setContentsMargins(8,6,8,6)
-        form.setSpacing(8)
-        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight|Qt.AlignmentFlag.AlignVCenter)
-        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
-        self.setStyleSheet('QLineEdit, QComboBox { min-height: 30px; font-size: 10pt; padding: 5px 7px; }'
-                           'QLabel { font-size: 9pt; }')
+        # 窄侧栏改用「标签在上、控件在下」的字段块；最小／最大值同行并排。
+        # 不再用右对齐长标签把输入框挤到远端。self.labels 记录控件到（标签, 块）的
+        # 映射供显隐联动；self.controls 仍按原键供提交逻辑读取，外部属性名保持不变。
+        root=QVBoxLayout(self)
+        root.setContentsMargins(10,8,10,8); root.setSpacing(8)
+        self.root=root; self.labels={}
+        self.setStyleSheet(
+            'QWidget#fieldBlock { background: transparent; }'
+            'QLabel#fieldLabel { font-size: 9pt; color: %s; }' % TEXT_MUTED +
+            'QLineEdit, QComboBox { min-height: 28px; font-size: 10pt; padding: 4px 7px; }'
+            'QLabel#inlineError { font-size: 9pt; color: %s; }' % DANGER +
+            'QToolButton#sourceToggle { border: none; background: transparent; color: %s; font-size: 9pt; padding: 0; }' % PRIMARY_DARK)
         kind=condition.get('kind') if isinstance(condition,dict) else None
         if kind not in KINDS or set(condition)-EDITABLE:
-            form.addRow(QLabel('旧版或未知条件只读保留，可在原工作台查看。')); return
-        self.form=form; self.current_kind=kind; self._loading=True
+            root.addWidget(QLabel('旧版或未知条件只读保留，可在原工作台查看。')); return
+        self.current_kind=kind; self._loading=True
         self.kind=QComboBox()
         groups=dict(GROUPS)
         if not CONDITION_CAPABILITIES[kind]['creatable']: groups['旧配置兼容']=(kind,)
@@ -39,35 +43,46 @@ class InlineCondition(QWidget):
                 self.kind.setItemData(index,'数据来源：%s。状态：%s。%s' % (capability['source'],status,reason),Qt.ItemDataRole.ToolTipRole)
                 if not capability['creatable'] or status in ('CLASS_UNKNOWN','NOT_APPLICABLE','UNAVAILABLE_IN_MODE','UNSUPPORTED','LEGACY'):
                     self.kind.model().item(index).setEnabled(False)
-        self.kind.setCurrentIndex(self.kind.findData(kind)); form.addRow('条件类型',self.kind)
-        self.value=self._choice(form,'value','状态',[('是 / 活动',True),('否 / 非活动',False)])
-        self.minimum=self._line(form,'min','最小值','不限')
-        self.maximum=self._line(form,'max','最大值','不限')
+        self.kind.setCurrentIndex(self.kind.findData(kind)); self._add_field('条件类型',self.kind)
+        self.value=self._choice('value','状态',[('是 / 活动',True),('否 / 非活动',False)])
+        # 最小／最大值是同一数值区间，同行并排、等宽，标签在各自输入框上方。
+        self.minimum=self._make_line('min','不限')
+        self.maximum=self._make_line('max','不限')
+        self._add_range('层数范围（下限～上限，含边界）',self.minimum,self.maximum)
         radius_options=list(CONDITION_CAPABILITIES['nearbyEnemies']['radius_options'])
         if condition.get('kind')=='nearbyEnemies' and condition.get('radius')==40: radius_options.append(40)
-        self.radius=self._choice(form,'radius','范围',[(str(n)+' 码',n) for n in radius_options])
+        self.radius=self._choice('radius','范围',[(str(n)+' 码',n) for n in radius_options])
         if condition.get('kind')=='nearbyEnemies' and condition.get('radius')==40:
             self.radius.setItemText(self.radius.findData(40),'40 码（旧配置保留；缺少观察数据）')
             self.radius.model().item(self.radius.findData(40)).setEnabled(False)
-        self.target=self._choice(form,'target','目标',[('敌对','enemy'),('友方','friendly'),('自身','self'),('无目标','none'),('中立','neutral')])
-        self.control=self._choice(form,'control','失控类型',[('任意','any'),('昏迷','stun'),('恐惧','fear'),('迷惑','confuse')])
-        self.identity=self._line(form,'spellID','观察 SpellID（非派发技能）','精确光环或兼容观察身份')
-        self.cdm_identity=self._line(form,'cdmSpellID','CDM 提示框里的 SpellID','输入游戏 CDM 提示框显示的 SpellID')
+        self.target=self._choice('target','目标',[('敌对','enemy'),('友方','friendly'),('自身','self'),('无目标','none'),('中立','neutral')])
+        self.control=self._choice('control','失控类型',[('任意','any'),('昏迷','stun'),('恐惧','fear'),('迷惑','confuse')])
+        self.identity=self._line('spellID','观察 SpellID（非派发技能）','精确光环或兼容观察身份')
+        self.cdm_identity=self._line('cdmSpellID','CDM 提示框里的 SpellID','输入游戏 CDM 提示框显示的 SpellID')
         self.cdm_identity.textEdited.connect(lambda _text: setattr(self,'cdm_identity_edited',True))
         self.cdm_choice=QComboBox(); self.cdm_choice.addItem('从当前 AP 的 CDM 观察项选择…',None)
-        self.cdm_choice.activated.connect(self._select_cdm_entry); form.addRow('选择当前 CDM 项',self.cdm_choice)
-        self.cooldown_id=self._line(form,'cooldownID','CDM 冷却 ID（内部）','自动匹配')
-        self.cdm_category=self._choice(form,'cdmCategory','CDM 分类',CDM_CATEGORIES)
+        self.cdm_choice.activated.connect(self._select_cdm_entry); self._add_field('选择当前 CDM 项',self.cdm_choice)
+        self.cooldown_id=self._line('cooldownID','CDM 冷却 ID（内部）','自动匹配')
+        self.cdm_category=self._choice('cdmCategory','CDM 分类',CDM_CATEGORIES)
         for key,widget in (('value',self.value),('min',self.minimum),('max',self.maximum),('radius',self.radius),('target',self.target),('control',self.control),('spellID',self.identity),('cdmSpellID',self.cdm_identity),('cooldownID',self.cooldown_id),('cdmCategory',self.cdm_category)):
             source_key='min' if key=='min' else 'max' if key=='max' else key
             if isinstance(widget,QLineEdit):
                 if condition.get(source_key) is not None: widget.setText(str(condition[source_key]))
             elif condition.get(source_key) is not None:
                 index=widget.findData(condition[source_key]); widget.setCurrentIndex(index if index>=0 else -1)
-        self.message=QLabel(''); self.message.setWordWrap(True); self.message.setMinimumHeight(48); form.addRow(self.message)
+        # 校验错误紧邻字段常驻；长来源说明折叠，默认收起，不再常驻挤占表单空间。
+        self.message=QLabel(''); self.message.setObjectName('inlineError'); self.message.setWordWrap(True)
+        self.root.addWidget(self.message)
+        self.source_toggle=QToolButton(); self.source_toggle.setObjectName('sourceToggle')
+        self.source_toggle.setCheckable(True); self.source_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.source_toggle.setArrowType(Qt.ArrowType.RightArrow); self.source_toggle.setText('数据来源与限制')
+        self.source_toggled=False
+        self.source_toggle.toggled.connect(self._toggle_source); self.root.addWidget(self.source_toggle)
+        self.source_note=QLabel(''); self.source_note.setWordWrap(True); self.source_note.setObjectName('fieldLabel')
+        self.source_note.setVisible(False); self.root.addWidget(self.source_note)
         if kind=='auraPresence':
             status,reason=kind_status(kind,mode,class_token)
-            self.message.setText('数据来源：TEFN NATIVE_VISUAL／OBSERVATION_ONLY；状态：%s。不填层数＝存在性；填最小／最大层数＝按同 ID 连续阈值 1..N 聚合的层数判断。%s' % (status,reason))
+            self.source_note.setText('数据来源：TEFN NATIVE_VISUAL／OBSERVATION_ONLY；状态：%s。不填层数＝存在性；填最小／最大层数＝按同 ID 连续阈值 1..N 聚合的层数判断。%s' % (status,reason))
         elif kind in ('cdmBuff','cdmCooldown'):
             self._update_capability_message(kind)
         else:
@@ -76,14 +91,47 @@ class InlineCondition(QWidget):
         self._loading=False
         self._show_fields(kind)
 
-    def _line(self,form,key,title,placeholder):
+    def _add_field(self,title,control):
+        """标签在上、控件在下的字段块；返回块容器供显隐联动。"""
+        block=QWidget(); block.setObjectName('fieldBlock')
+        box=QVBoxLayout(block); box.setContentsMargins(0,0,0,0); box.setSpacing(3)
+        label=QLabel(title); label.setObjectName('fieldLabel'); label.setWordWrap(True)
+        box.addWidget(label); box.addWidget(control)
+        self.root.addWidget(block); self.labels[control]=(label,block)
+        return block
+
+    def _add_range(self,title,minimum,maximum):
+        """数值上下限同行并排、等宽；外层保留一个总标签。"""
+        block=QWidget(); block.setObjectName('fieldBlock')
+        box=QVBoxLayout(block); box.setContentsMargins(0,0,0,0); box.setSpacing(3)
+        caption=QLabel(title); caption.setObjectName('fieldLabel'); box.addWidget(caption)
+        row=QWidget(); cells=QHBoxLayout(row); cells.setContentsMargins(0,0,0,0); cells.setSpacing(8)
+        for control,label_text in ((minimum,'最小值'),(maximum,'最大值')):
+            cell=QWidget(); cell_box=QVBoxLayout(cell); cell_box.setContentsMargins(0,0,0,0); cell_box.setSpacing(2)
+            lab=QLabel(label_text); lab.setObjectName('fieldLabel')
+            cell_box.addWidget(lab); cell_box.addWidget(control); cells.addWidget(cell)
+        box.addWidget(row); self.root.addWidget(block)
+        self.range_block=block
+        return block
+
+    def _line(self,key,title,placeholder):
         control=QLineEdit(); control.setPlaceholderText(placeholder)
         # editingFinished 在 QLineEdit::focusOutEvent 内同步发出。原连接在槽中调用
         # commit → refresh_rows → QScrollArea.setWidget 同步销毁本编辑器，使
         # focusOutEvent 返回后继续访问已释放控件（0xc0000005）。改为排入事件循环，
         # 让焦点事件完整退出后再提交；isValid 守卫避免延迟回调命中已销毁控件。
         control.editingFinished.connect(self._queue_apply)
-        self.controls[key]=control; form.addRow(title,control); return control
+        self.controls[key]=control; self._add_field(title,control); return control
+
+    def _make_line(self,key,placeholder):
+        control=QLineEdit(); control.setPlaceholderText(placeholder)
+        control.editingFinished.connect(self._queue_apply)
+        self.controls[key]=control; return control
+
+    def _toggle_source(self,checked):
+        self.source_toggled=checked
+        self.source_toggle.setArrowType(Qt.ArrowType.DownArrow if checked else Qt.ArrowType.RightArrow)
+        self.source_note.setVisible(checked)
 
     def _queue_apply(self):
         if isValid(self): QTimer.singleShot(0,self._apply_when_valid)
@@ -98,15 +146,20 @@ class InlineCondition(QWidget):
         legacy_id=kind in ('auraPresence','learned','succeeded','cdmStacks')
         # auraPresence 双模：状态下拉与 min/max 同显，按是否填写层数择一。
         value_visible=(kind not in NUMERIC or kind=='auraPresence') and kind!='targetType'
-        visible={self.value:value_visible,self.minimum:numeric,self.maximum:numeric,
+        visible={self.value:value_visible,
             self.radius:kind=='nearbyEnemies',self.target:kind=='targetType',
             self.control:kind=='lossOfControl',self.identity:legacy_id,
             self.cdm_identity:is_cdm,self.cdm_choice:is_cdm,
             self.cooldown_id:False,self.cdm_category:False}
         if is_cdm: self._refresh_cdm_choices(kind)
+        # 块与控件同步显隐：apply() 以控件 isHidden() 判定跳过字段，
+        # 而 isHidden() 只看控件自身是否被显式隐藏，不看祖先，故两者都要设置。
+        self.range_block.setVisible(numeric)
+        self.minimum.setVisible(numeric); self.maximum.setVisible(numeric)
         for widget,show in visible.items():
-            widget.setVisible(show); label=self.form.labelForField(widget)
-            if label: label.setVisible(show)
+            block=self.labels.get(widget)
+            if block and block[1]: block[1].setVisible(show)
+            widget.setVisible(show)
 
     def _kind_changed(self,index):
         kind=self.kind.currentData()
@@ -118,9 +171,9 @@ class InlineCondition(QWidget):
             self._update_capability_message(kind)
         self._show_fields(kind)
     def _update_capability_message(self,kind):
-        if not hasattr(self,'message'): return
+        if not hasattr(self,'source_note'): return
         capability=CONDITION_CAPABILITIES.get(kind)
-        if not capability: self.message.setText('未知条件只保留原配置，当前不能求值。'); return
+        if not capability: self.source_note.setText('未知条件只保留原配置，当前不能求值。'); return
         status,reason=kind_status(kind,self.mode,self.class_token)
         text='数据来源：%s。状态：%s。%s' % (capability['source'],status,reason)
         if kind in ('cdmBuff','cdmCooldown'):
@@ -134,7 +187,7 @@ class InlineCondition(QWidget):
             text+=' '+dependency+' 原生视觉仍保留 NATIVE_VISUAL 来源和质量。'
         elif kind=='nearbyEnemies':
             text+='可创建半径：'+ '、'.join(str(value) for value in capability['radius_options'])+' 码。'
-        self.message.setText(text)
+        self.source_note.setText(text)
     def _refresh_cdm_choices(self,kind):
         allowed=(2,3) if kind=='cdmBuff' else (0,1)
         selected=self.selected_cdm_entry
@@ -154,10 +207,10 @@ class InlineCondition(QWidget):
         if not isinstance(entry,dict): return
         self.selected_cdm_entry=entry; self.cdm_identity_edited=True
         self.cdm_identity.setText(str(entry['spellID'])); self.apply()
-    def _choice(self,form,key,title,options):
+    def _choice(self,key,title,options):
         control=QComboBox()
         for label,value in options: control.addItem(label,value)
-        control.setCurrentIndex(-1); control.activated.connect(self.apply); self.controls[key]=control; form.addRow(title,control); return control
+        control.setCurrentIndex(-1); control.activated.connect(self.apply); self.controls[key]=control; self._add_field(title,control); return control
     def apply(self,*args):
         candidate=copy.deepcopy(self.condition) if self.current_kind==self.condition.get('kind') else {'kind':self.current_kind}
         try:

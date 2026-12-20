@@ -52,9 +52,15 @@ QPushButton#danger:hover {{ background: {DANGER_LIGHT}; border-color: {DANGER}; 
 /* 危险操作的描边变体：用于工具条中与描边按钮并排的清空/删除，保持对齐与一致边界 */
 QPushButton#danger-outline {{ background: #ffffff; border: 1px solid {DANGER}; color: {DANGER}; }}
 QPushButton#danger-outline:hover {{ background: {DANGER_LIGHT}; border-color: {DANGER}; }}
+/* 派发按钮三态色块：蓝=派发待命（可点启动）、绿=正在派发（checked，可点暂停）、
+   琥珀=派发暂停（未就绪）。颜色与文字/图标共同表达，颜色不单独承载状态。 */
 QPushButton#dispatchToggle {{ background: {PRIMARY}; border-color: {PRIMARY}; color: white; font-weight: 700; min-width: 150px; min-height: 24px; }}
+QPushButton#dispatchToggle[dispatchState="paused"] {{ background: {WARNING}; border-color: {WARNING}; color: white; }}
 QPushButton#dispatchToggle:checked {{ background: {SUCCESS}; border-color: {SUCCESS}; color: white; }}
 QPushButton#dispatchToggle:disabled {{ background: #edf0f4; border-color: {BORDER}; color: {UNKNOWN}; }}
+/* 未就绪的“派发暂停”态仍禁用（门禁不放宽），但保留琥珀色区别于 stop 模式的中性灰；
+   原因在 tooltip 与状态行给出，颜色不单独承载状态。 */
+QPushButton#dispatchToggle[dispatchState="paused"]:disabled {{ background: {WARNING}; border-color: {WARNING_BORDER}; color: white; }}
 
 /* 输入与列表：焦点用主色描边，取代系统默认焦点框 */
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QTreeView, QListView, QTableView {{ background: #ffffff; border: 1px solid {BORDER}; border-radius: 4px; padding: 4px; min-height: 24px; selection-background-color: {PRIMARY_LIGHT}; selection-color: {PRIMARY_DARK}; }}

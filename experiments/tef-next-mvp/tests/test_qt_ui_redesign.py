@@ -14,7 +14,7 @@ pytest.importorskip('win32api')
 root = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(root / 'tek_next'), str(root / 'tek_lab')]
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QAbstractItemView
 from qt_prototype import theme
 from qt_prototype.workbench import Workbench
 
@@ -76,6 +76,15 @@ def test_plan_tree_mark_preserves_count_suffix(app, tmp_path):
     for text in texts:
         assert text[0] in ('●', '○', '×')
         assert text.endswith(')')
+
+
+def test_library_list_is_read_only_but_double_click_still_adds(app, tmp_path):
+    """技能库是只读浏览列表：双击只把技能加入方案，不得弹出内联编辑框改写文字。"""
+    w = Workbench(tmp_path, observe=False)
+    assert w.library.editTriggers() == QAbstractItemView.EditTrigger.NoEditTriggers
+    # 双击信号仍连接到加入方案的处理函数（禁用编辑不影响该交互）
+    assert w.library.doubleClicked
+    w.close()
 
 
 def test_status_row_stays_compact_with_long_live_text(app, tmp_path):

@@ -327,12 +327,14 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.dispatch_toggle.blockSignals(True)
         self.dispatch_toggle.setChecked(active)
         if maintenance_active:
-            label='停止增益维护'
+            # 派发按钮统一表达三种运行状态：正在派发 / 派发待命 / 派发暂停；具体
+            # 方案类型与暂停原因放在 tooltip 与状态行，按钮只承载状态色块与状态文案。
+            label='正在派发'
             waiting_receipt=self.maintenance_run.phase=='LOCKED' and self.maintenance_input_sent
             short_state='运行中：持续增益维护'+('（等待精确施法回执）' if waiting_receipt else '')
-            tooltip='停止后不再发起新尝试；在途尝试仍等待精确回执，未决持久锁不会自动解除。'
+            tooltip='点击暂停持续增益维护；停止后不再发起新尝试，在途尝试仍等待精确回执，未决持久锁不会自动解除。'
         elif priority_active:
-            label='暂停派发'
+            label='正在派发'
             kind='列表循环' if self.dispatch_kind=='sequence' else '优先级推荐'
             detail=self.sequence_status.text() if self.dispatch_kind=='sequence' else self.priority_status.text()
             prefix='列表循环派发：' if self.dispatch_kind=='sequence' else '优先级派发：'
@@ -346,23 +348,23 @@ class Workbench(ProjectTransferActions,QMainWindow):
             label='增益维护已停止'; short_state='上次尝试已锁定；需要核查后再启动'
             tooltip='未确认回执不会自动重发。只有确认输入函数未调用时，才能人工重新启动；调用后结果未知必须先检查日志并核查解除。'
         elif selected_kind=='增益与紧急':
-            label='启动持续增益维护' if ready else '增益维护不可启动'
+            label='派发待命' if ready else '派发暂停，点击启动'
             short_state='增益与紧急：'+('可启动' if ready else reason)
-            tooltip='手动启动持续评估；候选按列表顺序逐项复核，且每次输入都需精确施法回执。'
+            tooltip='点击启动持续增益维护；候选按列表顺序逐项复核，且每次输入都需精确施法回执。'+('' if ready else ' '+reason)
         elif selected_kind=='列表循环':
             resume=(self.sequence_paused_config is not None and self.selected and
                 self.sequence_paused_config[:3]==(self.selected[1].split(':')[0],self.selected[2],self.selected[3]))
-            label=('继续列表循环' if resume else '启动列表循环派发') if ready else '列表循环不可启动'
+            label='派发待命' if ready else '派发暂停，点击启动'
             short_state='列表循环：'+('可启动' if ready else reason)
-            tooltip=('继续同一已保存方案并保留列表进度。' if resume else '启动当前选中的已保存列表循环方案。')+('' if ready else ' '+reason)
+            tooltip=('点击继续同一已保存方案并保留列表进度。' if resume else '点击启动当前选中的已保存列表循环方案。')+('' if ready else ' '+reason)
         elif selected_kind=='优先级推荐':
             resume=(self.priority_paused_config is not None and self.selected and
                 self.priority_paused_config==(self.selected[1].split(':')[0],self.selected[2],self.selected[3]))
-            label=('继续优先级派发' if resume else '启动优先级派发') if ready else 'APL 派发不可启动'
+            label='派发待命' if ready else '派发暂停，点击启动'
             short_state='APL 优先级：'+('可启动' if ready else reason)
-            tooltip=('继续同一已保存方案并保留策略历史。' if resume else '启动当前选中的已保存优先级方案。')+('' if ready else ' '+reason)
+            tooltip=('点击继续同一已保存方案并保留策略历史。' if resume else '点击启动当前选中的已保存优先级方案。')+('' if ready else ' '+reason)
         else:
-            label='先选择可派发方案'; short_state='请选择增益与紧急、APL 或列表循环方案'
+            label='派发暂停，点击启动'; short_state='请选择增益与紧急、APL 或列表循环方案'
             tooltip=reason
         if not mode_ok:
             label='停止模式' if self.dispatch_mode=='stop' else mode_reason
@@ -371,6 +373,11 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.dispatch_toggle.setText(label)
         self.dispatch_toggle.setToolTip(tooltip)
         self.dispatch_toggle.setEnabled(mode_ok and (active or ready))
+        # 色块三态：绿=正在派发(checked)、蓝=派发待命(可点击)、琥珀=派发暂停(未就绪)。
+        # 用动态属性驱动 QSS，disabled 时不覆盖 stop/半自动模式的禁用灰。
+        toggle_state='dispatch' if active else ('standby' if ready and mode_ok else 'paused')
+        self.dispatch_toggle.setProperty('dispatchState',toggle_state)
+        self.dispatch_toggle.style().unpolish(self.dispatch_toggle); self.dispatch_toggle.style().polish(self.dispatch_toggle)
         self.dispatch_state.setText('工作台：'+short_state)
         gate=self._dispatch_game_gate()
         if hasattr(self,'dispatch_readiness'):
@@ -1283,14 +1290,20 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.plan_tree.selectionModel().currentChanged.connect(self.select_plan); lv.addWidget(self.plan_tree,2)
         lv.addWidget(QLabel('技能与资源库')); self.library_source=QComboBox()
         for label,value in (('全部','全部'),('本角色法术书','spellbook'),('动作栏技能','actionbar_spell'),('宏','macro'),('物品','item'),('光环观察配置','aura'),('CDM 目录','cdm'),('方案引用','plan')): self.library_source.addItem(label,value)
+        # 默认展示动作栏技能；在连接信号前设置，避免初始化时对空模型触发刷新。
+        self.library_source.setCurrentIndex(self.library_source.findData('actionbar_spell'))
         self.library_source.currentIndexChanged.connect(lambda _index:self.refresh_library()); lv.addWidget(self.library_source)
         self.library_status=QLabel('法术书快照：未同步（重载游戏后可同步）'); self.library_status.setWordWrap(True); lv.addWidget(self.library_status)
         self.search=QLineEdit(); self.search.setPlaceholderText('搜索名称或精确 ID'); lv.addWidget(self.search)
         self.library_model=QStandardItemModel(self); self.proxy=QSortFilterProxyModel(self); self.proxy.setSourceModel(self.library_model); self.proxy.setFilterCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive); self.search.textChanged.connect(self.proxy.setFilterFixedString)
-        self.library=QTreeView(); self.library.setHeaderHidden(True); self.library.setModel(self.proxy); self.library.doubleClicked.connect(self.add_library_skill); lv.addWidget(self.library,2); split.addWidget(left)
+        self.library=QTreeView(); self.library.setHeaderHidden(True); self.library.setModel(self.proxy); self.library.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers); self.library.doubleClicked.connect(self.add_library_skill)
+        # 技能库是平铺列表：取消首列缩进与展开箭头占位，让图标和名称顶格对齐。
+        self.library.setIndentation(0); self.library.setRootIsDecorated(False); lv.addWidget(self.library,2); split.addWidget(left)
         middle=QWidget(); mv=QVBoxLayout(middle); self.plan_title=QLabel('请选择方案'); self.plan_title.setObjectName('section'); mv.addWidget(self.plan_title)
         self.row_model=QStandardItemModel(self); self.row_model.setHorizontalHeaderLabels(['技能 / 技能组','按键','状态','策略'])
-        self.rows=DragTree(self.reorder_path); self.rows.setModel(self.row_model); self.rows.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers); self.rows.selectionModel().currentChanged.connect(self.select_row); mv.addWidget(self.rows)
+        self.rows=DragTree(self.reorder_path); self.rows.setModel(self.row_model); self.rows.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers); self.rows.selectionModel().currentChanged.connect(self.select_row)
+        # 技能表首列顶格：取消缩进（技能组仍保留展开箭头体现层级）；双击状态列切换启用/停用。
+        self.rows.setIndentation(0); self.rows.doubleClicked.connect(self.toggle_row_enabled); mv.addWidget(self.rows)
         self.shortcuts=[]
         for sequence,callback in (('Ctrl+D',self.copy_row),('Delete',self.delete_row)):
             shortcut=QShortcut(QKeySequence(sequence),self.rows); shortcut.setContext(Qt.ShortcutContext.WidgetShortcut); shortcut.activated.connect(callback); self.shortcuts.append(shortcut)
@@ -1359,13 +1372,22 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.qualification_diagnostic=QLabel('默认技能资格：请选择技能'); self.qualification_diagnostic.setWordWrap(True); diagnostic_layout.addWidget(self.qualification_diagnostic)
         self.strategy_preview=QLabel('策略条件预览：等待公开观察'); self.strategy_preview.setWordWrap(True); diagnostic_layout.addWidget(self.strategy_preview)
         self.diagnostic_area.setVisible(False); rv.addWidget(self.diagnostic_area)
-        strategy_title=QLabel('策略条件列表'); strategy_title.setObjectName('section'); rv.addWidget(strategy_title)
-        strategy_hint=QLabel('选中左侧技能后在此添加／编辑条件；空白表示尚未添加条件。'); strategy_hint.setObjectName('muted'); strategy_hint.setWordWrap(True); rv.addWidget(strategy_hint)
-        self.strategy_model=QStandardItemModel(self); self.strategy_tree=QTreeView(); self.strategy_tree.setModel(self.strategy_model); self.strategy_tree.setHeaderHidden(True); self.strategy_tree.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers); self.strategy_tree.setMinimumHeight(150); rv.addWidget(self.strategy_tree)
-        # 条件编辑区利用右侧底部留白展开：控件和长说明不再被 220px 的滚动窗压扁。
-        self.inline_area=QScrollArea(); self.inline_area.setWidgetResizable(True)
+        # 策略区分两张卡片：上卡是只读的条件结构，下卡是所选条件的可编辑表单。
+        # 列表与详情明确分隔，避免树和表单垂直堆叠造成的大片空白与对齐混淆。
+        structure_card=QFrame(); structure_card.setObjectName('panel')
+        structure_layout=QVBoxLayout(structure_card); structure_layout.setContentsMargins(10,8,10,8); structure_layout.setSpacing(4)
+        strategy_title=QLabel('策略条件列表'); strategy_title.setObjectName('section'); structure_layout.addWidget(strategy_title)
+        strategy_hint=QLabel('所有“使用”组均需满足，组内条件全部满足才生效；选中条件在下方编辑；尚未添加条件时此树留空。'); strategy_hint.setObjectName('muted'); strategy_hint.setWordWrap(True); structure_layout.addWidget(strategy_hint)
+        self.strategy_model=QStandardItemModel(self); self.strategy_tree=QTreeView(); self.strategy_tree.setModel(self.strategy_model); self.strategy_tree.setHeaderHidden(True); self.strategy_tree.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers); self.strategy_tree.setMinimumHeight(110); self.strategy_tree.setMaximumHeight(190); structure_layout.addWidget(self.strategy_tree)
+        rv.addWidget(structure_card)
+        edit_card=QFrame(); edit_card.setObjectName('panel')
+        edit_layout=QVBoxLayout(edit_card); edit_layout.setContentsMargins(0,0,0,0); edit_layout.setSpacing(0)
+        edit_header=QLabel('编辑所选条件'); edit_header.setObjectName('section'); edit_header.setContentsMargins(10,8,10,4); edit_layout.addWidget(edit_header)
+        # 编辑区沿用底部留白：控件标签在上、输入框占满卡片宽度，长来源说明折叠收起。
+        self.inline_area=QScrollArea(); self.inline_area.setWidgetResizable(True); self.inline_area.setFrameShape(QScrollArea.Shape.NoFrame)
         self.inline_area.setMinimumHeight(260); self.inline_area.setMaximumHeight(380)
-        self.inline_area.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Expanding); rv.addWidget(self.inline_area,1)
+        self.inline_area.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Expanding); edit_layout.addWidget(self.inline_area,1)
+        rv.addWidget(edit_card,1)
         self.strategy_tree.selectionModel().currentChanged.connect(self.select_condition)
         right.setWidget(inspector)
         # 策略编辑按钮固定在滚动区下方，滚动策略列表时始终可见。
@@ -1433,6 +1455,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
         previous=tuple(self.selected[:3]) if preserve and self.selected else None
         scroll=self.plan_tree.verticalScrollBar().value(); selection=self.plan_tree.selectionModel(); blocked=selection.blockSignals(True)
         self.plans=class_plans(self.workspace.plans(),token) if (self.browse!='自动' or token) else []; self.selected=None; self.plan_model.clear(); self.row_model.removeRows(0,self.row_model.rowCount()); self.enable_editor(False)
+        # 方案树展示顺序：APL 优先级推荐在最上、列表循环居中、增益与紧急在最下。
+        # 只在展示层稳定排序，不改变数据层 collections() 的分组语义与导入导出顺序。
+        plan_kind_order={'优先级推荐':0,'列表循环':1,'增益与紧急':2}
+        self.plans=sorted(self.plans,key=lambda plan:plan_kind_order.get(plan[0],3))
         for i,(kind,cls,scene,rows) in enumerate(self.plans):
             name={'single':'方案一','multi':'方案二','third':'方案三'}.get(scene,scene)
             try:
@@ -1862,9 +1888,17 @@ class Workbench(ProjectTransferActions,QMainWindow):
                                       if unsupported else
                                       '能力提示：APL／列表支持自动目标及持续、条件重触发、每战斗触发；增益维护仅法师支持自动／自身目标和持续触发。抢占、紧急规则及退出后操作已按原版语义接入，需公开停止宏绑定与精确读条身份方可生效。'))
         for w in controls: w.blockSignals(False)
-    def update_field(self,key,value):
-        path,row=self.selected_row()
+    def update_field(self,key,value,path=None):
+        if path is None:
+            path,row=self.selected_row()
+        else:
+            path=tuple(path); row=self.selected[3].get(path[0]) if self.selected else None
+            if len(path)==2 and isinstance(row,dict):
+                row=((row.get('group') or {}).get('steps') or {}).get(path[1])
+            row=row if isinstance(row,dict) else None
         if not row: return
+        # value=None 作为“切换当前布尔值”的哨兵，供双击状态列使用。
+        if key=='enabled' and value is None: value=row.get('enabled',True) is False
         if key in ('targetMode','trigger','scope','preempt','preemptChannel','emergency','after'):
             mode,_class_token=self._condition_context()
             if not is_mode_value_supported(key,value,mode):
@@ -1881,6 +1915,12 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.checkpoint(); self.selected[3][path[0]]=updated
             self.statusBar().showMessage('草稿未保存',5000); self.refresh_rows(select_path=tuple(path))
         except ValueError as e: QMessageBox.warning(self,'设置无效',str(e))
+    def toggle_row_enabled(self,index):
+        """双击技能表任意行切换该条目的启用/停用；只改草稿，不动运行与门禁。"""
+        if not index.isValid() or not self.selected: return
+        path=index.siblingAtColumn(0).data(Qt.ItemDataRole.UserRole)
+        if not isinstance(path,(tuple,list)) or not path: return
+        self.update_field('enabled',None,tuple(path))
     def commit_cd(self):
         # 箭头步进会改变 QDoubleSpinBox.value()，但不一定将 lineEdit 标记为已修改。
         # 先解释尚未提交的文本，再无条件同步当前数值；相同值由 update_field 去重。

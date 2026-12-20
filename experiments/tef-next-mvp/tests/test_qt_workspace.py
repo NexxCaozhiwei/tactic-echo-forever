@@ -85,10 +85,10 @@ def test_global_dispatch_toggle_starts_and_stops_the_selected_plan(app,tmp_path)
         calls.append(('pause',reason,kwargs.get('clear_group_consumed',False))); w.priority_active=False; w.sync_dispatch_toggle()
     w.arm_priority_once=start_priority; w.pause_priority=pause_priority; w.sync_dispatch_toggle()
     assert w.dispatch_toggle.isEnabled() and not w.dispatch_toggle.isChecked()
-    assert w.dispatch_toggle.text()=='启动优先级派发'
+    assert w.dispatch_toggle.text()=='派发待命'
     w.dispatch_toggle.click()
     assert calls==['priority_start'] and w.dispatch_toggle.isChecked()
-    assert w.dispatch_toggle.text()=='暂停派发'
+    assert w.dispatch_toggle.text()=='正在派发'
     w.dispatch_toggle.click()
     assert calls[-1]==('pause','手动暂停',False) and not w.dispatch_toggle.isChecked()
     w.dispatch_toggle.click()
@@ -101,7 +101,7 @@ def test_global_dispatch_toggle_starts_and_stops_the_selected_plan(app,tmp_path)
     w.workspace.data['enabledPlans']={'apl':{'single':True},'manual':{'single':True}}
     w.workspace.saved=copy.deepcopy(w.workspace.data)
     w.selected=('列表循环','MAGE:base','single',sequence_rows); w.sync_dispatch_toggle()
-    assert w.dispatch_toggle.text()=='启动列表循环派发'
+    assert w.dispatch_toggle.text()=='派发待命'
     w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
 
 def test_unresolved_attempt_never_blocks_runtime_readiness(app,tmp_path):
