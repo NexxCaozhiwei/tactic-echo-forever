@@ -8,7 +8,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 from PySide6.QtCore import Qt, QTimer, QSortFilterProxyModel, QSettings, QUrl
-from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QShortcut, QStandardItem, QStandardItemModel
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QKeySequence, QShortcut, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QFormLayout,
     QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton, QSpinBox, QSplitter, QDialog, QDialogButtonBox,
     QTreeView, QVBoxLayout, QWidget, QDoubleSpinBox, QInputDialog, QPlainTextEdit, QDockWidget, QScrollArea, QToolButton, QProgressDialog, QFileDialog, QFrame, QSizePolicy)
@@ -22,7 +22,7 @@ from .inline_condition import InlineCondition
 from .assets import AssetService
 from .performance import RuntimePerformance
 from workspace_context import CLASSES, class_plans, public_class
-from .theme import STYLE, SPACE_XS, SPACE_SM, SPACE_MD, SPACE_LG
+from .theme import STYLE, SPACE_XS, SPACE_SM, SPACE_MD, SPACE_LG, PRIMARY_DARK, TEXT_SUB, TEXT_MUTED
 from .workspace import Workspace
 from .app_settings import AppSettingsStore
 from .software_settings import SoftwareSettingsDialog
@@ -1302,7 +1302,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
         middle=QWidget(); mv=QVBoxLayout(middle); self.plan_title=QLabel('请选择方案'); self.plan_title.setObjectName('section'); mv.addWidget(self.plan_title)
         self.row_model=QStandardItemModel(self); self.row_model.setHorizontalHeaderLabels(['技能 / 技能组','按键','状态','策略'])
         self.rows=DragTree(self.reorder_path); self.rows.setModel(self.row_model); self.rows.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers); self.rows.selectionModel().currentChanged.connect(self.select_row)
-        # 技能表首列顶格：取消缩进（技能组仍保留展开箭头体现层级）；双击状态列切换启用/停用。
+        # 技能表首列顶格：取消缩进让图标贴左。层级不能靠缩进表达，改由 append_row 的
+        # 组标识/序号前缀 + 字重 + 颜色三通道呈现（见 UI 标准第十节技能组父项要求）。
+        # 双击状态列切换启用/停用。
         self.rows.setIndentation(0); self.rows.doubleClicked.connect(self.toggle_row_enabled); mv.addWidget(self.rows)
         self.shortcuts=[]
         for sequence,callback in (('Ctrl+D',self.copy_row),('Delete',self.delete_row)):
@@ -1784,9 +1786,25 @@ class Workbench(ProjectTransferActions,QMainWindow):
         return '名称未知'
     def append_row(self,parent,path,row):
         sid=row.get('spellID'); group=row.get('group'); group_name=group.get('name') if isinstance(group,dict) else None
-        name=group_name or self._display_skill_name(row)
+        is_group=isinstance(group,dict)
+        is_step=bool(parent) and len(path)==2
         binding=next((key_label(x.get('key')) for x in self.actions if x.get('id')==sid and key_label(x.get('key'))),None)
-        items=[QStandardItem(str(name)+' / '+str(sid or '—')),QStandardItem(binding or '—'),QStandardItem('启用' if row.get('enabled',True) else '停用'),QStandardItem(str(len(row.get('strategies') or {}))+' 组')]
+        # 技能表保持首列顶格（图标贴左），因此不能靠缩进表达层级。改用文本标识 + 字重 + 颜色
+        # 三通道区分：父行显示组名/步骤数/轮数并加粗主色，子步骤用序号与缩进符号并着次要色；
+        # 普通技能行维持『名称 / ID』原格式不变。这样既满足顶格，又能一眼看出技能组层级。
+        if is_group:
+            steps=group.get('steps') if isinstance(group.get('steps'),dict) else {}
+            rounds=group.get('rounds',1) if type(group.get('rounds',1)) is int else 1
+            name='▣ ' + str(group_name or '未命名技能组') + f' · {len(steps)}步 × {rounds}轮'
+        elif is_step:
+            name='└ ' + str(path[1]) + '. ' + str(self._display_skill_name(row))
+        else:
+            name=str(self._display_skill_name(row))
+        label=str(name)+' / '+str(sid or '—')
+        items=[QStandardItem(label),QStandardItem(binding or '—'),QStandardItem('启用' if row.get('enabled',True) else '停用'),QStandardItem(str(len(row.get('strategies') or {}))+' 组')]
+        if is_group or is_step:
+            font=items[0].font(); font.setBold(is_group); items[0].setFont(font)
+            items[0].setForeground(QColor(PRIMARY_DARK if is_group else TEXT_SUB))
         items[0].setData(path,Qt.ItemDataRole.UserRole); items[0].setData(('spell',sid),Qt.ItemDataRole.UserRole+1); items[0].setIcon(self.assets.icon('spell',sid))
         (parent.appendRow(items) if parent else self.row_model.appendRow(items))
     def selected_priority_usage(self):

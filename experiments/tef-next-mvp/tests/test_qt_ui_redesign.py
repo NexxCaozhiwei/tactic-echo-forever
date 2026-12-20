@@ -87,6 +87,31 @@ def test_library_list_is_read_only_but_double_click_still_adds(app, tmp_path):
     w.close()
 
 
+def test_group_rows_show_hierarchy_without_indent(app, tmp_path):
+    """技能表顶格（缩进0）时，技能组父项/子步骤须靠文本标识而非缩进表达层级。"""
+    w = Workbench(tmp_path, observe=False)
+    w.browse = '全部'
+    w.workspace.data = {'classProfiles': {'MAGE:base': {'single': {1: {
+        'spellID': 116, 'enabled': True,
+        'group': {'name': '爆发组', 'rounds': 2, 'steps': {
+            1: {'spellID': 5143, 'name': '奥术飞弹', 'enabled': True},
+            2: {'spellID': 133, 'name': '火球术', 'enabled': True}}}}}}}}
+    w.workspace.saved = __import__('copy').deepcopy(w.workspace.data)
+    w.refresh_plans(); w.plan_tree.setCurrentIndex(w.plan_model.index(0, 0))
+    # 顶格仍在：不靠缩进表达层级
+    assert w.rows.indentation() == 0
+    parent_text = w.row_model.item(0, 0).text()
+    child1 = w.row_model.item(0, 0).child(0, 0).text()
+    child2 = w.row_model.item(0, 0).child(1, 0).text()
+    # 父行：▣ 组名 · N步 × R轮，且加粗、主色
+    assert parent_text.startswith('▣ 爆发组') and '2步 × 2轮' in parent_text
+    assert w.row_model.item(0, 0).font().bold() is True
+    # 子步骤：└ 序号. 名称，次要色、不加粗
+    assert child1.startswith('└ 1. 奥术飞弹') and child2.startswith('└ 2. 火球术')
+    assert w.row_model.item(0, 0).child(0, 0).font().bold() is False
+    w.workspace.saved = __import__('copy').deepcopy(w.workspace.data); w.close()
+
+
 def test_status_row_stays_compact_with_long_live_text(app, tmp_path):
     """长观察文案不得把状态行撑高（否则宽窗口出现大片空白、主工作区被压扁）。"""
     w = Workbench(tmp_path, observe=False)
