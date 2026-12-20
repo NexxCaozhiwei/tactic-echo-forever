@@ -42,3 +42,7 @@ Desktop.ini
 .workbuddy/
 artifacts/
 .buildtmp-*/
+
+# 图标设计草稿与本地工作文件（不入库）
+*.miora
+experiments/tef-next-mvp/assets/design-drafts/

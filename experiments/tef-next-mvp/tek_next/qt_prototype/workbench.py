@@ -641,20 +641,27 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if action: candidate['binding']=binding_from_token(action['key'])
         sid=candidate.get('spellID') if isinstance(candidate,dict) else None
         if sid:
-            # 自动攻击 6603 固定显示实验自带的近战默认图标（双剑），不随主手武器变化；
-            # 游戏实时主手图标与清单映射都不再参与 6603 的 HUD 显示。
-            if sid==6603:
+            # 攻击类技能(6603 自动攻击/5019 魔杖射击/75 自动射击)固定显示实验自带默认图标，
+            # 不随实时武器或清单映射变化；游戏实时武器图标都不再参与这些技能的 HUD 显示。
+            from qt_prototype.assets import DEFAULT_ATTACK_ICONS
+            if sid in DEFAULT_ATTACK_ICONS:
+                attack_icon=getattr(self.assets,'attack_icon',None)
                 default_icon=getattr(self.assets,'default_attack_icon',None)
-                hud_icon=default_icon() if callable(default_icon) else self.assets.icon('spell',sid)
+                if callable(attack_icon):
+                    hud_icon=attack_icon(sid)
+                elif callable(default_icon):
+                    hud_icon=default_icon()  # 兼容旧测试替身（仅 6603 语义）
+                else:
+                    hud_icon=self.assets.icon('spell',sid)
             else:
                 hud_icon=self.assets.icon('spell',sid)
-            self.hud.set_recommendation(hud_icon,self._hud_spell_name(sid))
+            self.hud.set_recommendation(hud_icon,self._hud_spell_name(sid),attack=(sid in DEFAULT_ATTACK_ICONS))
         else:
             # 与原版 HUD 一致：APL 无候选时显示当前职业图标。公开帧短暂过期时
             # current_class 会被清空，此时沿用同一角色最近一次公开职业，避免把
             # 熟悉的职业图标误退化为问号；职业从未确认过才显示占位。
             class_token=self.current_class or self.historical_class
-            self.hud.set_recommendation(self.assets.class_icon(class_token),'职业图标' if class_token else '推荐未知')
+            self.hud.set_recommendation(self.assets.class_icon(class_token),'职业图标' if class_token else '推荐未知',attack=False)
         preview_ids=[]
         for item in report.get('rows',[]):
             other=item.get('spellID')

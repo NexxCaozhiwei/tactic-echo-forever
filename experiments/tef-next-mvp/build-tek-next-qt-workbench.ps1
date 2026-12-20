@@ -25,7 +25,11 @@ if (Test-Path -LiteralPath $wowfCache) {
         $bundledArg = "--add-data=$($latestBuild.FullName);bundled-resource-cache/wowf/$($latestBuild.Name)"
     }
 }
-$pyinstallerArgs = @('--noconfirm','--clean','--onedir','--windowed','--icon',(Join-Path $repo 'tek/assets/tray-frieren.ico'),"--add-data=$(Join-Path $repo 'tek/assets/tray-frieren.ico');tek/assets","--add-data=$(Join-Path $repo 'tek/assets/tray-frieren.png');tek/assets","--add-data=$(Join-Path $lab 'assets/attack_6603_default.png');experiments/tef-next-mvp/assets")
+$pyinstallerArgs = @('--noconfirm','--clean','--onedir','--windowed','--icon',(Join-Path $repo 'tek/assets/tray-frieren.ico'),"--add-data=$(Join-Path $repo 'tek/assets/tray-frieren.ico');tek/assets","--add-data=$(Join-Path $repo 'tek/assets/tray-frieren.png');tek/assets")
+# 攻击类默认图标(6603 自动攻击 / 5019 魔杖射击 / 75 自动射击)全部内置
+foreach ($iconName in @('attack_6603_default.png','shoot_5019_default.png','auto_shot_75_default.png')) {
+    $pyinstallerArgs += "--add-data=$(Join-Path $lab "assets/$iconName");experiments/tef-next-mvp/assets"
+}
 if ($bundledArg) { $pyinstallerArgs += $bundledArg }
 $pyinstallerArgs += @('--name','TEK-Next-Qt-Workbench','--hidden-import','windows_capture','--hidden-import','windows_capture.windows_capture','--distpath',$output,'--workpath',(Join-Path $build 'work'),'--specpath',$build,'--paths',$repo,'--paths',(Join-Path $lab 'tek_next'),'--paths',(Join-Path $lab 'tek_lab'),(Join-Path $lab 'tek_next/qt_workbench.py'))
 & $python -m PyInstaller @pyinstallerArgs

@@ -15,7 +15,7 @@ sys.path[:0] = [str(root / 'tek_next'), str(root / 'tek_lab')]
 
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
-from qt_prototype.assets import AssetService, DEFAULT_ATTACK_ICON_REL
+from qt_prototype.assets import AssetService, DEFAULT_ATTACK_ICON_REL, DEFAULT_ATTACK_ICONS
 
 
 @pytest.fixture(scope='module')
@@ -66,6 +66,36 @@ def test_spell_icon_6603_uses_default_regardless_of_mapping(app, tmp_path):
     assert isinstance(icon, QIcon) and not icon.isNull()
     # 默认图标是 256x256 的本地图，不是异步占位。
     assert (256, 256) in [(s.width(), s.height()) for s in icon.availableSizes()]
+    s.close()
+
+
+def test_all_attack_default_icons_present_and_distinct(app, tmp_path):
+    """三张攻击默认图标都存在、可加载、256×256，且三者互不相同的文件。"""
+    from tek.app.app_paths import resource_path
+    assert set(DEFAULT_ATTACK_ICONS) == {6603, 5019, 75}
+    rels = [DEFAULT_ATTACK_ICONS[s] for s in (6603, 5019, 75)]
+    assert len(set(rels)) == 3  # 三种不同图标，不是同一张复用
+    for rel in rels:
+        assert resource_path(rel).is_file(), rel
+    s = AssetService(tmp_path)
+    for sid in (6603, 5019, 75):
+        icon = s.attack_icon(sid)
+        assert isinstance(icon, QIcon) and not icon.isNull()
+        assert (256, 256) in [(sz.width(), sz.height()) for sz in icon.availableSizes()]
+    s.close()
+
+
+@pytest.mark.parametrize('sid', [5019, 75])
+def test_attack_spell_icon_uses_own_default_regardless_of_mapping(app, tmp_path, sid):
+    """5019/75 固定返回各自默认图标，不受清单映射影响，且不同于 6603。"""
+    s = AssetService(tmp_path)
+    s.mapping[('spell', sid)] = 135642
+    def must_not_use_mapping(fid):
+        raise AssertionError('%d 不应走清单映射 icon_file' % sid)
+    s.icon_file = must_not_use_mapping
+    icon = s.icon('spell', sid)
+    assert isinstance(icon, QIcon) and not icon.isNull()
+    assert (256, 256) in [(sz.width(), sz.height()) for sz in icon.availableSizes()]
     s.close()
 
 

@@ -13,8 +13,14 @@ from blp_poc import convert_blp
 from diagnostics import SessionLog
 from .casc_resources import CascResourceService, cache_png_path, read_resource_index_report, inherit_hashes_from_sibling_builds
 
-# 自动攻击 6603 的实验自带默认图标（近战攻击）。固定显示，不随主手武器变化。
+# 攻击类技能(6603 自动攻击 / 5019 魔杖射击 / 75 自动射击)的实验自带默认图标。
+# 固定显示，不随实时武器或清单映射变化；三者视觉语言一致但主体不同。
 DEFAULT_ATTACK_ICON_REL='experiments/tef-next-mvp/assets/attack_6603_default.png'
+DEFAULT_ATTACK_ICONS={
+    6603:'experiments/tef-next-mvp/assets/attack_6603_default.png',
+    5019:'experiments/tef-next-mvp/assets/shoot_5019_default.png',
+    75:'experiments/tef-next-mvp/assets/auto_shot_75_default.png',
+}
 # 随构建内置的图标包（build 子目录集合），程序启动时作为跨 build 继承源。
 BUNDLED_RESOURCE_CACHE_REL='bundled-resource-cache'
 
@@ -412,13 +418,17 @@ class AssetService(QObject):
                 QPixmapCache.insert(placeholder,pix)
         return QIcon(pix)
     def default_attack_icon(self):
-        """实验自带的 6603 默认图标；源码与打包两种布局都能定位。"""
-        key='tefqt:default_attack:'+DEFAULT_ATTACK_ICON_REL
+        """实验自带的 6603 默认图标；保留既有签名，供旧调用与测试替身兼容。"""
+        return self.attack_icon(6603)
+    def attack_icon(self,spell_id):
+        """按攻击类技能 ID 取实验自带默认图标；未知 ID 回落到 6603。"""
+        rel=DEFAULT_ATTACK_ICONS.get(spell_id,DEFAULT_ATTACK_ICON_REL)
+        key='tefqt:default_attack:'+rel
         pix=QPixmapCache.find(key)
         if pix is None:
             try:
                 from tek.app.app_paths import resource_path
-                path=resource_path(DEFAULT_ATTACK_ICON_REL)
+                path=resource_path(rel)
                 pix=QPixmap(str(path)) if path.is_file() else QPixmap()
             except (ImportError,OSError,TypeError,ValueError):
                 pix=QPixmap()
@@ -429,10 +439,10 @@ class AssetService(QObject):
         return QIcon(pix)
     def icon(self,category,object_id,cdm_category=None,spell_id=None):
         kind='spell' if category=='macro' else category
-        # 自动攻击 6603 固定显示实验自带近战图标；HUD 与各列表统一走这里，
-        # 不再使用游戏实时主手武器图标或清单映射。
-        if kind=='spell' and object_id==6603:
-            return self.default_attack_icon()
+        # 攻击类技能固定显示实验自带默认图标；HUD 与各列表统一走这里，
+        # 不再使用游戏实时武器图标或清单映射。
+        if kind=='spell' and object_id in DEFAULT_ATTACK_ICONS:
+            return self.attack_icon(object_id)
         map_key=('cdm',cdm_category,object_id,spell_id) if kind=='cdm' else (kind,object_id)
         return self.icon_file(self.mapping.get(map_key))
     def class_icon(self,class_token):
