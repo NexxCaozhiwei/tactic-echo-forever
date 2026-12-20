@@ -101,6 +101,8 @@ pwsh.exe -NoLogo -NoProfile -Command "& ./experiments/tef-next-mvp/build-tek-nex
 pwsh.exe -NoLogo -NoProfile -Command "& ./experiments/tef-next-mvp/run-tek-next-qt.ps1"
 ```
 
+日常开发推荐直接双击仓库根目录的`启动TEK-Next-Qt工作台.bat`（稳定源码启动器）：它以本机 venv 运行源码，改代码后下次启动即生效，不构建、不生成 `_internal`。需要独立 EXE 分发时仍用根目录的`一键构建TEK_QT工作台.bat`。两条路径的分工、实现要点与验证边界见[Qt 工作台稳定源码启动器](docs/QT_SOURCE_LAUNCHER.md)。
+
 它仍是实验版工作台，不替换正式 TEK，也不等同于原版完整策略派发。运行前须由用户明确启动并通过现有保护门禁；构建冒烟及离线回归不能代替游戏内验收。功能完成度、当前构建及待测项目见[Qt 迁移功能矩阵](docs/QT_FEATURE_PARITY_MATRIX.md)与[构建指南](docs/QT_BUILD_GUIDE.md)。历史 Q1 模拟原型保留在 `qt_app.py`，默认启动脚本不会打开它。
 
 2026-12-04 新增配置光环的独立原生颜色分页；手动加入的未定义 ID 以玩家有益与有害光环存在性观察。目标光环及战斗中新建容器的原生颜色保持未知，新增路径尚待实机验证。审计及已修复风险见[光环配置接线与近期改动审计](docs/AURA_CONFIG_AUDIT_2026-12-04.md)。

@@ -13,6 +13,8 @@ pwsh.exe -NoLogo -NoProfile -Command "& ./experiments/tef-next-mvp/run-tek-next-
 
 默认构建脚本生成迁移工作台 `TEK-Next-Qt-Workbench`，默认运行脚本优先启动该可执行程序；没有构建产物时启动 Qt 工作台源码。Q1 模拟原型保留在 `qt_app.py`，不作为默认程序。
 
+日常本机开发改用稳定源码启动器：双击仓库根目录的 `启动TEK-Next-Qt工作台.bat`，或直接运行 `experiments/tef-next-mvp/run-qt-source.ps1`。它不构建、不生成 `_internal`，依赖已装的 venv 与源码，改代码后下次启动即生效；独立 EXE 构建仍用于未装 Python 的机器。分工、实现要点与验证边界见[Qt 工作台稳定源码启动器](QT_SOURCE_LAUNCHER.md)。
+
 目录式原型程序为 `dist/tek-next-qt-prototype/TEK-Next-Qt/TEK-Next-Qt.exe`，应保留同目录 `_internal`。源码启动入口为 `experiments/tef-next-mvp/run-tek-next-qt.ps1`。原型布局设置位于独立的 `%LOCALAPPDATA%/TEKNextQtPrototype/layout.ini`，不读取或覆盖 Tk 工作区。构建运行 `--smoke-test`，截图使用 Windows 平台真实窗口抓取；这不等于在无 Python 的另一台电脑完成验证。
 
 ## 许可证及交付
