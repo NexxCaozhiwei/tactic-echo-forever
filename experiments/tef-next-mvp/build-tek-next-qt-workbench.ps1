@@ -3,7 +3,9 @@ $ErrorActionPreference='Stop'
 $lab=$PSScriptRoot
 $repo=Split-Path -Parent (Split-Path -Parent $lab)
 $python=if ($PythonExe) { $PythonExe } else { Join-Path $repo 'build/tek-next-qt-venv/Scripts/python.exe' }
-$output=if ($OutputDirectory) { $OutputDirectory } else { Join-Path $repo 'dist/tek-next-qt-workbench' }
+# 固定产物路径：便于桌面快捷方式长期有效（对齐正式版 dist/tek 的做法）。
+# 实验版固定为 dist/tef-qt/TEK-Next-Qt-Workbench/，每次构建覆盖同一目录，不再用时间戳。
+$output=if ($OutputDirectory) { $OutputDirectory } else { Join-Path $repo 'dist/tef-qt' }
 $build=Join-Path $repo 'build/tek-next-qt-workbench'
 if (-not (Test-Path -LiteralPath $python)) { throw '未找到 Qt 独立环境。' }
 & $python -c "import windows_capture"
@@ -50,3 +52,22 @@ if ($LASTEXITCODE -ne 0) { throw '构建信息写入失败。' }
 & $python -c "import subprocess,sys; subprocess.run([sys.argv[1],'--smoke-test'],check=True,timeout=45)" $exe
 if ($LASTEXITCODE -ne 0) { throw 'Qt 工作台启动检查失败。' }
 Write-Host "Qt 工作台候选：$exe"
+# 固定路径产物：构建成功后清理历史遗留的时间戳产物（tef-qt-<时间戳>/tef-qt-*-*）
+# 与散落日志，只保留固定的 dist/tef-qt/。严格匹配 tef-qt-*，绝不触碰 dist/tek 正式产物
+# 与 deployment-backups。清理失败（如批量删除保护）仅告警，不影响已成功的构建。
+$distRoot=Join-Path $repo 'dist'
+$currentFull=[System.IO.Path]::GetFullPath($output)
+if (Test-Path -LiteralPath $distRoot) {
+    try {
+        $oldBuilds=Get-ChildItem -LiteralPath $distRoot -Directory | Where-Object { $_.Name -like 'tef-qt-*' -and $_.FullName -ne $currentFull }
+        foreach ($old in $oldBuilds) {
+            Write-Host "清理历史时间戳产物：$($old.FullName)"
+            Remove-Item -LiteralPath $old.FullName -Recurse -Force
+        }
+        Get-ChildItem -LiteralPath $distRoot -File | Where-Object { $_.Name -like 'tef-qt-*build.log' -or $_.Name -like 'qt-build-*.log' } | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force }
+    } catch {
+        Write-Host "警告：历史产物清理未完成（$($_.Exception.Message)）；可稍后手动清理 dist/tef-qt-*。"
+    }
+}
+# 构建与冒烟均已成功；清理失败不应影响退出码。
+exit 0

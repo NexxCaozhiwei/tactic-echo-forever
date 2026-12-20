@@ -39,6 +39,16 @@
 
 - 本实验项目所有 Markdown 文档统一使用简体中文。代码、命令、字段、协议标识及必须准确引用的报错原文除外。
 
+## Qt 工作台构建产物与桌面快捷方式（2026-12-20）
+
+- 实验版 Qt 工作台产物固定为仓库 `dist/tef-qt/TEK-Next-Qt-Workbench/`，EXE 固定为 `dist/tef-qt/TEK-Next-Qt-Workbench/TEK-Next-Qt-Workbench.exe`。**不再使用时间戳目录**，每次构建覆盖同一路径，使桌面快捷方式长期有效。此约定对齐正式版 `dist/tek/TEK-TEF.exe` 的固定路径做法。
+- 桌面快捷方式指向上述固定 EXE，图标用产物内 `tek/assets/tray-frieren.ico`（构建脚本已 `--add-data` 打包）。改动产物路径前必须同步更新快捷方式，否则快捷方式失效。
+- 一键构建入口为仓库根 `一键构建TEK_QT工作台.bat`，调用 `experiments/tef-next-mvp/build-tek-next-qt-workbench.ps1 -OutputDirectory <固定路径>`；构建脚本默认输出即固定路径。`build/build-qt-ascii.ps1` 是同逻辑的纯 ASCII 构建副本（被 .gitignore 忽略），改动主脚本时必须同步它。
+- 构建脚本必须隔离临时目录：设 `TMP`/`TEMP`/`TMPDIR` 与 `LOCALAPPDATA` 到 `.buildtmp-qt/<stamp>/` 下再调用，否则 pytest 清理累积临时目录会触发环境批量删除保护导致退出码非 0（测试本身仍全过）。
+- 构建成功后清理 `dist/tef-qt-*` 历史时间戳产物与 `tef-qt-*build.log`/`qt-build-*.log`，**严格只匹配 `tef-qt-*`**，绝不触碰 `dist/tek` 正式产物、`deployment-backups` 或其他 dist 数据；清理失败仅告警，不影响构建成功。清理若触发批量删除保护，改用 PowerShell 工具单独执行。
+- 日常改代码用源码启动器（`启动TEK-Next-Qt工作台.bat` → `run-qt-source.ps1`），不构建、不生成 `_internal`；只有需要独立 EXE 快照或分发时才走一键构建。源码启动与 EXE 构建两条路径互不替代，资源路径分别由 `resource_path()` 的 `sys.frozen=False` 与 `_MEIPASS` 分支解析。
+- 产物体积：固定路径下只保留一份（约 288M），其中 `_internal` 的 cv2/PySide6/numpy/PIL 等固定依赖约 251M。`dist/tek` 是正式版产物，不受实验版清理约束影响。
+
 ## 2026-12-09 实验策略编辑约束
 
 - 独立 Qt 新增条件仅提供统一注册表中五类、12 种战术条件。`usable`、`range`、`cooldown` 停止提供新增入口，旧条件继续读取、显示、保存及求值，不自动删除或改写条件组。

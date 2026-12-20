@@ -45,7 +45,8 @@ if not defined STAMP (
   goto :fail_soft
 )
 
-set "OUTPUT=%ROOT%dist\tef-qt-%STAMP%"
+rem Fixed output path so the desktop shortcut stays valid across rebuilds.
+set "OUTPUT=%ROOT%dist\tef-qt"
 set "ISOTMP=%ROOT%.buildtmp-qt\%STAMP%\temp"
 set "ISOAPP=%ROOT%.buildtmp-qt\%STAMP%\localappdata"
 if not exist "%ISOTMP%" mkdir "%ISOTMP%" >nul 2>&1
