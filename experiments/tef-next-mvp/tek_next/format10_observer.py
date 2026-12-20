@@ -188,9 +188,17 @@ class Format10Observer:
                     qualifications[sid]=True
                 else: qualifications[sid]=None
             fields['当前精确技能资格']=qualifications
-        if p[2225]==218 and p[2226]==1:
-            fields['自动攻击状态']={1:True,2:False}.get(p[2227])
+        if p[2225]==218 and p[2226] in (1,2):
+            # 零基索引：2226=版本(1旧/2新)，2227=6603，2228=5019，2229=75。
+            # 版本1只有 6603；版本2 追加射击(5019)/自动射击(75)的公开自动重复状态。
+            _auto_code={1:True,2:False}
+            fields['自动攻击状态']=_auto_code.get(p[2227])
             fields['自动攻击状态来源']='PUBLIC' if type(fields['自动攻击状态']) is bool else 'UNKNOWN'
+            if p[2226]==2:
+                fields['射击状态']=_auto_code.get(p[2228])
+                fields['自动射击状态']=_auto_code.get(p[2229])
+            else:
+                fields['射击状态']=None; fields['自动射击状态']=None
         # 生命周期页：停止宏唯一绑定 + 当前施法精确起止。标记 239，零基 p[1472..1495]。
         if p[1472]==239:
             # 布局：p[1472]=239, p[1473]=有效标志, p[1474]=token,

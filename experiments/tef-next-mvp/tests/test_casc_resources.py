@@ -102,3 +102,35 @@ def test_inherit_from_bundled_extra_source(tmp_path):
         new,('wowf','71542'),[tmp_path/'bundled'/'wowf'])
     assert inherited=={135735:digest}
     assert casc_resources._valid_png(new/'objects'/f'{digest}.png')
+
+
+def test_icon_mappings_inherit_only_public_entries_with_real_png(tmp_path):
+    """映射继承只保留哈希中真实存在 PNG 的 PUBLIC 条目，client 重写为当前 build。"""
+    import json
+    wowf=tmp_path/'wowf'; old=wowf/'71346'; old.mkdir(parents=True); new=wowf/'71542'; new.mkdir()
+    digest='a'*64
+    _write_valid_png(old/'objects'/f'{digest}.png',(50,100,150,255))
+    casc_resources.write_icon_mappings(old,('wowf','71346'),[
+        {'quality':'PUBLIC','category':'spell','objectID':1,'fileDataID':10},
+        {'quality':'PUBLIC','category':'spell','objectID':2,'fileDataID':20},  # 无哈希，剔除
+        {'quality':'UNKNOWN','category':'spell','objectID':3,'fileDataID':10},  # 非 PUBLIC，剔除
+    ])
+    inherited={10:digest}
+    got=casc_resources.inherit_icon_mappings_from_sibling_builds(new,('wowf','71542'),inherited)
+    assert len(got)==1 and got[0]['objectID']==1
+    saved=json.loads((new/'icon-mappings.json').read_text(encoding='utf8'))
+    assert saved['client']==['wowf','71542'] and saved['entries']==got
+    assert casc_resources.read_icon_mappings(new,('wowf','71542'))==got
+    assert casc_resources.read_icon_mappings(new,('wowf','71346'))==[]  # 身份隔离
+
+
+def test_icon_mappings_inherit_never_overwrites_existing(tmp_path):
+    """当前 build 已有映射时不覆盖，避免抹掉本 build 同步写入的真实映射。"""
+    wowf=tmp_path/'wowf'; old=wowf/'71346'; old.mkdir(parents=True); new=wowf/'71542'; new.mkdir()
+    digest='b'*64
+    casc_resources.write_icon_mappings(old,('wowf','71346'),[
+        {'quality':'PUBLIC','category':'spell','objectID':1,'fileDataID':10}])
+    own=[{'quality':'PUBLIC','category':'spell','objectID':9,'fileDataID':99}]
+    casc_resources.write_icon_mappings(new,('wowf','71542'),own)
+    assert casc_resources.inherit_icon_mappings_from_sibling_builds(new,('wowf','71542'),{10:digest})==[]
+    assert casc_resources.read_icon_mappings(new,('wowf','71542'))==own

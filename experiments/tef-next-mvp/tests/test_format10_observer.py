@@ -290,3 +290,23 @@ def test_legacy_cast_events_remain_visible_without_a_linkable_identity():
     event=fields['施法事件观察']['事件'][0]
     assert status=='OBSERVING' and fields['施法事件观察']['身份版本']==1
     assert event['技能ID']==10157 and event['施法身份'] is None
+
+def test_auto_attack_v2_decodes_shoot_and_auto_shot_states():
+    """标记218版本2：6603/5019/75 三者公开状态都解码；版本1仅 6603。"""
+    payload=bytearray(CELLS); payload[18:28]=bytes((8,60,1,0,0,0,255,255,0,161))
+    # 零基：2225=218(标记) 2226=版本 2227=6603 2228=5019 2229=75
+    payload[2225:2230]=bytes((218,2,1,2,1))  # 6603开、5019关、75开
+    obs=Format10Observer(); obs.read(encode_frame(payload,1,1,1,mode=1,size=1),1,1)
+    _,_,fields=obs.read(encode_frame(payload,1,2,1,mode=1,size=1),1,1.1)
+    assert fields['自动攻击状态'] is True
+    assert fields['射击状态'] is False
+    assert fields['自动射击状态'] is True
+
+def test_auto_attack_v1_keeps_shoot_states_unknown():
+    """旧版本1帧：只有 6603，射击/自动射击保持 UNKNOWN，不误判为关。"""
+    payload=bytearray(CELLS); payload[18:28]=bytes((8,60,1,0,0,0,255,255,0,161))
+    payload[2225:2228]=bytes((218,1,2))  # 6603关
+    obs=Format10Observer(); obs.read(encode_frame(payload,1,1,1,mode=1,size=1),1,1)
+    _,_,fields=obs.read(encode_frame(payload,1,2,1,mode=1,size=1),1,1.1)
+    assert fields['自动攻击状态'] is False
+    assert fields['射击状态'] is None and fields['自动射击状态'] is None

@@ -76,6 +76,81 @@ def _write_resource_index(cache: Path, identity: tuple[str, str], file_hashes: d
             temporary.unlink(missing_ok=True)
 
 
+def _icon_entry_key(entry):
+    return (entry.get("category"), entry.get("objectID"), entry.get("cdmCategory"), entry.get("spellID"))
+
+
+def read_icon_mappings(cache: Path, identity: tuple[str, str] | None) -> list[dict]:
+    """读取当前 build 的图标映射；身份不符或内容损坏时返回空列表。"""
+    path = cache / "icon-mappings.json"
+    if not identity or not path.is_file() or path.stat().st_size > 20_000_000:
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError, RecursionError):
+        return []
+    if not isinstance(data, dict) or data.get("client") != [identity[0], identity[1]]:
+        return []
+    entries = data.get("entries")
+    if not isinstance(entries, list):
+        return []
+    return [entry for entry in entries if isinstance(entry, dict)]
+
+
+def write_icon_mappings(cache: Path, identity: tuple[str, str], entries: list[dict]) -> None:
+    """以当前 build 身份原子写入图标映射，避免半截文件被当作有效缓存。"""
+    cache.mkdir(parents=True, exist_ok=True)
+    value = {"client": [identity[0], identity[1]], "entries": entries}
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=cache,
+                                         prefix=".icon-mappings-", suffix=".json", delete=False) as output:
+            temporary = Path(output.name)
+            json.dump(value, output, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, cache / "icon-mappings.json")
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def inherit_icon_mappings_from_sibling_builds(cache: Path, identity: tuple[str, str],
+                                               inherited_hashes: dict[int, str],
+                                               extra_sources: list[Path] | None = None) -> list[dict]:
+    """新 build 首次使用时继承旧 build（含内置包）中仍有效的图标映射。
+
+    只保留 fileDataID 已在当前 build 缓存中真实存在 PNG 的 PUBLIC 条目；同一映射键
+    只取首次出现的条目；写入时 client 重写为当前 build，绝不把旧 build 当成新 build。
+    """
+    product, build = identity
+    if product != "wowf" or not cache.is_dir() or not inherited_hashes:
+        return []
+    if (cache / "icon-mappings.json").is_file():
+        return []
+    base = cache.parent
+    siblings = [p for p in (sorted(base.iterdir()) if base.is_dir() else []) if p.is_dir()]
+    for extra in extra_sources or []:
+        if extra.is_dir():
+            siblings.extend(p for p in sorted(extra.iterdir()) if p.is_dir())
+    merged: dict[tuple, dict] = {}
+    for sibling in siblings:
+        if not sibling.is_dir() or sibling.resolve() == cache.resolve():
+            continue
+        for entry in read_icon_mappings(sibling, (product, sibling.name)):
+            if entry.get("quality") != "PUBLIC":
+                continue
+            file_id = entry.get("fileDataID")
+            if type(file_id) is not int or file_id not in inherited_hashes:
+                continue
+            merged.setdefault(_icon_entry_key(entry), entry)
+    if not merged:
+        return []
+    result = list(merged.values())
+    write_icon_mappings(cache, identity, result)
+    return result
+
+
 def write_file_id_list(path: Path, file_ids: list[int]) -> list[int]:
     """生成 CASCConsole Listfile 模式的精确 FileDataID 请求清单。"""
     unique = sorted({value for value in file_ids if _positive_id(value)})

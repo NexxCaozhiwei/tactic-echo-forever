@@ -76,20 +76,24 @@ def test_强制候选复核_真值2层_有替代落寒冰箭():
     assert report['candidate']['spellID'] == FROST
 
 
-def test_强制候选复核_18秒抑制态_奥冲被排除():
-    """到期抑制态真值锁 0，但复核仍须排除奥冲（否则假 0 被当可放）。"""
+def test_强制候选复核_18秒到期清零后0层按0层放行奥冲():
+    """用户 2026-12-20 裁定：不设抑制态。到期真值 0 层按 0 层策略放行奥冲。"""
     start = time.monotonic() - 20.0
     fields = make_fields((True, True, True, True), stamp=start)  # 4 层开窗
     window = ArcaneStackWindow(); window.observe(fields)
     fresh = make_fields((True, True, True, True))  # 20 秒后
-    window.observe(fresh)
-    assert window.value() == 0 and window.is_suppressed() is True
+    window.observe(fresh)  # 到期本帧硬清零
+    assert window.value() == 0
+    # 下一帧四格 NULL（观察失效）：战斗中沿用 0 层，无抑制态
+    null_fields = make_fields((None, None, None, None))
+    window.observe(null_fields)
+    assert window.value() == 0
     arcane_row = {1: {'spellID': AB, 'enabled': True,
                       'strategies': {1: {'mode': 'use', 'conditions': {1: {
                           'kind': 'auraPresence', 'spellID': SID, 'min': 0, 'max': 2}}}}}}
-    report = preview_priority(arcane_row, fresh, time.monotonic(),
+    report = preview_priority(arcane_row, null_fields, time.monotonic(),
                               runtime_state=forced_runtime(window))
-    assert report['candidate'] is None
+    assert report['candidate']['spellID'] == AB
 
 
 def test_强制候选复核_未达上限_奥冲正常放行():

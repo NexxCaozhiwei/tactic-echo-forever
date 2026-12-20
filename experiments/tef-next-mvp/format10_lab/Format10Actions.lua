@@ -127,10 +127,33 @@ function M.write(payload)
  end
  local cat=lab.ActionCatalog
  payload[2223]=217; payload[2224]=1; payload[2225]=cat and cat.available and 1 or 0
- -- 可选自动攻击扩展，使用格式10既有预留字节；旧读取器忽略。
+ -- 可选自动攻击/射击/魔杖状态扩展，使用格式10既有预留字节；旧读取器忽略。
+ -- 6603 自动攻击用 IsCurrentSpell；5019 射击、75 自动射击用动作栏的
+ -- IsCurrentAction / IsAutoRepeatAction 判断"当前是否正在自动重复"，使桌面端
+ -- 能识别已开启状态、避免反复派发把开关来回切换。魔杖在两发之间仍可能处于
+ -- 自动重复状态，因此 5019 同时看 current 与 repeating（对齐正式版 ShootActive）。
  local ok,active=pcall(function() return C_Spell.IsCurrentSpell(6603) end)
  if not ok and type(IsCurrentSpell)=="function" then ok,active=pcall(IsCurrentSpell,6603) end
- payload[2226]=218; payload[2227]=1; payload[2228]=ok and code(active) or 0
+ local function repeatState(spell)
+  local binding=lab.ActionCatalog and lab.ActionCatalog.buttons
+  local slot
+  if type(binding)=="table" then
+   for _,button in ipairs(binding) do if button and button.id==spell then slot=button.slot; break end end
+  end
+  if not slot then return 0 end
+  local currentApi=C_ActionBar and C_ActionBar.IsCurrentAction or IsCurrentAction
+  local repeatApi=C_ActionBar and C_ActionBar.IsAutoRepeatAction or IsAutoRepeatAction
+  local current
+  if type(currentApi)=="function" then local c,v=pcall(currentApi,slot); if c then current=v end end
+  local repeating
+  if type(repeatApi)=="function" then local r,v=pcall(repeatApi,slot); if r then repeating=v end end
+  if current==true or repeating==true then return 1 end
+  if current==false and repeating==false then return 2 end
+  return 0
+ end
+ -- 版本2：2226 标记218；2227 版本；2228=6603；2229=5019；2230=75。
+ payload[2226]=218; payload[2227]=2; payload[2228]=ok and code(active) or 0
+ payload[2229]=repeatState(5019); payload[2230]=repeatState(75)
  return true
 end
 return M

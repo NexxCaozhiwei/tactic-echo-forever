@@ -106,7 +106,12 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
             by_spell.setdefault(action['id'],[]).append(action)
     trace=[]; candidate=None; unknown=[]
     ordered=sorted(rows.items())
-    attack_state=fields.get('自动攻击状态')
+    # 自动攻击/射击/魔杖是开关键：已公开确认开启就不重复派发，避免来回切换。
+    # 6603 用 IsCurrentSpell；5019/75 用动作栏公开自动重复状态。UNKNOWN 不等于 FALSE。
+    continuous_state={6603:fields.get('自动攻击状态'),
+                      5019:fields.get('射击状态'),
+                      75:fields.get('自动射击状态')}
+    attack_state=continuous_state[6603]
     if (selection_mode=='priority' and attack_state is False and fields.get('目标存在')==1
             and fields.get('目标敌对')==1 and fields.get('目标存活')==1):
         attack=next((pair for pair in ordered if isinstance(pair[1],dict)
@@ -152,10 +157,13 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
             if state.get('combat') is False:
                 trace.append({'index':index,'spellID':row.get('spellID'),'result':False,'reason':'每战斗一次：等待进入战斗'}); continue
         sid=row.get('spellID')
-        if sid==6603 and (attack_state is True or attack_state is None and state.get('succeeded',{}).get(6603) is True):
-            trace.append({'index':index,'spellID':sid,'result':False,
-                          'reason':'本目标自动攻击已公开确认启动；避免重复切换'})
-            continue
+        if sid in continuous_state:
+            _cstate=continuous_state[sid]
+            if _cstate is True or (_cstate is None and state.get('succeeded',{}).get(sid) is True):
+                _label={6603:'自动攻击',5019:'射击',75:'自动射击'}[sid]
+                trace.append({'index':index,'spellID':sid,'result':False,
+                              'reason':'本目标'+_label+'已公开确认启动；避免重复切换'})
+                continue
         if type(sid) is not int or sid<=0:
             trace.append({'index':index,'result':None,'reason':'技能 ID 未知'}); unknown.append(index); continue
         if excluded_spell_id is not None and sid==excluded_spell_id:

@@ -86,6 +86,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
         # HUD 单点「运行意图」锁存：对齐原版 intent 与「是否正在派发」分离。
         # 绿灯关门/脱战暂停只关门禁、不关意图 → 保持蓝灯；只有 Stop 才回红灯。
         self.hud_run_intent=False
+        # HUD 推荐图标/名称固定：记住最近一次由公开候选确认的技能，公开帧短暂过期
+        # 或APL暂时无候选时沿用，避免显示层在技能图标与职业图标之间来回跳。仅在
+        # 新的明确候选到达时更新；存储层名称/图标目录本身已是只增不覆盖。
+        self._last_recommendation=None  # (spell_id, name, attack, icon)
         self._spell_name_dirty=False
         # 启动后只做一次：首帧动作栏可用时自动校准并保存工作区。
         self._startup_workspace_synced=False
@@ -632,12 +636,15 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if recommendation_status not in ('CANDIDATE','NO_CANDIDATE'):
             issue='推荐状态：'+recommendation_status+' · '+report.get('reason','等待有效推荐')
         candidate=report.get('candidate')
-        if not candidate and any(item.get('spellID')==6603 and item.get('reason')=='本目标自动攻击已公开确认启动；避免重复切换' for item in report.get('rows',[])):
+        _confirmed_continuous=next((item.get('spellID') for item in report.get('rows',[])
+            if item.get('spellID') in (6603,5019,75)
+            and isinstance(item.get('reason'),str) and '已公开确认启动；避免重复切换' in item['reason']),None)
+        if not candidate and _confirmed_continuous is not None:
             # 展示已经确认的托底攻击状态，不修改实际发键候选或重复切换攻击。
-            candidate={'spellID':6603}
+            candidate={'spellID':_confirmed_continuous}
             from binding_codes import binding_from_token
             actions=fields.get('动作目录',[]) if fields else []
-            action=next((item for item in actions if item.get('id')==6603 and binding_from_token(item.get('key'))),None)
+            action=next((item for item in actions if item.get('id')==_confirmed_continuous and binding_from_token(item.get('key'))),None)
             if action: candidate['binding']=binding_from_token(action['key'])
         sid=candidate.get('spellID') if isinstance(candidate,dict) else None
         if sid:
@@ -655,13 +662,21 @@ class Workbench(ProjectTransferActions,QMainWindow):
                     hud_icon=self.assets.icon('spell',sid)
             else:
                 hud_icon=self.assets.icon('spell',sid)
-            self.hud.set_recommendation(hud_icon,self._hud_spell_name(sid),attack=(sid in DEFAULT_ATTACK_ICONS))
+            _hud_name=self._hud_spell_name(sid); _hud_attack=(sid in DEFAULT_ATTACK_ICONS)
+            self.hud.set_recommendation(hud_icon,_hud_name,attack=_hud_attack)
+            # 固定最近一次已公开确认的推荐：仅候选明确时刷新，供无候选/帧过期时沿用。
+            self._last_recommendation=(sid,_hud_name,_hud_attack,hud_icon)
         else:
-            # 与原版 HUD 一致：APL 无候选时显示当前职业图标。公开帧短暂过期时
-            # current_class 会被清空，此时沿用同一角色最近一次公开职业，避免把
-            # 熟悉的职业图标误退化为问号；职业从未确认过才显示占位。
-            class_token=self.current_class or self.historical_class
-            self.hud.set_recommendation(self.assets.class_icon(class_token),'职业图标' if class_token else '推荐未知',attack=False)
+            # 固定显示：APL 暂时无候选或公开帧短暂过期时，沿用最近一次已确认的技能
+            # 图标/名称，不在技能与职业图标之间来回跳。仅当从未确认过任何候选时
+            # 才回退到职业图标（职业也未知则显示占位）。与存储层"已获取即固定"一致。
+            if self._last_recommendation is not None:
+                _sid,_name,_attack,_icon=self._last_recommendation
+                self.hud.set_recommendation(_icon,_name,attack=_attack)
+            else:
+                class_token=self.current_class or self.historical_class
+                self.hud.set_recommendation(self.assets.class_icon(class_token),
+                                            '职业图标' if class_token else '推荐未知',attack=False)
         preview_ids=[]
         for item in report.get('rows',[]):
             other=item.get('spellID')
@@ -3758,11 +3773,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
         reading=identity[1] if isinstance(identity,tuple) and len(identity)>=2 else None
         window=getattr(self,'arcane_stack_window',None)
         predicted=predicted_stack(window,reading,arcane_id)
-        suppressed=window.is_suppressed() if hasattr(window,'is_suppressed') else False
-        if predicted<cap and not suppressed:
+        if predicted<cap:
             return candidate,None,None
-        # 达上限或 18 秒抑制态：排除奥冲行重跑 APL，取下一个非奥冲候选。
-        # 抑制态下真值被强制清零，若按 predicted<cap 放行，会在限制外重新放奥冲。
+        # 用户 2026-12-20 裁定：不设 18 秒到期抑制态；仅前瞻层数达上限才
+        # 排除奥冲行重跑 APL，取下一个非奥冲候选。0 层按 0 层策略正常放行。
         runtime=self.cast_history.state_for_rows(rows,now,
             self.priority_config[0] if isinstance(self.priority_config,tuple) else None)
         runtime['arcane_stack_window']=window
@@ -3775,10 +3789,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
         log=self.priority_audit
         if log is not None:
             log.write('predispatch_arcane_cap',reading_spell=reading,predicted=predicted,cap=cap,
-                suppressed=suppressed,excluded_spell=arcane_id,
+                excluded_spell=arcane_id,
                 next_spell=(report.get('candidate') or {}).get('spellID'))
-        reason=('奥冲18秒窗口到期抑制态，禁止重新派发奥冲' if suppressed
-                else '奥冲前瞻层数 '+str(predicted)+' 达上限 '+str(cap)+'，跳过奥冲改走下一技能')
+        reason='奥冲前瞻层数 '+str(predicted)+' 达上限 '+str(cap)+'，跳过奥冲改走下一技能'
         self._predispatch_block(reason)
         alt=report.get('candidate')
         if not isinstance(alt,dict):

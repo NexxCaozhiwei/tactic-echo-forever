@@ -97,20 +97,22 @@ def test_真值2层_无替代技能_候选为空_不硬派奥冲():
     assert report['candidate'] is None
 
 
-def test_18秒到期抑制态_门槛排除奥冲而非放行():
-    """回归：到期清零后真值锁 0，若门槛按 0<cap 放行会在限制外重放奥冲。
-    修复后抑制态下门槛必须继续排除奥冲。"""
+def test_18秒到期清零后0层_真值门槛按0层放行奥冲():
+    """用户 2026-12-20 裁定：不设抑制态。到期真值 0 层按 0 层策略放行奥冲。"""
     start = time.monotonic() - 20.0
     fields = make_fields((True, True, True, True), stamp=start)
     window = ArcaneStackWindow()
     window.observe(fields)  # 4 层，开窗于 start
     fresh = make_fields((True, True, True, True), stamp=time.monotonic())
-    window.observe(fresh)  # 距开窗 20 秒：到期硬清零，且抑制陈旧 4 层重开
+    window.observe(fresh)  # 距开窗 20 秒：到期硬清零
     assert window.value() == 0
-    assert window.is_suppressed() is True
+    # 下一帧四格 NULL：战斗中沿用 0 层，无抑制态
+    null_fields = make_fields((None, None, None, None), stamp=time.monotonic())
+    window.observe(null_fields)
+    assert window.value() == 0
     runtime = {'arcane_stack_window': window, 'arcane_gate_truth': True}
-    report = preview_priority(rows(), fresh, time.monotonic(), runtime_state=runtime)
-    assert report['candidate']['spellID'] == FROST  # 抑制态：排除奥冲落寒冰箭，不放行
+    report = preview_priority(rows(), null_fields, time.monotonic(), runtime_state=runtime)
+    assert report['candidate']['spellID'] == AB  # 0 层放行奥冲
 
 
 def test_显式前瞻门槛优先_不被真值门槛重复裁决():

@@ -133,9 +133,9 @@ def test_候选已是寒冰箭_门槛不干预(app, tmp_path):
         close(w)
 
 
-def test_18秒到期抑制态_前瞻门槛也排除奥冲(app, tmp_path):
-    """回归：到期后真值锁 0，前瞻 predicted=0+读寒冰箭=0<cap。
-    若门槛只看 predicted 会放行奥冲；抑制态必须强制排除。"""
+def test_18秒到期清零后0层_前瞻门槛按0层放行奥冲(app, tmp_path):
+    """用户 2026-12-20 裁定：不设抑制态。到期真值 0 层时前瞻 predicted=0<cap，
+    预派发门槛不得排除奥冲。"""
     start = time.monotonic() - 20.0
     fields = make_fields(start, (True, True, True, True), FROST)  # 4层开窗，读寒冰箭
     w = Workbench(tmp_path, observe=False)
@@ -151,16 +151,15 @@ def test_18秒到期抑制态_前瞻门槛也排除奥冲(app, tmp_path):
     w.priority_group_consumed = set()
     w.arcane_stack_window = ArcaneStackWindow()
     w.arcane_stack_window.observe(fields)  # 开窗于 start
-    fresh = make_fields(time.monotonic(), (True, True, True, True), FROST)  # 20 秒后，仍报4层
-    w.arcane_stack_window.observe(fresh)  # 到期清零 + 抑制
+    fresh = make_fields(time.monotonic(), (True, True, True, True), FROST)  # 20 秒后
+    w.arcane_stack_window.observe(fresh)  # 到期本帧硬清零
     w.latest_fields = fresh
     assert w.arcane_stack_window.value() == 0
-    assert w.arcane_stack_window.is_suppressed() is True
     candidate = {'index': 1, 'spellID': AB, 'key': 1, 'binding': 'Q', 'group': False}
     try:
         result, row, info = w._arcane_predispatch_gate(fresh, time.monotonic(), candidate,
                                                        {'index': 1, 'group': False})
-        assert result['spellID'] == FROST  # 抑制态：奥冲被排除，落到寒冰箭
-        assert row['spellID'] == FROST
+        assert result['spellID'] == AB  # 0 层正常放行奥冲，门槛未触发
+        assert row is None
     finally:
         close(w)

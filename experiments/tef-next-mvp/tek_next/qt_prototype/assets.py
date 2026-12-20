@@ -11,7 +11,8 @@ from PySide6.QtGui import QColor, QIcon, QImage, QImageReader, QPainter, QPixmap
 from asset_manifest import discover_probe_data, discover_probe_manifests, discover_spellbook_snapshots, read_manifest
 from blp_poc import convert_blp
 from diagnostics import SessionLog
-from .casc_resources import CascResourceService, cache_png_path, read_resource_index_report, inherit_hashes_from_sibling_builds
+from .casc_resources import (CascResourceService, cache_png_path, read_resource_index_report,
+    inherit_hashes_from_sibling_builds, inherit_icon_mappings_from_sibling_builds, read_icon_mappings)
 
 # 攻击类技能(6603 自动攻击 / 5019 魔杖射击 / 75 自动射击)的实验自带默认图标。
 # 固定显示，不随实时武器或清单映射变化；三者视觉语言一致但主体不同。
@@ -38,6 +39,21 @@ CLASS_ATLAS_ID=131146
 CLASS_ICON_CELLS={'WARRIOR':(0,0),'MAGE':(1,0),'ROGUE':(2,0),'DRUID':(3,0),
     'HUNTER':(0,1),'SHAMAN':(1,1),'PRIEST':(2,1),'WARLOCK':(3,1),
     'PALADIN':(0,2),'DEATHKNIGHT':(1,2),'MONK':(2,2),'DEMONHUNTER':(3,2),'EVOKER':(0,3)}
+
+def build_mapping(entries):
+    """把图标映射条目构建成运行时 (kind,objectID)->fileDataID 字典。
+
+    _apply_manifest_result 与 _apply_identity 共用，确保从游戏清单应用和从本地缓存
+    恢复得到完全一致的映射；同一键出现冲突 fileDataID 时置 None，与既有语义一致。
+    """
+    mapping={}
+    for entry in entries:
+        data_id=entry.get('fileDataID');category=entry.get('category');object_id=entry.get('objectID')
+        if entry.get('quality')!='PUBLIC' or not data_id or not category or object_id is None: continue
+        key=('cdm',entry.get('cdmCategory'),object_id,entry.get('spellID')) if category=='cdm' else (category,object_id)
+        if key in mapping and mapping[key]!=data_id: mapping[key]=None
+        else: mapping[key]=data_id
+    return mapping
 
 class _Signals(QObject):
     finished=Signal(str,object)
@@ -72,6 +88,7 @@ class AssetService(QObject):
         self.cache=self.base_cache/'unverified'; self.mapping={}; self.generation=0; self.pending=set(); self.missing=set()
         self.resource_index_status='missing'; self._index_warned=False
         self.live_icon_ids=[]  # 实时上报但缓存缺失的图标（如主手武器），供下次同步一并提取
+        self.cross_build_icon_ids=[]  # 仅图标来源：产品相同但 build 不同的旧清单 fileDataID，不参与资格判断
         self.game_root=None; self.local_identity=None; self.manifest_identity=None; self.manifest=None; self.manifest_entries=[]; self.file_hashes={}; self.spellbook_catalogs=[]; self.performance_snapshots=[]
         self.pool=QThreadPool(self); self.pool.setMaxThreadCount(1); self.signals=_Signals(self)
         self.signals.finished.connect(self._finished); self.signals.failed.connect(self._job_failed)
@@ -186,6 +203,25 @@ class AssetService(QObject):
                 self.file_hashes.update(inherited)
                 self.resource_index_status='ok'
                 self.resource_audit.write('resource_index_inherited',client=list(identity),entries=len(inherited))
+        # 图标映射继承独立于哈希继承：本 build 索引可能已由旧版本继承过（只有哈希、
+        # 没有映射），此时 status 已是 ok 但映射表为空，图标一律显示 ?。只要当前 build
+        # 有可用 PNG、且尚无映射文件，就从兄弟 build（含内置包）补继承一次；只保留
+        # fileDataID 已有真实 PNG 的 PUBLIC 条目，client 重写为当前 build，绝不覆盖已有映射。
+        if (identity and identity[0]=='wowf' and identity[1] and self.file_hashes
+                and not (self.cache/'icon-mappings.json').is_file()):
+            bundled=bundled_resource_cache_dir()
+            extras=[bundled/'wowf'] if bundled and (bundled/'wowf').is_dir() else []
+            inherited_mappings=inherit_icon_mappings_from_sibling_builds(self.cache,identity,self.file_hashes,extras)
+            if inherited_mappings:
+                self.resource_audit.write('resource_mappings_inherited',client=list(identity),entries=len(inherited_mappings))
+        # 运行时映射字典必须在任何身份路径下都可用：磁盘上的 icon-mappings.json 是本 build
+        # 累积的权威图标目录，但此前只有 _apply_manifest_result 会填充 self.mapping。当客户端
+        # build 与游戏内清单不一致（走 cross_build 分支）时那条路径不执行，导致所有列表和 HUD
+        # 图标长期显示 ?。这里从当前 build 的本地映射文件恢复一份基线；随后若有精确清单，
+        # _apply_manifest_result 会用清单映射覆盖它，保持精确清单优先。
+        local_entries=read_icon_mappings(self.cache,identity)
+        if local_entries:
+            self.mapping=build_mapping(local_entries)
         if self.resource_index_status=='ok': self._index_warned=False
         elif self.resource_index_status!='missing':
             # 索引存在但读不出（版本不符或内容损坏）时不静默：这是整批图标变成 ? 的根因。
@@ -247,7 +283,12 @@ class AssetService(QObject):
         for live_id in self.live_icon_ids:
             if type(live_id) is int and live_id not in self.file_hashes:
                 entries.append({'quality':'PUBLIC','category':'live','objectID':live_id,'fileDataID':live_id})
-        self.resource_audit.write('resource_sync_started',client=list(self.local_identity),entries=len(entries),file_ids=len({e.get('fileDataID') for e in entries if isinstance(e,dict)}),live_icons=list(self.live_icon_ids))
+        # 产品相同但 build 不同的旧清单：仅把图标 FileDataID 纳入同步请求，
+        # 不写 mapping、不用于资格判断。客户端升级后游戏内清单未重导时靠它补齐图标。
+        for old_id in self.cross_build_icon_ids:
+            if type(old_id) is int and old_id>=1 and old_id not in self.file_hashes:
+                entries.append({'quality':'PUBLIC','category':'cross_build_icon','objectID':old_id,'fileDataID':old_id})
+        self.resource_audit.write('resource_sync_started',client=list(self.local_identity),entries=len(entries),file_ids=len({e.get('fileDataID') for e in entries if isinstance(e,dict)}),live_icons=list(self.live_icon_ids),cross_build_icons=len(self.cross_build_icon_ids))
         self.casc.start(tool,storage,self.local_identity,self.cache,entries,self.file_hashes)
     def cancel_sync(self):
         queued=self._queued_sync_tool is not None
@@ -301,15 +342,36 @@ class AssetService(QObject):
             for entry in candidates if isinstance(entry,dict) and isinstance(entry.get("performance"),dict)]
         self.performance_ready.emit(self.performance_snapshots)
         compatible=[]
+        same_product=[]  # 产品相同但 build 不同：仅作图标 FileDataID 来源，不充当当前 build 的权威清单
         for candidate in candidates:
             manifest=candidate.get('manifest') if isinstance(candidate,dict) else None
             identity=self._client_identity_of(manifest)
-            if identity and self.local_identity and identity==self.local_identity: compatible.append(candidate)
+            if not identity or not self.local_identity: continue
+            if identity==self.local_identity: compatible.append(candidate)
+            elif identity[0]==self.local_identity[0]: same_product.append(candidate)
         if compatible:
             compatible.sort(key=lambda item:item.get('modified',0) if isinstance(item.get('modified'),(int,float)) else 0,reverse=True)
             chosen=compatible[0]
+            self.cross_build_icon_ids=[]
             return bool(self._apply_manifest_result(chosen.get('path'),chosen.get('manifest')))
-        elif candidates and self.local_identity and any(isinstance(item,dict) and item.get('manifest') for item in candidates):
+        # 精确 build 清单不存在时，允许用同产品旧清单的图标 FileDataID 继续同步。
+        # 图标 FileDataID 跨 build 稳定；这些条目只进同步请求，不写 icon-mappings.json、
+        # 不参与任何技能资格判断，也不把旧清单 client 伪装成当前 build。
+        if same_product:
+            same_product.sort(key=lambda item:item.get('modified',0) if isinstance(item.get('modified'),(int,float)) else 0,reverse=True)
+            chosen=same_product[0]
+            manifest=chosen.get('manifest')
+            ids=[]
+            for entry in (manifest.get('entries') or []) if isinstance(manifest,dict) else []:
+                if not isinstance(entry,dict) or entry.get('quality')!='PUBLIC': continue
+                file_id=entry.get('fileDataID')
+                if type(file_id) is int and file_id>=1: ids.append(file_id)
+            self.cross_build_icon_ids=sorted(set(ids))
+            self.resource_audit.write('resource_manifest_cross_build_icons',
+                manifest_client=list(self._client_identity_of(manifest) or ()),
+                client=list(self.local_identity),file_ids=len(self.cross_build_icon_ids))
+            return True
+        if candidates and self.local_identity and any(isinstance(item,dict) and item.get('manifest') for item in candidates):
             self.failed.emit('已找到本插件资源清单，但产品或 Build 与当前 Forever 客户端不一致。')
         return False
     @staticmethod
@@ -361,12 +423,7 @@ class AssetService(QObject):
         temporary=catalog_path.with_suffix('.tmp')
         temporary.write_text(json.dumps({'client':list(manifest_identity or self.local_identity or ()), 'entries':self.manifest_entries},ensure_ascii=False),encoding='utf8')
         os.replace(temporary,catalog_path)
-        for entry in self.manifest_entries:
-            data_id=entry.get('fileDataID');category=entry.get('category');object_id=entry.get('objectID')
-            if entry.get('quality')!='PUBLIC' or not data_id or not category or object_id is None: continue
-            key=('cdm',entry.get('cdmCategory'),object_id,entry.get('spellID')) if category=='cdm' else (category,object_id)
-            if key in mapping and mapping[key]!=data_id: mapping[key]=None
-            else: mapping[key]=data_id
+        mapping=build_mapping(self.manifest_entries)
         self.mapping=mapping
         # 有映射却读不出哈希索引（版本不符或内容损坏）时图标文件名无法定位，
         # 界面只会长期显示 ?；这里给一次审计诊断，但不弹错误——全新缓存本来就没有索引。
@@ -388,6 +445,8 @@ class AssetService(QObject):
         # 已成功缓存的实时图标不再需要保留在待同步登记里，避免每帧触发重复同步请求。
         if self.live_icon_ids:
             self.live_icon_ids=[file_id for file_id in self.live_icon_ids if file_id not in self.file_hashes]
+        if self.cross_build_icon_ids:
+            self.cross_build_icon_ids=[file_id for file_id in self.cross_build_icon_ids if file_id not in self.file_hashes]
         self.generation+=1; self.missing.clear(); self.changed.emit(); self.sync_finished.emit(result)
     def note_live_icon(self,file_id):
         """登记实时上报的图标 ID（如主手武器），下次同步时一并提取其资源。

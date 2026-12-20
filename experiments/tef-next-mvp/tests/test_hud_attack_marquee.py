@@ -132,3 +132,78 @@ def test_hud_sync_marks_attack_recommendation(app, tmp_path, sid):
     assert called['attack'] is False
     w.hud = real_hud  # 恢复真实 HUD，避免 close 时 controller.save 访问假体属性
     w.close()
+
+
+def test_hud_recommendation_stays_fixed_when_candidate_disappears(app, tmp_path):
+    """已确认的技能图标/名称在候选消失或帧过期时沿用，不回退职业图标。"""
+    from qt_prototype.workbench import Workbench
+    import time
+
+    w = Workbench(tmp_path, observe=False)
+    real_hud = w.hud
+    seen = []
+
+    class FakeHud:
+        def set_recommendation(self, icon, name, attack=False):
+            seen.append((name, attack))
+        def set_details(self, **kw): pass
+        def set_snapshot(self, *a): pass
+        def set_control_state(self, *a, **k): pass
+        def diagnostic_state(self): return {}
+        def close(self): return True
+
+    w.hud = FakeHud()
+    w.observation_status = 'VALID'
+    w.latest_fields = {'观察帧时间': time.monotonic()}
+    w.actions = [{'id': 116, 'kind': 'spell', 'name': '寒冰箭'}]
+    w.current_class = 'MAGE'; w.historical_class = 'MAGE'
+
+    # 第一次：明确候选寒冰箭 → 记录并展示
+    w._hud_recommendation_report = lambda f, now: {
+        'status': 'CANDIDATE', 'candidate': {'spellID': 116}, 'rows': []}
+    w.sync_hud()
+    assert seen[-1][0] == '寒冰箭'
+
+    # 第二次：APL 暂时无候选 → 应沿用寒冰箭，而不是回退"职业图标"
+    w._hud_recommendation_report = lambda f, now: {
+        'status': 'NO_CANDIDATE', 'candidate': None, 'rows': []}
+    w.sync_hud()
+    assert seen[-1][0] == '寒冰箭'
+
+    # 第三次：帧过期（fresh=False）→ 仍沿用寒冰箭
+    w.latest_fields = {'观察帧时间': time.monotonic() - 5}
+    w.sync_hud()
+    assert seen[-1][0] == '寒冰箭'
+
+    w.hud = real_hud
+    w.close()
+
+
+def test_hud_recommendation_falls_back_to_class_only_when_never_confirmed(app, tmp_path):
+    """从未确认过任何候选时才回退职业图标。"""
+    from qt_prototype.workbench import Workbench
+    import time
+
+    w = Workbench(tmp_path, observe=False)
+    real_hud = w.hud
+    seen = []
+
+    class FakeHud:
+        def set_recommendation(self, icon, name, attack=False):
+            seen.append((name, attack))
+        def set_details(self, **kw): pass
+        def set_snapshot(self, *a): pass
+        def set_control_state(self, *a, **k): pass
+        def diagnostic_state(self): return {}
+        def close(self): return True
+
+    w.hud = FakeHud()
+    w.observation_status = 'VALID'
+    w.latest_fields = {'观察帧时间': time.monotonic()}
+    w.current_class = 'MAGE'; w.historical_class = 'MAGE'
+    w._hud_recommendation_report = lambda f, now: {
+        'status': 'NO_CANDIDATE', 'candidate': None, 'rows': []}
+    w.sync_hud()
+    assert seen[-1][0] == '职业图标'
+    w.hud = real_hud
+    w.close()

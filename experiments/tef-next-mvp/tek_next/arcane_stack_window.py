@@ -7,7 +7,9 @@
    叠到 1/2/3/4 层都不刷新锚点；第 18 秒后层数无条件清零（游戏时钟）。
 3. 权威四格（奥冲观察.CDM层数阈值，NATIVE_VISUAL/OBSERVATION_ONLY）给出层数；
    四格为 NULL 时：战斗中沿用上次层数，脱战/起步无历史按 0 层；NULL 不刷新锚点。
-4. 预派发用「前瞻层数」= 真值 +（当前在读技能是奥冲 ? 1 : 0）；前瞻层数达到
+4. 用户 2026-12-20 裁定：不设 18 秒到期抑制态。18 秒清零后层数真值就是 0，
+   按 0 层策略正常放行奥冲；若四格仍报高层则按新 debuff 重新开窗。
+5. 预派发用「前瞻层数」= 真值 +（当前在读技能是奥冲 ? 1 : 0）；前瞻层数达到
    配置上限（如 0..2 的 max=2）时，不预派当前奥冲，改走 APL 下一个非奥冲技能。
    前瞻不写回真值、不建多跳链，每次预派都从真值重算，天然纠偏。
 
@@ -31,9 +33,6 @@ class ArcaneStackWindow:
         self._frame_session = None
         self._combat = None
         self._stamp = None
-        # 18 秒到期后进入抑制态：必须等光环真实结束（四格 0 层或 NULL/脱战/会话变化）
-        # 才能由新的 1 层信号开新窗口，避免陈旧 4 层信号在到期瞬间又立即重开。
-        self._awaiting_zero = False
 
     @staticmethod
     def _bits(fields):
@@ -77,23 +76,24 @@ class ArcaneStackWindow:
         now = stamp if type(stamp) in (int, float) and math.isfinite(stamp) else None
 
         # 窗口到期优先：第 18 秒无条件清零，无论四格报什么（4/10）。
+        # 到期本帧强制输出 0（硬清零语义保留）；不设抑制态，下一帧起按四格
+        # 真值正常求值：真实 0 层或 NULL 均为 0 层，按 0 层策略放行奥冲；
+        # 若四格仍报高层则视为新 debuff 重新开窗。
         if now is not None and self._window_start is not None and now - self._window_start >= self.window_seconds:
             self._stack = 0
             self._window_start = None
-            self._awaiting_zero = True
+            self._stamp = now
+            return self._stack
 
         stack = self._infer(bits) if bits is not None else None
         if stack is not None:
             if stack == 0:
-                # 四格全 false：光环真实结束，关窗并解除抑制，下一 1 层信号可开新窗。
+                # 四格全 false：光环真实结束，关窗，下一 1 层信号可开新窗。
                 self._stack = 0
                 self._window_start = None
-                self._awaiting_zero = False
-            elif self._awaiting_zero:
-                # 到期抑制期：陈旧高层信号不重开窗口，维持 0 层。
-                self._stack = 0
             elif stack >= 1 and self._window_start is None:
                 # 第一次 debuff 生成：开窗，锚点只设定一次。
+                # 18 秒到期清零后若四格仍报高层，视为新 debuff 重新开窗（用户 2026-12-20 裁定：不设抑制）。
                 self._window_start = now
                 self._stack = stack
             else:
@@ -106,20 +106,11 @@ class ArcaneStackWindow:
                 self._stack = 0
             if self._combat is False:
                 self._window_start = None
-                self._awaiting_zero = False
         return self._stack
 
     def value(self):
         """当前真值层数（0..4）。"""
         return self._stack
-
-    def is_suppressed(self):
-        """18 秒到期后的抑制态：真值已被强制清零，但光环尚未真实结束
-        （四格仍报 >=1 层的陈旧信号）。此时不得再放奥冲，否则会在清零后
-        立刻重开、把层数叠到 3/4 层。必须等四格真实 0 层 / 脱战 / 会话变化
-        解除抑制后，才允许新一轮奥冲。
-        """
-        return bool(self._awaiting_zero)
 
     def current(self, fields=None):
         """只读快照，形状与 aura_stacks 记录对齐，供 public_state 覆盖 400573。"""
@@ -160,10 +151,8 @@ def arcane_excluded_spell(rows, window, *, prediction=False, reading_spell_id=No
     cap, arcane_id = predispatch_cap(rows, spell_id=spell_id)
     if cap is None or arcane_id is None or not isinstance(window, ArcaneStackWindow):
         return None
-    # 18 秒到期抑制态：真值虽被强制清零，但光环未真实结束，不得再放奥冲。
-    # 否则清零后的假 0 会被门槛当成"可放"，在限制外一路叠到 3/4 层。
-    if window.is_suppressed():
-        return arcane_id
+    # 用户 2026-12-20 裁定：不设 18 秒到期抑制态。层数真值就是 0..4，
+    # 0 层按 0 层策略正常放行奥冲；仅当层数达配置上限才排除。
     level = predicted_stack(window, reading_spell_id, arcane_id) if prediction else window.value()
     return arcane_id if level >= cap else None
 
