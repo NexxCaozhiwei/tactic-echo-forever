@@ -6,7 +6,9 @@ import pytest
 np = pytest.importorskip("numpy", reason="WGC像素测试依赖独立构建环境中的NumPy")
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tek_next"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tek_lab"))
 from wgc_matrix_capture import WgcCaptureError, WgcFrameTimeout, WgcMatrixCapture
+from layout import MATRIX_X, MATRIX_Y, FORMAT10_CELL
 
 
 class FakeControl:
@@ -84,7 +86,7 @@ def test_format10_observer_passes_wgc_window_frames_to_the_existing_decoder(monk
 
     class FakeReader:
         def read(self, image, size, now, rect):
-            assert image is not None and size == 3 and rect == (0, 0, 600, 200)
+            assert image is not None and size == FORMAT10_CELL and rect == (0, 0, 600, 200)
             assert type(now) in (int, float)
             return "OBSERVING", "WGC帧", {"采集帧身份": {"session": 1, "tick": 2}}
         def reset(self): pass
@@ -105,7 +107,7 @@ def test_format10_observer_passes_wgc_window_frames_to_the_existing_decoder(monk
     observer.stop_event = StopAfterOneFrame()
     observer.run_format10()
     assert capture.target_hwnd == 77
-    assert capture.called[0][0] == (16, 128, 496, 176)
+    assert capture.called[0][0] == (MATRIX_X, MATRIX_Y, MATRIX_X + 160*FORMAT10_CELL, MATRIX_Y + 16*FORMAT10_CELL)
     assert capture.closed
     target=next(values for event,values in observer.log.events if event=='capture_target')
     assert target['target']['hwnd']==77 and target['target']['pid']==88

@@ -6,7 +6,7 @@ import queue
 import threading
 import time
 from asset_manifest import _Parser, MAX_BYTES
-from layout import MATRIX_X, MATRIX_Y, MATRIX_CELL
+from layout import MATRIX_X, MATRIX_Y, MATRIX_CELL, FORMAT10_CELL
 from protocol import decode
 from state_store import StateStore
 from configured_observations import ConfiguredObservations, IndependentVisuals, attach_native
@@ -178,6 +178,7 @@ class Observer:
         previous_loop_started=None
         try:
             while not self.stop_event.is_set():
+                bounds=None
                 loop_started=time.perf_counter()
                 if self.performance and previous_loop_started is not None:
                     self.performance.record('TEK桌面观察间隔毫秒',(loop_started-previous_loop_started)*1000)
@@ -199,7 +200,7 @@ class Observer:
                         if backend=='wgc':
                             if capture.target_hwnd!=window['hwnd']:
                                 capture.set_target(window['hwnd']); reader.reset()
-                        x=rect[0]+MATRIX_X; y=rect[1]+MATRIX_Y; s=MATRIX_CELL
+                        x=rect[0]+MATRIX_X; y=rect[1]+MATRIX_Y; s=FORMAT10_CELL
                         if x+160*s>rect[2] or y+16*s>rect[3]: raise ValueError('游戏客户区小于 Format 10 矩阵')
                         bounds=(x,y,x+160*s,y+16*s)
                         capture_started=time.perf_counter()
@@ -248,6 +249,10 @@ class Observer:
                     signature=result[0]
                     if self.log and signature!=previous:
                         self.log.write('format10_quality',status=signature,reason=result[1],backend=backend)
+                        if signature=='INVALID' and bounds is not None:
+                            self.log.write('format10_geometry_hint',cell_size=FORMAT10_CELL,
+                                           bounds=bounds,
+                                           hint='Format 10 格宽为1物理像素；格距不符请重载游戏端插件并检查UI缩放，桌面端不自动跟随')
                         previous=signature
                 except Exception as exc:
                     reader.reset(); self.visual_observations=(); self.post(('INVALID','Format 10 读取失败：'+str(exc),None))

@@ -273,9 +273,8 @@ def test_probe_emits_only_simulated_frame_and_stops_when_legacy_appears():
     lua.execute('SlashCmdList.TEFFORMAT10PROBE("start"); probe.scripts.OnUpdate(probe,0.06)')
     image=Image.new('RGB',(160,16)); colors=lua.globals().colors
     for i in range(2560): image.putpixel((i%160,i//160),tuple(round(colors[i+1][c]*255) for c in (1,2,3)))
-    # 发送端声明格宽为3，按3×3复制测试颜色而不改变语义。
-    image=image.resize((480,48),Image.Resampling.NEAREST)
-    frame=decode_frame(image,3)
+    # 发送端声明格宽为1，按1×1使用测试颜色而不改变语义。
+    frame=decode_frame(image,1)
     assert frame.mode==0 and frame.sequence==1
     lua.execute('''
       function UnitClass() return "法师","MAGE" end; function UnitLevel() return 60 end
@@ -287,7 +286,7 @@ def test_probe_emits_only_simulated_frame_and_stops_when_legacy_appears():
     # 中心采样使用同一绘制结果。
     small=Image.new('RGB',(160,16))
     for i in range(2560): small.putpixel((i%160,i//160),tuple(round(colors[i+1][c]*255) for c in (1,2,3)))
-    frame=decode_frame(small.resize((480,48),Image.Resampling.NEAREST),3)
+    frame=decode_frame(small,1)
     assert frame.mode==1 and list(frame.public[18:28])==[8,60,1,0,0,0,255,255,0,161]
     lua.execute('legacy=true; probe.scripts.OnUpdate(probe,0.06)')
     assert lua.globals().shown is False

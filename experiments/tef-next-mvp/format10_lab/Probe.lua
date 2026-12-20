@@ -34,14 +34,33 @@ local function actions(payload)
  end
  payload[2125]=catalog.available and 1 or 0
 end
-local function geometry()
- if type(issecretvalue)~="function" or not PixelUtil or type(PixelUtil.GetPixelToUIUnitFactor)~="function" then return nil end
- local ok,factor=pcall(PixelUtil.GetPixelToUIUnitFactor)
- local good,scale=pcall(UIParent.GetEffectiveScale,UIParent)
- if not ok or not good then return nil end
- local a,sa=pcall(issecretvalue,factor); local b,sb=pcall(issecretvalue,scale)
- if not a or not b or sa~=false or sb~=false or type(factor)~="number" or type(scale)~="number" or factor<=0 or scale<=0 then return nil end
- return factor/scale
+local function positive(value)
+ if type(issecretvalue)~="function" then return nil end
+ local ok,secret=pcall(issecretvalue,value)
+ if not ok or secret~=false or type(value)~="number" or value~=value or value<=0 or value==math.huge then return nil end
+ return value
+end
+-- 物理像素转 UI 单位：暴雪 PixelUtil 的 factor 为 768/物理高度且不含 UI 缩放，
+-- 完整换算为 像素 * factor / 有效缩放；原生接口缺失时按公开物理高度兜底。
+-- 未知或 Secret 一律阻断，不以默认值猜测几何。
+local function uiUnitsForPixels(pixels)
+ if type(issecretvalue)~="function" then return nil end
+ local okScale,scale=pcall(UIParent.GetEffectiveScale,UIParent)
+ scale=okScale and positive(scale) or nil
+ if not scale then return nil end
+ local factor
+ if PixelUtil and type(PixelUtil.GetPixelToUIUnitFactor)=="function" then
+  local ok,value=pcall(PixelUtil.GetPixelToUIUnitFactor)
+  factor=ok and positive(value) or nil
+ end
+ if not factor then
+  if type(GetPhysicalScreenSize)~="function" then return nil end
+  local okSize,_,height=pcall(GetPhysicalScreenSize)
+  height=okSize and positive(height) or nil
+  factor=height and 768/height or nil
+ end
+ if not factor then return nil end
+ return positive(pixels*factor/scale)
 end
 local function legacyLoaded()
  local fn=C_AddOns and C_AddOns.IsAddOnLoaded or IsAddOnLoaded
@@ -63,10 +82,11 @@ local function measured(name,fn,...)
 end
 local function start(mode)
  if legacyLoaded()~=false then stop("旧实验插件仍加载或状态未知；请先关闭旧实验插件并重载。") return end
- local units=geometry()
- if not units then stop("无法确认像素缩放。") return end
- local cell=3*units
- frame:ClearAllPoints(); frame:SetPoint("TOPLEFT",UIParent,"TOPLEFT",16*units,-128*units)
+ local cell=uiUnitsForPixels(1)
+ local originX=uiUnitsForPixels(16)
+ local originY=uiUnitsForPixels(128)
+ if not cell or not originX or not originY then stop("无法确认像素缩放。") return end
+ frame:ClearAllPoints(); frame:SetPoint("TOPLEFT",UIParent,"TOPLEFT",originX,-originY)
  frame:SetSize(160*cell,16*cell)
  for i=0,2559 do
   local t=cells[i+1] or frame:CreateTexture(nil,"ARTWORK"); cells[i+1]=t
@@ -111,7 +131,7 @@ local function start(mode)
    if lab.Format10AutoAttack then measured("自动攻击图标序列化",lab.Format10AutoAttack.write,payload) end
    if lab.RuntimeControls then measured("运行控制序列化",lab.RuntimeControls.write,payload) end
   end
-  local bytes=measured("Format 10 编码",lab.Format10Codec.encode,payload,session,sequence,1,mode,3)
+  local bytes=measured("Format 10 编码",lab.Format10Codec.encode,payload,session,sequence,1,mode,1)
   if not bytes then stop("模拟帧编码失败。") return end
   local changed=0
   for i=1,2560 do
