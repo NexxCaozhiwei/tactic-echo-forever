@@ -1945,17 +1945,17 @@ def test_inspector_controls_remain_separate_when_advanced_open(app,tmp_path):
 def test_strategy_properties_fold_into_advanced_settings(app,tmp_path):
     """策略属性表单默认收起在「高级设置」内；按钮改名与策略树标题仅为呈现层，不破坏字段语义。"""
     w=Workbench(tmp_path,observe=False); w.resize(1180,800); w.show()
-    assert w.advanced_toggle.text()=='高级设置'
+    assert w.advanced_toggle.text()=='高级' and w.advanced_toggle.toolTip()=='高级设置'
     assert not w.advanced_area.isVisible() and not w.target.isVisible()
     w.advanced_toggle.setChecked(True); app.processEvents()
     assert w.advanced_area.isVisible() and w.target.isVisible() and w.group_name.isVisible()
     w.advanced_toggle.setChecked(False); app.processEvents()
     assert not w.advanced_area.isVisible() and not w.target.isVisible()
-    # 策略条件树保留常驻，并有明确标题与空白提示，避免被误认为无意义空白块。
+    # 策略区常驻标题 + 空态轻量提示（空策略树收起，改显示占位，避免大片空白）。
     from PySide6.QtWidgets import QLabel
-    assert w.strategy_tree.isVisible()
+    assert w.strategy_empty.isVisible() and not w.strategy_tree.isVisible()
     labels=[label.text() for label in w.findChildren(QLabel)]
-    assert '策略条件列表' in labels and any('尚未添加条件' in text for text in labels)
+    assert '策略条件列表' in labels and any('未添加策略条件' in text for text in labels)
     w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
 
 def test_new_apl_plan_copy_select_clear_and_undo(app,tmp_path,monkeypatch):
@@ -1994,9 +1994,14 @@ def test_strategy_action_buttons_stay_outside_the_scroll_area(app,tmp_path):
     from PySide6.QtWidgets import QPushButton, QScrollArea
     w=Workbench(tmp_path,observe=False)
     labels={button.text() for button in w.strategy_actions.findChildren(QPushButton)}
-    assert labels=={'使用策略','跳过策略','添加条件','编辑条件','删除','撤销','保存策略'}
-    assert all(button.objectName()=='compact' for button in w.strategy_actions.findChildren(QPushButton)
-               if button.text() in ('撤销','保存策略'))
+    # 折叠按钮已由 QToolButton 改为 QPushButton（与同行同宽度口径），一并纳入集合。
+    assert labels=={'高级','探测','使用','跳过','添加','编辑','删除','撤销','保存'}
+    # 完整语义保留在 tooltip。
+    tips={button.text():button.toolTip() for button in w.strategy_actions.findChildren(QPushButton)}
+    assert tips['高级']=='高级设置' and tips['探测']=='探测预览' and tips['保存']=='保存策略'
+    # 撤销／保存与其它策略按钮同高（不再用偏小的 compact），视觉更整齐。
+    heights={button.text():button.height() for button in w.strategy_actions.findChildren(QPushButton)}
+    assert heights['撤销']==heights['保存']==heights['使用']
     for button in w.strategy_actions.findChildren(QPushButton):
         node=button.parentWidget()
         while node is not None and node is not w:
@@ -2775,14 +2780,22 @@ def test_plan_toolbar_is_compact_and_semantic(app,tmp_path):
     from PySide6.QtWidgets import QPushButton, QSizePolicy, QLabel
     w=Workbench(tmp_path,observe=False)
     buttons={button.text():button for button in w.findChildren(QPushButton)}
-    select=buttons['设为选用方案']; clear=buttons['清空方案']; remove=buttons['删除技能']
+    select=buttons['选用']; clear=buttons['清空']; remove=buttons['删除']
     assert select.objectName()=='primary' and '选用' in select.toolTip() and '启用' in select.toolTip()
     assert clear.objectName()=='danger-outline' and remove.objectName()=='danger-outline'
-    for name in ('重命名方案','启用 / 停用方案','设为选用方案','复制到其他方案','清空方案',
-                 '添加技能 ID','以选中技能新建组','复制技能','删除技能','上移','下移'):
+    # 精简文案的完整语义保留在 tooltip。
+    full={'重命名':'重命名方案','启用/停用':'启用 / 停用方案','复制方案':'复制到其他方案',
+          '清空':'清空方案','添加 ID':'添加技能 ID','新建组':'以选中技能新建组',
+          '复制':'复制技能','删除':'删除技能','校准等级':'按动作栏校准等级'}
+    for display,original in full.items():
+        assert original in buttons[display].toolTip(), (display,buttons[display].toolTip())
+    for name in ('重命名','启用/停用','选用','复制方案','清空',
+                 '添加 ID','新建组','复制','删除','上移','下移','校准等级'):
         policy=buttons[name].sizePolicy()
-        assert policy.horizontalPolicy()==QSizePolicy.Policy.Fixed
+        # Expanding 水平策略：按钮按比例拉伸填满整行（两端对齐），垂直固定。
+        assert policy.horizontalPolicy()==QSizePolicy.Policy.Expanding
         assert policy.verticalPolicy()==QSizePolicy.Policy.Fixed
+        assert buttons[name].property('zone')=='middle'
     muted=[label.text() for label in w.findChildren(QLabel) if label.objectName()=='muted']
     assert '方案' in muted and '技能' in muted
     w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
@@ -2942,3 +2955,39 @@ def test_sequence_unknown_receipt_never_locks_cursor(app,tmp_path):
     assert '核查' not in w.sequence_status.text()
     assert any(name=='list_problem_continued' for name,_ in w.priority_audit.events)
     w.close()
+
+
+def test_all_name_display_points_fall_back_to_spell_catalog(app,tmp_path,monkeypatch):
+    """技能表/HUD/资源库名称显示统一接固化目录：行内与观察都缺名时反查历史目录。"""
+    import qt_prototype.workbench as module
+    class Catalog:
+        names={25780:'正义之怒',20166:'智慧圣印',6603:'攻击'}
+        def name_of(self,sid): return self.names.get(sid)
+        def observe_fields(self,fields): return False
+        def observe_spellbook(self,rows): return False
+        def save(self): return True
+    monkeypatch.setattr(module,'get_spell_name_catalog',lambda:Catalog())
+    w=Workbench(tmp_path,observe=False)
+    w.actions=[]  # 清空当前观察，迫使走目录兜底
+    # 1) 技能表显示：无 name 的旧 ID 反查目录
+    assert w._display_skill_name({'spellID':25780})=='正义之怒'
+    assert w._display_skill_name({'spellID':99999})=='名称未知'
+    # 行内显式名优先于目录
+    assert w._display_skill_name({'spellID':25780,'name':'自定义名'})=='自定义名'
+    # 2) HUD 名称：目录兜底
+    assert w._hud_spell_name(25780)=='正义之怒'
+    assert w._hud_spell_name(99999)=='法术 99999'
+    # 3) 资源库条目：显式名缺失时按 id 反查目录
+    w.library_model.clear()
+    from PySide6.QtGui import QStandardItem
+    catalog_wb=get_spell_name_catalog if False else None  # 显式名条目不受影响
+    w.spellbook_rows=[]; w.selected_source='全部'; w.browse='全部'; w.assets.manifest_entries=[]
+    w.library_source.setCurrentIndex(w.library_source.findData('全部'))
+    w.refresh_library()
+    # 构造一个动作栏条目走 refresh_library 的目录兜底
+    w.actions=[{'kind':'spell','id':6603,'name':'','key':1,'source':'actionbar_spell'}]
+    w.library_source.setCurrentIndex(w.library_source.findData('actionbar_spell'))
+    w.refresh_library()
+    labels=[w.library_model.item(i).text() for i in range(w.library_model.rowCount())]
+    assert any(label.startswith('攻击 · 6603') for label in labels), labels
+    w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()

@@ -44,6 +44,9 @@ QPushButton, QToolButton {{ background: #ffffff; border: 1px solid {BORDER_STRON
 QPushButton:hover, QToolButton:hover {{ border-color: {PRIMARY}; background: {PRIMARY_LIGHT}; }}
 QPushButton:focus, QToolButton:focus {{ border-color: {PRIMARY}; }}
 QPushButton:pressed {{ background: {PRIMARY_LIGHT}; }}
+QToolButton:checked, QPushButton#foldToggle:checked {{ background: {PRIMARY_LIGHT}; border-color: {PRIMARY}; color: {PRIMARY_DARK}; font-weight: 600; }}
+/* 折叠按钮与其它工具按钮同宽：按文字自然宽度，不额外撑宽。
+   曾设 min-width:96px 导致「高级设置/探测预览」比同行按钮宽一大截，视觉参差。 */
 QPushButton:disabled {{ color: {TEXT_DISABLED}; background: #f5f6f8; border-color: {BORDER}; }}
 QPushButton#primary {{ background: {PRIMARY}; border-color: {PRIMARY}; color: white; }}
 QPushButton#secondary {{ background: #ffffff; border-color: {BORDER_STRONG}; color: {TEXT_SUB}; }}

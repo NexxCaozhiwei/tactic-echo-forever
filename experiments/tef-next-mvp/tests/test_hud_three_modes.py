@@ -42,11 +42,38 @@ def test_paint_does_not_read_state_or_change_recommendation():
         assert hud.toolTip()==original
     hud.close()
 
+def test_hud_hidden_without_ap_signal_even_in_foreground(tmp_path):
+    """未检测到 AP 信号时，即使处于游戏前台也不显示 HUD。"""
+    from types import SimpleNamespace
+    app=QApplication.instance() or QApplication([])
+    w=Workbench(tmp_path,observe=False); w.hud_visibility_timer.stop()
+    w.hud_foreground=SimpleNamespace(is_wow_foreground=lambda:True)
+    w.hud_enabled=True
+    # 无采集帧：默认 DISCONNECTED → 无 AP 信号
+    assert w.ap_signal_detected() is False
+    w.sync_hud_visibility(); assert not w.hud.isVisible(), '无 AP 帧时不应显示 HUD'
+    # 有帧但游戏端 AP 输出总闸关闭：明确无信号
+    w.observation_status='VALID'
+    w.latest_fields={'游戏派发控制':{'quality':'VALID','signal':False}}
+    assert w.ap_signal_detected() is False
+    w.sync_hud_visibility(); assert not w.hud.isVisible(), 'signal=False 时不应显示 HUD'
+    # STALE 帧也不算信号
+    w.observation_status='STALE'
+    w.latest_fields={'游戏派发控制':{'quality':'VALID','signal':True}}
+    assert w.ap_signal_detected() is False
+    w.sync_hud_visibility(); assert not w.hud.isVisible()
+    w.close()
+
+
 def test_hud_follows_game_foreground_without_changing_intent(tmp_path):
     from types import SimpleNamespace
     app=QApplication.instance() or QApplication([])
     w=Workbench(tmp_path,observe=False); w.hud_visibility_timer.stop()
     w.hud_foreground=SimpleNamespace(is_wow_foreground=lambda:True)
+    # 注入有效 AP 信号（signal=True），使 HUD 具备显示前提
+    w.observation_status='VALID'
+    w.latest_fields={'游戏派发控制':{'quality':'VALID','signal':True}}
+    assert w.ap_signal_detected() is True
     w.sync_hud_visibility(); assert w.hud.isVisible()
     w.hud_foreground=SimpleNamespace(is_wow_foreground=lambda:False)
     w.sync_hud_visibility(); assert not w.hud.isVisible()

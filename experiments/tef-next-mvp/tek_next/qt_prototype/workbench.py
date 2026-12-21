@@ -8,9 +8,9 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 from PySide6.QtCore import Qt, QTimer, QSortFilterProxyModel, QSettings, QUrl
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QKeySequence, QShortcut, QStandardItem, QStandardItemModel
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QFontMetrics, QKeySequence, QShortcut, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QFormLayout,
-    QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton, QSpinBox, QSplitter, QDialog, QDialogButtonBox,
+    QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton, QSpinBox, QSplitter, QDialog, QDialogButtonBox,
     QTreeView, QVBoxLayout, QWidget, QDoubleSpinBox, QInputDialog, QPlainTextEdit, QDockWidget, QScrollArea, QToolButton, QProgressDialog, QFileDialog, QFrame, QSizePolicy)
 from bridge import Observer, key_label, library as plan_library
 from spell_name_catalog import get_catalog as get_spell_name_catalog
@@ -58,6 +58,12 @@ from condition_capabilities import (CONDITION_CAPABILITIES, MAINTENANCE_SUPPORTE
 DISPATCH_SUCCESS_REEVALUATION_SECONDS = 0.05
 DISPATCH_FAILURE_RETRY_SECONDS = 0.15
 DISPATCH_NO_START_TIMEOUT_SECONDS = 0.75
+
+# 三栏工作区最小宽度：左=方案/技能库，中=技能表与按钮，右=策略条件与编辑。
+# 依各栏内容容量设定；中栏最宽（技能表 4 列 + 分组按钮行）。按钮拆行后，
+# 单行按钮自然宽度之和约 410px，故中栏最小 440 即不产生省略号。
+SPLIT_PANE_MIN_WIDTH = (200, 440, 300)
+SPLIT_PANE_DEFAULT_SIZE = (240, 560, 340)
 
 def _metric_text(value):
     return '未知' if type(value) not in (int,float) else f'{value:.3f}'
@@ -170,6 +176,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if self.settings.value('assets/manifest'): self.assets.load_manifest(self.settings.value('assets/manifest'))
         if self.settings.value('window/geometry'): self.restoreGeometry(self.settings.value('window/geometry'))
         if self.settings.value('window/splitter'): self.split.restoreState(self.settings.value('window/splitter'))
+        self._ensure_splitter_panes()
         self._constrain_to_screen()
         if self.settings.value('hud/position') is not None: self.hud.move(self.settings.value('hud/position'))
         mini=self.settings.value('hud/mini',False,type=bool); locked=self.settings.value('hud/locked',False,type=bool)
@@ -204,6 +211,27 @@ class Workbench(ProjectTransferActions,QMainWindow):
             from .tray import WorkbenchTray
             self.tray_controller=WorkbenchTray(self)
 
+    def _ensure_splitter_panes(self):
+        """保证三栏都在且不会因历史 splitter 状态被挤成 0 宽。
+
+        restoreState 会恢复上次保存的 splitter 比例；若当时右栏被拖到极窄/隐藏，
+        恢复后策略栏看起来「消失」。这里给每栏设最小宽，并对异常窄的布局重置为
+        默认比例；宽度变化时再按最小宽重新分配，保证任何一栏都可见。
+        """
+        split=getattr(self,'split',None)
+        if split is None or split.count()<3: return
+        # QSplitter 默认允许子控件折叠到 0（childrenCollapsible=True），会无视
+        # minimumWidth 把任一栏拖没——这是右栏「消失」的根因。关闭折叠后，
+        # 鼠标拖拽与 restoreState 都会被钉在 minimumWidth 上。
+        split.setChildrenCollapsible(False)
+        minimums=SPLIT_PANE_MIN_WIDTH
+        for i in range(min(split.count(),len(minimums))):
+            split.widget(i).setMinimumWidth(minimums[i])
+        sizes=split.sizes()
+        # 只重置「明显被挤没」的异常状态，不打扰用户正常的比例调整。
+        if any(w < max(60, minimums[i]//3) for i,w in enumerate(sizes[:len(minimums)])):
+            split.setSizes(list(SPLIT_PANE_DEFAULT_SIZE))
+
     def _constrain_to_screen(self):
         app=QApplication.instance()
         screen=self.screen() or (app.primaryScreen() if app else None)
@@ -211,7 +239,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
         available=screen.availableGeometry()
         max_width=max(480,min(1280,available.width()-32))
         max_height=max(400,min(900,available.height()-32))
-        self.setMinimumSize(min(960,max_width),min(620,max_height))
+        # 窗口最小宽至少容纳三栏最小宽之和，否则最小窗口下按钮被挤压省略。
+        needed=sum(SPLIT_PANE_MIN_WIDTH)+40
+        self.setMinimumSize(min(needed,max_width),min(620,max_height))
         self.setMaximumSize(max_width,max_height)
         self.resize(min(max(self.width(),self.minimumWidth()),max_width),
                     min(max(self.height(),self.minimumHeight()),max_height))
@@ -541,6 +571,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 if isinstance(row,dict) and row.get('spellID')==spell_id:
                     name=row.get('name')
                     if isinstance(name,str) and name not in ('','名称未知'): return name
+        # 固化目录兜底：旧等级 ID 离开动作栏后仍可反查到历史观察名。
+        catalog_name=get_spell_name_catalog().name_of(spell_id)
+        if catalog_name: return catalog_name
         return f'法术 {spell_id}'
 
     def _hud_current_cast(self,fields,fresh):
@@ -745,9 +778,27 @@ class Workbench(ProjectTransferActions,QMainWindow):
     def save_hud_mode(self,mode):
         self.settings.setValue('hud/mode',mode); self.settings.sync()
 
+    def ap_signal_detected(self):
+        """是否存在有效 AP 信号。
+
+        口径与诊断面板一致：游戏端公开的「AP信号」即
+        fields['游戏派发控制'].signal（payload[67]，TEAP 输出总闸）。
+        - 无有效采集帧（STALE/INVALID/未启动）：无信号；
+        - 控制块有效且 signal=False：明确无信号；
+        - 控制块无效/缺失但有有效 AP 帧：按有信号处理，避免旧帧误隐藏。
+        """
+        if self.observation_status not in ('VALID','OBSERVING'): return False
+        fields=self.latest_fields if isinstance(self.latest_fields,dict) else None
+        if not fields: return False
+        control=fields.get('游戏派发控制')
+        if isinstance(control,dict) and control.get('quality')=='VALID':
+            return bool(control.get('signal'))
+        return True
+
     def sync_hud_visibility(self):
-        try: visible=self.hud_enabled and self.hud_foreground.is_wow_foreground()
-        except Exception: visible=False
+        try: foreground=self.hud_foreground.is_wow_foreground()
+        except Exception: foreground=False
+        visible=bool(self.hud_enabled and foreground and self.ap_signal_detected())
         if visible!=self.hud.isVisible(): self.hud.setVisible(visible)
 
     def toggle_hud_visible(self):
@@ -1333,34 +1384,40 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.shortcuts=[]
         for sequence,callback in (('Ctrl+D',self.copy_row),('Delete',self.delete_row)):
             shortcut=QShortcut(QKeySequence(sequence),self.rows); shortcut.setContext(Qt.ShortcutContext.WidgetShortcut); shortcut.activated.connect(callback); self.shortcuts.append(shortcut)
-        def _compact_bar(label,specs):
-            """紧凑工具条：主操作左对齐、危险操作靠右，中间留弹性间隔。"""
+        def _justified_bar(label,specs):
+            """两端对齐工具条：标签固定宽，按钮按文字宽度比例拉伸填满整行，行尾不留白。
+
+            显示文案精简，完整语义进 tooltip（危险按钮仍用红色描边）；
+            stretch 取文字像素宽，长按钮分到更多宽度、短按钮更窄，首末贴边。
+            """
             bar=QHBoxLayout(); bar.setSpacing(SPACE_XS); bar.setContentsMargins(0,0,0,0)
-            tag=QLabel(label); tag.setObjectName('muted'); tag.setFixedWidth(34); bar.addWidget(tag)
-            leading=[]; trailing=[]
-            for item in specs:
-                text,callback,style=item[:3]; tip=item[3] if len(item)>3 else None
-                edge=item[4] if len(item)>4 else 'left'
-                button=QPushButton(text); button.clicked.connect(callback)
-                button.setSizePolicy(QSizePolicy.Policy.Fixed,QSizePolicy.Policy.Fixed)
+            if label:
+                tag=QLabel(label); tag.setObjectName('muted'); tag.setFixedWidth(34)
+                tag.setAlignment(Qt.AlignmentFlag.AlignVCenter); bar.addWidget(tag)
+            metrics=self.fontMetrics()
+            for display,full,callback,style in specs:
+                button=QPushButton(display); button.clicked.connect(callback)
+                button.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed)
+                button.setToolTip(full)
+                button.setProperty('zone','middle')
                 if style: button.setObjectName(style)
-                if tip: button.setToolTip(tip)
-                (trailing if edge=='right' else leading).append(button)
-            for button in leading: bar.addWidget(button)
-            bar.addStretch(1)
-            for button in trailing: bar.addWidget(button)
+                bar.addWidget(button,max(1,metrics.horizontalAdvance(display)))
             return bar
-        mv.addLayout(_compact_bar('方案',(
-            ('重命名方案',self.rename_plan,''),('启用 / 停用方案',self.toggle_plan,''),
-            ('设为选用方案',self.select_active_plan,'primary','设为选用方案时会同时启用该方案；仅作用于草稿，保存后生效。'),
-            ('复制到其他方案',self.copy_plan,''),
-            ('清空方案',self.clear_plan,'danger-outline',None,'right'))))
-        mv.addLayout(_compact_bar('技能',(
-            ('添加技能 ID',self.add_id,''),('以选中技能新建组',self.add_group,''),
-            ('复制技能',self.copy_row,''),
-            ('上移',lambda:self.move_row(-1),''),('下移',lambda:self.move_row(1),''),
-            ('按动作栏校准等级',self.calibrate_plan_bar_ranks,'','以技能名为锚点，把方案里旧技能ID替换为动作栏当前已学等级；仅改spellID，保留策略与观察ID，可在保存前撤销。'),
-            ('删除技能',self.delete_row,'danger-outline',None,'right'))))
+        # 方案 / 技能各一行：文案精简，完整语义进 tooltip。
+        mv.addLayout(_justified_bar('方案',(
+            ('重命名','重命名方案',self.rename_plan,''),
+            ('启用/停用','启用 / 停用方案',self.toggle_plan,''),
+            ('选用','设为选用方案；设为选用时会同时启用该方案；仅作用于草稿，保存后生效。',self.select_active_plan,'primary'),
+            ('复制方案','复制到其他方案',self.copy_plan,''),
+            ('清空','清空方案',self.clear_plan,'danger-outline'))))
+        mv.addLayout(_justified_bar('技能',(
+            ('添加 ID','添加技能 ID',self.add_id,''),
+            ('新建组','以选中技能新建组',self.add_group,''),
+            ('复制','复制技能',self.copy_row,''),
+            ('删除','删除技能',self.delete_row,'danger-outline'),
+            ('上移','上移',lambda:self.move_row(-1),''),
+            ('下移','下移',lambda:self.move_row(1),''),
+            ('校准等级','按动作栏校准等级；以技能名为锚点，把方案里旧技能ID替换为动作栏当前已学等级；仅改spellID，保留策略与观察ID，可在保存前撤销。',self.calibrate_plan_bar_ranks,''))))
         self.rows.header().setStretchLastSection(True); split.addWidget(middle)
         right=QScrollArea(); right.setWidgetResizable(True); right.setFrameShape(QScrollArea.Shape.NoFrame)
         # 策略属性表单折叠到「高级设置」内按需展开，右侧常驻只保留选中条目提示与策略条件树。
@@ -1386,15 +1443,18 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.skill_form=form
         form.addRow('技能组名称',self.group_name); form.addRow('技能组循环次数',self.group_rounds)
         # 原「策略属性」基础表单并入「高级设置」折叠区；控件、信号、setRowVisible 语义不变，仅改变呈现层级。
-        advanced_toggle=QToolButton(); advanced_toggle.setText('高级设置'); advanced_toggle.setCheckable(True); advanced_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon); advanced_toggle.setArrowType(Qt.ArrowType.RightArrow); advanced_toggle.toggled.connect(lambda checked:(advanced_toggle.setArrowType(Qt.ArrowType.DownArrow if checked else Qt.ArrowType.RightArrow),self.advanced_area.setVisible(checked)))
+        # 折叠按钮用纯文字 + checked 高亮表达展开态：省去箭头占位，窄栏不再截断成「高...置」。
+        # 折叠按钮用 QPushButton（checkable）而非 QToolButton：与同行按钮走同一套
+        # QSS padding/宽度口径，避免「高级设置/探测预览」比同行宽一大截。
+        advanced_toggle=QPushButton('高级'); advanced_toggle.setToolTip('高级设置'); advanced_toggle.setObjectName('foldToggle'); advanced_toggle.setCheckable(True); advanced_toggle.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed); advanced_toggle.toggled.connect(lambda checked:self.advanced_area.setVisible(checked))
         self.advanced_area=QWidget(); advanced_holder=QVBoxLayout(self.advanced_area); advanced_holder.setContentsMargins(0,0,0,0); advanced_holder.addLayout(form)
         advanced_layout=QFormLayout(); advanced_layout.setContentsMargins(8,2,8,2); advanced_holder.addLayout(advanced_layout)
         advanced_layout.addRow('使用额度范围',self.scope); advanced_layout.addRow(self.preempt); advanced_layout.addRow(self.preempt_channel); advanced_layout.addRow(self.emergency); advanced_layout.addRow('紧急后操作',self.after); advanced_layout.addRow('技能组退出',self.group_exit); advanced_layout.addRow(self.group_maintain); advanced_layout.addRow(self.adopt_cast); self.advanced_area.setVisible(False)
         self.advanced_toggle=advanced_toggle
-        # 只读诊断/预览文本较长，常驻会稀释策略属性编辑区。折叠到「探测预览」按钮下按需展开。
-        self.diagnostic_toggle=QToolButton(); self.diagnostic_toggle.setText('探测预览'); self.diagnostic_toggle.setCheckable(True)
-        self.diagnostic_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon); self.diagnostic_toggle.setArrowType(Qt.ArrowType.RightArrow)
-        self.diagnostic_toggle.toggled.connect(lambda checked:(self.diagnostic_toggle.setArrowType(Qt.ArrowType.DownArrow if checked else Qt.ArrowType.RightArrow),self.diagnostic_area.setVisible(checked)))
+        # 只读诊断/预览文本较长，常驻会稀释策略属性编辑区。折叠到「探测」按钮下按需展开。
+        self.diagnostic_toggle=QPushButton('探测'); self.diagnostic_toggle.setToolTip('探测预览'); self.diagnostic_toggle.setObjectName('foldToggle'); self.diagnostic_toggle.setCheckable(True)
+        self.diagnostic_toggle.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed)
+        self.diagnostic_toggle.toggled.connect(lambda checked:self.diagnostic_area.setVisible(checked))
         self.diagnostic_area=QWidget(); diagnostic_layout=QVBoxLayout(self.diagnostic_area); diagnostic_layout.setContentsMargins(8,2,8,2)
         self.advanced_notice=QLabel('能力提示：APL／列表已接入持续、条件重触发和每战斗触发；目标触发、抢占及紧急规则尚未接入。可用性、资源、范围、目标关系和冷却状态未知时按约束放行但保留未知诊断；只有明确冷却中才阻断。目标方式只透传动作栏按键，不自动选目标或点地。')
         self.advanced_notice.setWordWrap(True); self.advanced_notice.setObjectName('muted'); diagnostic_layout.addWidget(self.advanced_notice)
@@ -1409,41 +1469,66 @@ class Workbench(ProjectTransferActions,QMainWindow):
         structure_card=QFrame(); structure_card.setObjectName('panel')
         structure_layout=QVBoxLayout(structure_card); structure_layout.setContentsMargins(10,8,10,8); structure_layout.setSpacing(4)
         strategy_title=QLabel('策略条件列表'); strategy_title.setObjectName('section'); structure_layout.addWidget(strategy_title)
-        strategy_hint=QLabel('所有“使用”组均需满足，组内条件全部满足才生效；选中条件在下方编辑；尚未添加条件时此树留空。'); strategy_hint.setObjectName('muted'); strategy_hint.setWordWrap(True); structure_layout.addWidget(strategy_hint)
+        self.strategy_hint=QLabel('所有“使用”组均需满足，组内条件全部满足才生效；选中条件在下方编辑。'); self.strategy_hint.setObjectName('muted'); self.strategy_hint.setWordWrap(True); structure_layout.addWidget(self.strategy_hint)
+        self.strategy_empty=QLabel('该技能未添加策略条件。使用下方「使用 / 跳过 / 添加」新建。'); self.strategy_empty.setObjectName('formPlaceholder'); self.strategy_empty.setWordWrap(True); structure_layout.addWidget(self.strategy_empty)
         self.strategy_model=QStandardItemModel(self); self.strategy_tree=QTreeView(); self.strategy_tree.setModel(self.strategy_model); self.strategy_tree.setHeaderHidden(True); self.strategy_tree.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers); self.strategy_tree.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed); structure_layout.addWidget(self.strategy_tree)
         rv.addWidget(structure_card)
+        self.structure_card=structure_card
         edit_card=QFrame(); edit_card.setObjectName('panel')
+        self.edit_card=edit_card
         edit_layout=QVBoxLayout(edit_card); edit_layout.setContentsMargins(0,0,0,0); edit_layout.setSpacing(0)
         edit_header=QLabel('编辑所选条件'); edit_header.setObjectName('section'); edit_header.setContentsMargins(10,8,10,4); edit_layout.addWidget(edit_header)
         # 编辑区沿用底部留白：控件标签在上、输入框占满卡片宽度，长来源说明折叠收起。
         self.inline_area=QScrollArea(); self.inline_area.setWidgetResizable(True); self.inline_area.setFrameShape(QScrollArea.Shape.NoFrame)
         self.inline_area.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Preferred); edit_layout.addWidget(self.inline_area)
         rv.addWidget(edit_card)
+        # 剩余空间沉底：QScrollArea widgetResizable 会把 inspector 拉满视口，
+        # 若没有 stretch，多余高度会被摊到某个控件上（曾把标题撑到 300+px）。
+        rv.addStretch(1)
         self.strategy_tree.selectionModel().currentChanged.connect(self.select_condition)
         right.setWidget(inspector)
         # 策略编辑按钮固定在滚动区下方，滚动策略列表时始终可见。
         panel=QWidget(); pv=QVBoxLayout(panel); pv.setContentsMargins(0,0,0,0); pv.setSpacing(0); pv.addWidget(right,1)
         strategy_actions=QWidget(); strategy_actions.setObjectName('strategy_actions'); av=QVBoxLayout(strategy_actions); av.setContentsMargins(8,6,8,6); av.setSpacing(6)
         rule=QFrame(); rule.setFrameShape(QFrame.Shape.HLine); rule.setFrameShadow(QFrame.Shadow.Sunken); av.addWidget(rule)
-        # 面板开关与使用／跳过策略同排并列；展开区放在按钮区下方按需显示。
-        line=QHBoxLayout(); line.addWidget(QLabel('面板'))
-        line.addWidget(advanced_toggle); line.addWidget(self.diagnostic_toggle); line.addStretch(1)
-        line.addWidget(QLabel('新建'))
-        for text,callback in (('使用策略',lambda:self.add_condition('use')),('跳过策略',lambda:self.add_condition('skip'))):
-            button=QPushButton(text); button.clicked.connect(callback); line.addWidget(button)
-        av.addLayout(line)
-        line=QHBoxLayout(); line.addWidget(QLabel('编辑'))
-        for text,callback in (('添加条件',lambda:self.add_condition(None)),('编辑条件',self.edit_condition),('删除',self.delete_condition)):
-            button=QPushButton(text); button.clicked.connect(callback); line.addWidget(button)
-        line.addStretch(1)
-        for text,callback in (('撤销',self.undo),('保存策略',self.save)):
-            button=QPushButton(text); button.setObjectName('compact'); button.clicked.connect(callback); line.addWidget(button)
-        av.addLayout(line)
+        # 策略按钮压为「策略 / 面板」两行，文案精简、完整语义进 tooltip。
+        # 用 QGridLayout 5 列：两行按钮左右边界严格对齐；「保存」跨第 4–5 列，
+        # 宽度 = 两个按钮 + 中间一道间隙，右缘与上方「删除」齐平（非生硬两倍宽）。
+        grid=QGridLayout(); grid.setSpacing(SPACE_XS); grid.setContentsMargins(0,0,0,0)
+        tag_strategy=QLabel('策略'); tag_strategy.setObjectName('muted'); tag_strategy.setFixedWidth(30)
+        tag_strategy.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+        tag_panel=QLabel('面板'); tag_panel.setObjectName('muted'); tag_panel.setFixedWidth(30)
+        tag_panel.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+        grid.addWidget(tag_strategy,0,0); grid.addWidget(tag_panel,1,0)
+        def _push(text,callback,tip='',style=''):
+            button=QPushButton(text); button.clicked.connect(callback)
+            button.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed)
+            button.setToolTip(tip)
+            button.setProperty('zone','strategy')
+            if style: button.setObjectName(style)
+            return button
+        use_button=_push('使用',lambda:self.add_condition('use'),'使用策略')
+        skip_button=_push('跳过',lambda:self.add_condition('skip'),'跳过策略')
+        add_button=_push('添加',lambda:self.add_condition(None),'添加条件')
+        edit_button=_push('编辑',self.edit_condition,'编辑条件')
+        delete_button=_push('删除',self.delete_condition,'删除条件')
+        undo_button=_push('撤销',self.undo,'撤销')
+        save_button=_push('保存',self.save,'保存策略','primary')
+        for col,widget in enumerate((use_button,skip_button,add_button,edit_button,delete_button),start=1):
+            grid.addWidget(widget,0,col)
+        for col,widget in enumerate((advanced_toggle,self.diagnostic_toggle,undo_button),start=1):
+            grid.addWidget(widget,1,col)
+        grid.addWidget(save_button,1,4,1,2)
+        for col in range(1,6): grid.setColumnStretch(col,1)
+        av.addLayout(grid)
         av.addWidget(self.advanced_area); av.addWidget(self.diagnostic_area)
         self.strategy_actions=strategy_actions; pv.addWidget(strategy_actions)
-        split.addWidget(panel); split.setSizes([230,540,390])
+        split.addWidget(panel); split.setSizes(list(SPLIT_PANE_DEFAULT_SIZE))
         self.statusBar().showMessage('Qt 独立工作区 · Format 10 观察 · 输入仅限手动启动的受保护实验')
         self.enable_editor(False)
+        # 构造末尾即把空策略树压到最小高度：QTreeView 默认高约 190px，
+        # 未选中技能时会在右栏留下一大片空白卡片。必须初始化一次。
+        self._resize_strategy_tree()
 
     def guard(self):
         if not self.workspace.dirty: return True
@@ -1822,6 +1907,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
                     and action.get('id')==sid and action.get('name')
                     and action.get('name')!='名称未知'):
                 return action['name']
+        # 固化目录兜底：行内无 name、当前帧与库都取不到时，反查历史观察目录。
+        catalog_name=get_spell_name_catalog().name_of(sid)
+        if catalog_name: return catalog_name
         return '名称未知'
     def append_row(self,parent,path,row):
         sid=row.get('spellID'); group=row.get('group'); group_name=group.get('name') if isinstance(group,dict) else None
@@ -1898,7 +1986,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
     def select_row(self,current,previous,auto_first=True):
         self._flush_current_editor()
         path,row=self.selected_row(); self.enable_editor(row is not None)
-        if row is None: self.row_title.setText('请选择条目｜选中左侧技能后显示可编辑表单，旧值不会丢失'); self.strategy_model.clear(); self.clear_inline(); return
+        if row is None: self.row_title.setText('未选中技能'); self.strategy_model.clear(); self.clear_inline(); self._resize_strategy_tree(); return
         self.row_title.setText(str(self._display_skill_name(row))+' · '+str(row.get('spellID','—')))
         controls=(self.enabled,self.repeat,self.skip,self.target,self.trigger,self.cd,self.group_name,self.group_rounds,self.scope,self.preempt,self.preempt_channel,self.emergency,self.after,self.group_exit,self.group_maintain,self.adopt_cast)
         for w in controls: w.blockSignals(True)
@@ -2027,7 +2115,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.checkpoint(); self.selected[3][path[0]]=updated; self.refresh_rows(select_path=tuple(path))
         except (ValueError,TypeError,KeyError) as e: QMessageBox.warning(self,'技能组设置无效',str(e))
     def _resize_strategy_tree(self):
-        """策略条件列表按可见行数展开高度；宽度仍跟随面板，不设固定上下限。"""
+        """策略条件列表按可见行数展开高度；空列表改为轻量占位，不留大片空白卡片。"""
         def count(parent=None):
             parent=parent if parent is not None else self.strategy_model.index(-1,0)
             total=0
@@ -2036,14 +2124,27 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 total+=1
                 if self.strategy_tree.isExpanded(index): total+=count(index)
             return total
-        rows=count(); line=self.strategy_tree.sizeHintForRow(0)
+        rows=count(); has_rows=rows>0
+        # 空态：隐藏树与规则说明，只留一行占位；有内容时反过来。
+        self.strategy_tree.setVisible(has_rows)
+        self.strategy_hint.setVisible(has_rows)
+        self.strategy_empty.setVisible(not has_rows)
+        if not has_rows:
+            self.structure_card.setFixedHeight(self.strategy_empty.sizeHint().height()+36)
+            return
+        self.structure_card.setMaximumHeight(16777215)
+        line=self.strategy_tree.sizeHintForRow(0)
         if line<=0: line=22
         self.strategy_tree.setFixedHeight(min(max(rows*line+8,28),1200))
     def _resize_inline_area(self):
-        """编辑条件按内容自然高度展开；左右宽度固定跟随卡片。"""
+        """编辑条件按内容自然高度展开；无选中条件时收起卡片不留空白。"""
         widget=self.inline_area.widget()
         if widget is None:
-            self.inline_area.setFixedHeight(0); return
+            self.inline_area.setFixedHeight(0)
+            # 空态只保留标题，避免整张卡片空占空间。
+            self.edit_card.setFixedHeight(34)
+            return
+        self.edit_card.setMaximumHeight(16777215)
         self.inline_area.setFixedHeight(min(max(widget.sizeHint().height()+8,40),1200))
     def show_strategies(self,row):
         self.strategy_model.clear(); self._resize_strategy_tree(); strategies=row.get('strategies') or {}
@@ -2205,6 +2306,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         old=self.inline_area.takeWidget()
         if old: old.deleteLater()
         self.inline_area.setFixedHeight(0)
+        if hasattr(self,'edit_card'): self.edit_card.setFixedHeight(34)
     def strategy_selection(self):
         idx=self.strategy_tree.currentIndex(); return idx.data(Qt.ItemDataRole.UserRole) if idx.isValid() else None
     def _write_condition(self,path,identity,old,value,refresh=True):
@@ -2360,7 +2462,11 @@ class Workbench(ProjectTransferActions,QMainWindow):
             details=[source_label]
             if action.get('state'): details.append(action['state'])
             if action.get('source') in ('aura','cdm'): details.append('资源目录 · '+str(action.get('resource_quality','UNKNOWN')))
-            item=QStandardItem(f"{action.get('name') or '名称未知'} · {action.get('id','—')} · {' / '.join(details)} · {key_label(action.get('key')) or '无绑定'}")
+            # 名称兜底：显式名 > 固化目录（旧 ID 反查）；不在显示层造新名。
+            action_name=action.get('name')
+            if not action_name or action_name=='名称未知':
+                action_name=get_spell_name_catalog().name_of(action.get('id'))
+            item=QStandardItem(f"{action_name or '名称未知'} · {action.get('id','—')} · {' / '.join(details)} · {key_label(action.get('key')) or '无绑定'}")
             item.setData(action,Qt.ItemDataRole.UserRole)
             icon_kind=action.get('asset_kind',action.get('kind'))
             if icon_kind=='cdm' and action.get('resource'):
@@ -2383,6 +2489,16 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.library.verticalScrollBar().setValue(pos)
     def on_spellbooks_ready(self,catalogs):
         self.spellbook_catalogs=list(catalogs) if isinstance(catalogs,list) else []
+        # 法术书快照是另一路公开 spellID→名字来源：持续并入固化目录，
+        # 让离开动作栏的旧等级 ID（含未来/低级等级名）在技能表显示与运行时解析中仍可反查。
+        rows=[]
+        for entry in self.spellbook_catalogs:
+            if not isinstance(entry,dict): continue
+            snapshot=entry.get('snapshot')
+            if isinstance(snapshot,dict) and isinstance(snapshot.get('rows'),list):
+                rows.extend(snapshot['rows'])
+        if get_spell_name_catalog().observe_spellbook(rows):
+            self._spell_name_dirty=True
         self._choose_spellbook_snapshot(); self.refresh_library()
     def on_manifest_loaded(self,path):
         self.settings.setValue('assets/manifest',path); self.settings.sync()

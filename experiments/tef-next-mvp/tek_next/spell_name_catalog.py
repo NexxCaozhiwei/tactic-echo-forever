@@ -64,14 +64,11 @@ class SpellNameCatalog:
             return False
         return self.observe_actions(actions)
 
-    def observe_actions(self, actions):
+    def observe_names(self, pairs):
+        """累积任意来源的 (spellID, name) 对；已有确定名不被覆盖。"""
         changed = False
         with _lock:
-            for action in actions if isinstance(actions, list) else ():
-                if not isinstance(action, dict) or action.get('kind') not in ('spell', 'macro'):
-                    continue
-                sid = action.get('id')
-                name = action.get('name')
+            for sid, name in pairs:
                 if (type(sid) is not int or sid <= 0 or not isinstance(name, str)
                         or not name or name == _UNSET):
                     continue
@@ -82,6 +79,19 @@ class SpellNameCatalog:
             if changed:
                 self._dirty = True
         return changed
+
+    def observe_actions(self, actions):
+        safe = actions if isinstance(actions, list) else ()
+        pairs = ((action.get('id'), action.get('name')) for action in safe
+                 if isinstance(action, dict) and action.get('kind') in ('spell', 'macro'))
+        return self.observe_names(pairs)
+
+    def observe_spellbook(self, rows):
+        """从法术书快照的公开行累积 spellID→名字，扩大可反查的 ID 覆盖面。"""
+        safe = rows if isinstance(rows, list) else ()
+        pairs = ((row.get('spellID'), row.get('name')) for row in safe
+                 if isinstance(row, dict))
+        return self.observe_names(pairs)
 
     def name_of(self, spell_id):
         if type(spell_id) is not int or spell_id <= 0:

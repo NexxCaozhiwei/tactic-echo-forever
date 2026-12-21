@@ -108,3 +108,22 @@ def test_plan_preview_skips_exact_and_ambiguous():
     actions = [_action(2495, '神圣打击', 1), _action(20116, '奉献', 4), _action(20117, '奉献', 5)]
     changes = plan_bar_rank_preview(rows, actions, FakeCatalog({20116: '奉献'}))
     assert changes == []
+
+
+def test_observe_spellbook_expands_catalog_without_overwrite(tmp_path):
+    """法术书快照持续扩大目录：新增低级/未来等级名，且不覆盖已有确定名。"""
+    from spell_name_catalog import SpellNameCatalog
+    cat = SpellNameCatalog(str(tmp_path / 'catalog.json'))
+    assert cat.observe_spellbook([
+        {'spellID': 20175, 'name': '智慧圣印'},
+        {'spellID': 20922, 'name': '奉献'},
+        {'spellID': 0, 'name': '无效'},
+        {'spellID': 20927, 'name': '名称未知'},
+    ]) is True
+    assert cat.name_of(20175) == '智慧圣印'
+    assert cat.name_of(20922) == '奉献'
+    assert cat.name_of(0) is None and cat.name_of(20927) is None
+    # 不覆盖已有确定名
+    assert cat.observe_spellbook([{'spellID': 20175, 'name': '错误名'}]) is False
+    assert cat.name_of(20175) == '智慧圣印'
+    assert cat.save() is True
