@@ -100,8 +100,8 @@ def test_workbench_hud_controls_use_only_existing_local_handlers(tmp_path):
     w.priority_active=False;w.close()
 
 
-def test_hud_standby_round_waits_for_combat_then_starts_and_closes_on_exit(tmp_path):
-    """Ctrl+左键红→蓝建立待命轮次：不立即派发，进战自动转绿，脱战回蓝。"""
+def test_hud_left_click_opens_temporary_gate_until_combat_exit(tmp_path):
+    """左键对齐原版临时开门：不立即派发，进战自动转绿，脱战回蓝待命。"""
     app=QApplication.instance() or QApplication([])
     w=Workbench(tmp_path,observe=False);calls=[]
     w.selected=('优先级推荐','MAGE:single','single',{})
@@ -111,13 +111,26 @@ def test_hud_standby_round_waits_for_combat_then_starts_and_closes_on_exit(tmp_p
         w._clear_hud_gate_round('工作台显式启动' if enabled else '本地派发关闭')
         w.priority_active=enabled
     w.toggle_dispatch=toggle
-    assert w.hud_toggle_dispatch() is True
-    assert w.hud_gate_round is not None and w.hud_gate_round['state']=='opened' and calls==[]
+    w.open_hud_gate_round()
+    assert w.hud_gate_round is not None and w.hud_gate_round['state']=='opened'
+    assert w.hud_gate_round['hud'] is True and w.hud_gate_standby is True and calls==[]
     assert w.hud_run_intent is True
     w._drive_hud_gate_round({'战斗':1})
     assert calls==[True] and w.hud_gate_round['state']=='combat'
     w._drive_hud_gate_round({'战斗':0})
-    assert calls==[True,False] and w.hud_gate_round is None
+    assert calls==[True,False] and w.hud_gate_round is None and w.hud_gate_standby is True
+    w.close()
+
+
+def test_hud_ctrl_left_only_toggles_intent_without_opening_gate(tmp_path):
+    """Ctrl+左键对齐原版 ToggleIntent：纯 intent 开关，不建轮次、不派发。"""
+    app=QApplication.instance() or QApplication([])
+    w=Workbench(tmp_path,observe=False)
+    w.selected=('优先级推荐','MAGE:single','single',{})
+    w.arm_priority_once=lambda:setattr(w,'priority_active',True)
+    assert w.hud_toggle_dispatch() is True
+    assert w.hud_gate_round is None and w.priority_active is False
+    assert w.hud_run_intent is True and w.hud_gate_standby is True
     w.close()
 
 
@@ -206,10 +219,10 @@ def test_hud_toggle_stop_uses_stop_semantics_and_blocks_auto_restart(tmp_path):
     w.arm_priority_once=lambda:calls.append(('arm',None))
     w._drive_auto_mode({'战斗':1})
     assert ('arm',None) not in calls
-    # 再次点击：解除停止锁，恢复待命（红→蓝，不直接派发）。
+    # 再次点击：解除停止锁，恢复待命（红→蓝，不建轮次、不直接派发）。
     assert w.hud_toggle_dispatch() is True
-    assert w.hud_intent_stopped is False and w.hud_gate_standby is False
-    assert w.hud_run_intent is True and w.priority_active is False
+    assert w.hud_intent_stopped is False and w.hud_gate_standby is True
+    assert w.hud_run_intent is True and w.priority_active is False and w.hud_gate_round is None
     w.close()
 
 
@@ -277,22 +290,21 @@ def test_hud_toggle_from_idle_enters_standby_and_workbench_start_clears_stop_loc
     w.close()
 
 
-def test_hud_left_click_toggles_dispatch_green_and_back_to_blue(tmp_path):
-    """左键是派发开关：非派发→绿（启动），派发中→蓝（关派发回待命，不回红）。"""
+def test_hud_left_click_opens_temporary_gate_without_immediate_dispatch(tmp_path):
+    """左键对齐原版临时开门：只开门等进战，不立即派发；重复点击不重开。"""
     app=QApplication.instance() or QApplication([])
     w=Workbench(tmp_path,observe=False);calls=[]
     w.selected=('优先级推荐','MAGE:single','single',{})
     w.arm_priority_once=lambda:(calls.append('arm'),setattr(w,'priority_active',True))
-    w.stop_current_dispatch=lambda:(calls.append('stop'),setattr(w,'priority_active',False))
     w._clear_hud_gate_round=lambda reason=None:None
-    # 红（未启动）→ 左键派发 → 绿
+    # 空闲 → 左键临时开门：蓝灯待命，不启动派发。
     w.open_hud_gate_round()
-    assert w.priority_active is True and w.hud_run_intent is True
-    w.hud_controller.sync({},True); assert w.hud.lamp=='dispatch'
-    # 派发中 → 左键关派发 → 蓝待命（不是红）
-    w.open_hud_gate_round()
-    assert w.priority_active is False and w.hud_intent_stopped is False
+    assert w.hud_gate_round['state']=='opened' and w.priority_active is False and calls==[]
+    assert w.hud_run_intent is True and w.hud_gate_standby is True
     w.hud_controller.sync({},True); assert w.hud.lamp=='standby'
+    # 已开门再点左键：仅保留 HUD 标记，不重开、不派发。
+    w.open_hud_gate_round()
+    assert w.priority_active is False and calls==[] and w.hud_gate_round['hud'] is True
     w.close()
 
 

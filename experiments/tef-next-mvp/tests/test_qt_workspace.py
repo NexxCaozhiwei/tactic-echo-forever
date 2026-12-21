@@ -1994,7 +1994,9 @@ def test_strategy_action_buttons_stay_outside_the_scroll_area(app,tmp_path):
     from PySide6.QtWidgets import QPushButton, QScrollArea
     w=Workbench(tmp_path,observe=False)
     labels={button.text() for button in w.strategy_actions.findChildren(QPushButton)}
-    assert labels=={'使用策略','跳过策略','添加条件','编辑条件','删除'}
+    assert labels=={'使用策略','跳过策略','添加条件','编辑条件','删除','撤销','保存策略'}
+    assert all(button.objectName()=='compact' for button in w.strategy_actions.findChildren(QPushButton)
+               if button.text() in ('撤销','保存策略'))
     for button in w.strategy_actions.findChildren(QPushButton):
         node=button.parentWidget()
         while node is not None and node is not w:
@@ -2838,7 +2840,7 @@ def test_hud_single_shot_keeps_auto_mode_in_standby(app,tmp_path):
     w.priority_active=False
     w.toggle_dispatch=lambda enabled:setattr(w,'priority_active',enabled)
     w.open_hud_gate_round()
-    assert w.hud_gate_standby is False
+    assert w.hud_gate_standby is True and w.hud_gate_round is not None
     w.close()
 
 
@@ -2851,10 +2853,25 @@ def test_close_minimizes_to_taskbar_instead_of_tray(app,tmp_path):
     w.tray_controller=None; w.close()
 
 
-def test_condition_editor_uses_bottom_whitespace(app,tmp_path):
-    w=Workbench(tmp_path,observe=False)
-    assert w.inline_area.minimumHeight()>=240 and w.inline_area.maximumHeight()>=320
-    w.close()
+def test_condition_editor_expands_to_content_height(app,tmp_path):
+    """编辑区按内容高度自适应：无固定最大高度上限，空时收起、有控件时按 sizeHint 展开。"""
+    import copy
+    from PySide6.QtWidgets import QSizePolicy
+    w=Workbench(tmp_path,observe=False); w.browse='全部'
+    assert w.inline_area.sizePolicy().verticalPolicy()==QSizePolicy.Policy.Preferred
+    # 空编辑区必须收起，不占固定高度
+    assert w.inline_area.height()==0
+    # 有可编辑条件时，高度随内容 sizeHint 展开（不设死高度）
+    w.workspace.data={'classProfiles':{'MAGE:base':{'single':{1:{'spellID':10157,
+        'strategies':{1:{'mode':'use','conditions':{1:{'kind':'distance','min':20,'max':30}}}}}}}}}
+    w.workspace.saved=copy.deepcopy(w.workspace.data); w.refresh_plans()
+    w.plan_tree.setCurrentIndex(w.plan_model.index(0,0)); w.rows.setCurrentIndex(w.row_model.index(0,0))
+    first=w._first_condition_index()
+    assert first.isValid()
+    w.strategy_tree.setCurrentIndex(first)
+    widget=w.inline_area.widget(); assert widget is not None
+    assert w.inline_area.height()>=widget.sizeHint().height()
+    w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
 
 
 

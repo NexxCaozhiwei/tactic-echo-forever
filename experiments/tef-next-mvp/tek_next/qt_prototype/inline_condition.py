@@ -20,14 +20,15 @@ class InlineCondition(QWidget):
         # 不再用右对齐长标签把输入框挤到远端。self.labels 记录控件到（标签, 块）的
         # 映射供显隐联动；self.controls 仍按原键供提交逻辑读取，外部属性名保持不变。
         root=QVBoxLayout(self)
-        root.setContentsMargins(10,8,10,8); root.setSpacing(8)
+        root.setContentsMargins(10,6,10,6); root.setSpacing(4)
         self.root=root; self.labels={}
+        # 编辑区不再固定高度：压缩控件与行距，字号不超过工作表其它区域（section 10pt、muted 8pt）。
         self.setStyleSheet(
             'QWidget#fieldBlock { background: transparent; }'
-            'QLabel#fieldLabel { font-size: 9pt; color: %s; }' % TEXT_MUTED +
-            'QLineEdit, QComboBox { min-height: 28px; font-size: 10pt; padding: 4px 7px; }'
-            'QLabel#inlineError { font-size: 9pt; color: %s; }' % DANGER +
-            'QToolButton#sourceToggle { border: none; background: transparent; color: %s; font-size: 9pt; padding: 0; }' % PRIMARY_DARK)
+            'QLabel#fieldLabel { font-size: 8pt; color: %s; }' % TEXT_MUTED +
+            'QLineEdit, QComboBox { min-height: 22px; font-size: 9pt; padding: 2px 6px; }'
+            'QLabel#inlineError { font-size: 8pt; color: %s; }' % DANGER +
+            'QToolButton#sourceToggle { border: none; background: transparent; color: %s; font-size: 8pt; padding: 0; min-height: 16px; }' % PRIMARY_DARK)
         kind=condition.get('kind') if isinstance(condition,dict) else None
         if kind not in KINDS or set(condition)-EDITABLE:
             root.addWidget(QLabel('旧版或未知条件只读保留，可在原工作台查看。')); return
@@ -94,7 +95,7 @@ class InlineCondition(QWidget):
     def _add_field(self,title,control):
         """标签在上、控件在下的字段块；返回块容器供显隐联动。"""
         block=QWidget(); block.setObjectName('fieldBlock')
-        box=QVBoxLayout(block); box.setContentsMargins(0,0,0,0); box.setSpacing(3)
+        box=QVBoxLayout(block); box.setContentsMargins(0,0,0,0); box.setSpacing(2)
         label=QLabel(title); label.setObjectName('fieldLabel'); label.setWordWrap(True)
         box.addWidget(label); box.addWidget(control)
         self.root.addWidget(block); self.labels[control]=(label,block)
@@ -103,11 +104,11 @@ class InlineCondition(QWidget):
     def _add_range(self,title,minimum,maximum):
         """数值上下限同行并排、等宽；外层保留一个总标签。"""
         block=QWidget(); block.setObjectName('fieldBlock')
-        box=QVBoxLayout(block); box.setContentsMargins(0,0,0,0); box.setSpacing(3)
+        box=QVBoxLayout(block); box.setContentsMargins(0,0,0,0); box.setSpacing(2)
         caption=QLabel(title); caption.setObjectName('fieldLabel'); box.addWidget(caption)
-        row=QWidget(); cells=QHBoxLayout(row); cells.setContentsMargins(0,0,0,0); cells.setSpacing(8)
+        row=QWidget(); cells=QHBoxLayout(row); cells.setContentsMargins(0,0,0,0); cells.setSpacing(6)
         for control,label_text in ((minimum,'最小值'),(maximum,'最大值')):
-            cell=QWidget(); cell_box=QVBoxLayout(cell); cell_box.setContentsMargins(0,0,0,0); cell_box.setSpacing(2)
+            cell=QWidget(); cell_box=QVBoxLayout(cell); cell_box.setContentsMargins(0,0,0,0); cell_box.setSpacing(1)
             lab=QLabel(label_text); lab.setObjectName('fieldLabel')
             cell_box.addWidget(lab); cell_box.addWidget(control); cells.addWidget(cell)
         box.addWidget(row); self.root.addWidget(block)
@@ -212,6 +213,8 @@ class InlineCondition(QWidget):
         for label,value in options: control.addItem(label,value)
         control.setCurrentIndex(-1); control.activated.connect(self.apply); self.controls[key]=control; self._add_field(title,control); return control
     def apply(self,*args):
+        # 只读的旧版／未知条件走早返回分支构造，没有 current_kind，不应提交。
+        if not getattr(self,'current_kind',None): return
         candidate=copy.deepcopy(self.condition) if self.current_kind==self.condition.get('kind') else {'kind':self.current_kind}
         try:
             capability=CONDITION_CAPABILITIES[self.current_kind]

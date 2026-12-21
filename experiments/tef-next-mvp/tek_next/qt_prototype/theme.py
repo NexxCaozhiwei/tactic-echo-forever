@@ -47,6 +47,8 @@ QPushButton:pressed {{ background: {PRIMARY_LIGHT}; }}
 QPushButton:disabled {{ color: {TEXT_DISABLED}; background: #f5f6f8; border-color: {BORDER}; }}
 QPushButton#primary {{ background: {PRIMARY}; border-color: {PRIMARY}; color: white; }}
 QPushButton#secondary {{ background: #ffffff; border-color: {BORDER_STRONG}; color: {TEXT_SUB}; }}
+/* 策略区撤销／保存的小尺寸按钮：比常规工具按钮矮，避免抢占条件编辑空间 */
+QPushButton#compact {{ min-height: 18px; padding: 2px 8px; font-size: 8pt; }}
 QPushButton#danger {{ background: transparent; border-color: transparent; color: {DANGER}; }}
 QPushButton#danger:hover {{ background: {DANGER_LIGHT}; border-color: {DANGER}; }}
 /* 危险操作的描边变体：用于工具条中与描边按钮并排的清空/删除，保持对齐与一致边界 */

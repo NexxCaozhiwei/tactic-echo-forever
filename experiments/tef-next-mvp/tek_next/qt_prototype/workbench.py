@@ -786,33 +786,30 @@ class Workbench(ProjectTransferActions,QMainWindow):
         return bool(self.priority_active or self.maintenance_active)
 
     def open_hud_gate_round(self):
-        """HUD 左键：红／蓝 ↔ 绿。派发中→关派发回蓝待命；非派发→启动派发转绿。
+        """HUD 左键：对齐原版 Runtime:OpenGateRound(true) 的临时开门。
 
-        对齐用户确认的三档语义：左键是「是否派发」的开关，不再只做单向开门轮次。
+        只建立进战窗口、不立即派发：进战由 _drive_hud_gate_round 启动派发，
+        15 秒未进战或脱战自动关门回蓝待命。已有轮次/派发中重复点击不重开。
         """
-        if self._hud_round_active():
-            # 绿 → 蓝：关掉派发但保留运行意图为待命，不回红（红由 Ctrl+左键 Stop 负责）。
-            self.toggle_dispatch(False)
-            self.hud_intent_stopped=False
-            self.hud_run_intent=True
-            self.hud_gate_standby=True
-            self._clear_hud_gate_round('左键关闭派发回蓝')
-            self.statusBar().showMessage('派发已关闭，回到蓝灯待命；进战后左键可重新派发',4000)
+        if self.hud_gate_round is not None or self._hud_round_active():
+            # 原版：已有 gateRound 时再点左键仅保留 HUD 标记，不重复开门。
+            if isinstance(self.hud_gate_round,dict): self.hud_gate_round['hud']=True
+            self.statusBar().showMessage('HUD 左键：临时开门已在进行中，等待进战',4000)
             return
         if not self.selected:
-            self.statusBar().showMessage('请先选择派发方案，再使用 HUD 左键派发',4000)
+            self.statusBar().showMessage('请先选择派发方案，再使用 HUD 左键临时开门',4000)
             return
-        # 红/蓝 → 绿：解除硬停止、置运行意图，立即按当前方案启动派发。
         self.hud_intent_stopped=False
-        self.hud_gate_standby=False
-        self.hud_single_shot=False
         self.hud_run_intent=True
-        self._clear_hud_gate_round('左键启动派发')
-        self.toggle_dispatch(True)
-        self.statusBar().showMessage('HUD 左键：已启动派发（绿灯）',4000)
+        self.hud_gate_standby=True
+        self.hud_single_shot=False
+        self.hud_gate_round={'state':'opened','started':time.monotonic(),'hud':True}
+        if self.priority_audit:
+            self.priority_audit.write('hud_gate_round_opened',source='left_click')
+        self.statusBar().showMessage('HUD 左键：临时开门，进战后自动派发（15 秒未进战自动关闭）',4000)
 
     def close_or_single_hud(self):
-        """HUD 右键：派发中/待命中关门回蓝待机；停止态单发当前优先级推荐。"""
+        """HUD 右键：对齐原版 OperateGateClose——门开/派发中关门回待命；否则单发当前推荐并保持待命。"""
         if self._hud_round_active() or self.hud_gate_round is not None:
             self._clear_hud_gate_round('HUD 右键关门')
             if self._hud_round_active(): self.toggle_dispatch(False)
@@ -821,7 +818,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.hud_run_intent=True
             self.hud_gate_standby=True
             if self.dispatch_mode=='auto': self.auto_paused=True
-            self.statusBar().showMessage('已关门回到蓝灯待命；右键可单发，左键重新派发',4000)
+            self.statusBar().showMessage('已关门回到蓝灯待命；右键可单发，左键可临时开门',4000)
             return
         self.dispatch_single_candidate()
 
@@ -854,10 +851,11 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.priority_status.setText('HUD 单发：当前推荐技能已完成一次尝试并回到关门待机；左键可重新开门')
 
     def _drive_hud_gate_round(self,fields):
-        """每帧推进本地开门轮次；只读取公开战斗状态，不控制游戏门禁。"""
+        """每帧推进临时开门轮次；只读取公开战斗状态，不控制游戏门禁。"""
         gate=self.hud_gate_round
         if not isinstance(gate,dict):return
         combat=fields.get('战斗') if isinstance(fields,dict) else None
+        hud=bool(gate.get('hud',False))
         if gate.get('state')=='opened':
             if combat==1:
                 self.hud_single_shot=False
@@ -866,17 +864,20 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 # 必须把 combat 状态重新写回实例属性，不能只改局部 gate 引用，
                 # 否则下一帧读不到轮次、脱战分支永远无法自动关闭。
                 if self._hud_round_active():
-                    self.hud_gate_round={'state':'combat','started':time.monotonic()}
-                    self.statusBar().showMessage('本地开门轮次：进战，已启动派发',4000)
+                    self.hud_gate_round={'state':'combat','started':time.monotonic(),'hud':hud}
+                    self.statusBar().showMessage('临时开门轮次：进战，已启动派发',4000)
                 else:
                     self._clear_hud_gate_round('进战后启动失败')
+                    self.hud_gate_standby=True
             elif combat==0 and time.monotonic()-gate.get('started',0)>=15:
                 self._clear_hud_gate_round('等待进战超时')
-                self.statusBar().showMessage('本地开门轮次：15 秒内未进战，已关闭',4000)
+                self.hud_gate_standby=True
+                self.statusBar().showMessage('临时开门轮次：15 秒内未进战，已关闭',4000)
         elif gate.get('state')=='combat' and combat==0:
             self._clear_hud_gate_round('脱战关闭轮次')
             if self._hud_round_active(): self.toggle_dispatch(False)
-            self.statusBar().showMessage('本地开门轮次：已脱战，派发回到待机',4000)
+            self.hud_gate_standby=True
+            self.statusBar().showMessage('临时开门轮次：已脱战，派发回到待机',4000)
 
     def stop_current_dispatch(self):
         # 真正停止（Stop 语义）：运行意图清零，HUD 回红灯。
@@ -891,8 +892,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
     def hud_toggle_dispatch(self):
         """HUD Ctrl+左键：红↔蓝（停止↔待命），这是运行意图总开关。
 
-        红灯=停止且不派发；蓝灯=待命，进战后按当前方案自动派发。与左键的派发开关
-        （红/蓝↔绿）分工：Ctrl+左键只切意图，不直接派发；派发由进战或左键触发。
+        红灯=停止且不派发；蓝灯=待命，不自动建轮次。与原版 ToggleIntent 一致：
+        Ctrl+左键只切运行意图，不派发也不开门；派发由左键临时开门或进战触发。
         用独立的 hud_intent_stopped 标志锁住自动重启，避免被 _drive_auto_mode 清零。
         """
         dispatching=self._hud_round_active()
@@ -909,15 +910,13 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if self.dispatch_mode=='auto': self.auto_paused=True
             self.sync_dispatch_toggle()
             return False
-        # 红 → 蓝：解除硬停止、置运行意图为待命，但不立即派发。
-        # 建立待命轮次，使进战后由 _drive_hud_gate_round 自动启动派发转绿。
+        # 红 → 蓝：对齐原版 ToggleIntent，纯 intent 开关；不建开门轮次、不派发。
+        # 进战/派发由左键临时开门负责，Ctrl+左键只恢复运行意图到蓝灯待命。
+        self._clear_hud_gate_round('Ctrl+左键恢复意图')
         self.hud_intent_stopped=False
         self.hud_run_intent=True
-        self.hud_gate_standby=False
+        self.hud_gate_standby=True
         self.hud_single_shot=False
-        if self.dispatch_mode=='auto': self.auto_paused=False
-        if self.selected:
-            self.hud_gate_round={'state':'opened','started':time.monotonic()}
         self.sync_dispatch_toggle()
         return True
 
@@ -1335,26 +1334,33 @@ class Workbench(ProjectTransferActions,QMainWindow):
         for sequence,callback in (('Ctrl+D',self.copy_row),('Delete',self.delete_row)):
             shortcut=QShortcut(QKeySequence(sequence),self.rows); shortcut.setContext(Qt.ShortcutContext.WidgetShortcut); shortcut.activated.connect(callback); self.shortcuts.append(shortcut)
         def _compact_bar(label,specs):
-            """紧凑工具条：行首分组标签 + 按内容宽度的按钮，左对齐不拉伸。"""
+            """紧凑工具条：主操作左对齐、危险操作靠右，中间留弹性间隔。"""
             bar=QHBoxLayout(); bar.setSpacing(SPACE_XS); bar.setContentsMargins(0,0,0,0)
             tag=QLabel(label); tag.setObjectName('muted'); tag.setFixedWidth(34); bar.addWidget(tag)
+            leading=[]; trailing=[]
             for item in specs:
                 text,callback,style=item[:3]; tip=item[3] if len(item)>3 else None
+                edge=item[4] if len(item)>4 else 'left'
                 button=QPushButton(text); button.clicked.connect(callback)
                 button.setSizePolicy(QSizePolicy.Policy.Fixed,QSizePolicy.Policy.Fixed)
                 if style: button.setObjectName(style)
                 if tip: button.setToolTip(tip)
-                bar.addWidget(button)
-            bar.addStretch(1); return bar
+                (trailing if edge=='right' else leading).append(button)
+            for button in leading: bar.addWidget(button)
+            bar.addStretch(1)
+            for button in trailing: bar.addWidget(button)
+            return bar
         mv.addLayout(_compact_bar('方案',(
             ('重命名方案',self.rename_plan,''),('启用 / 停用方案',self.toggle_plan,''),
             ('设为选用方案',self.select_active_plan,'primary','设为选用方案时会同时启用该方案；仅作用于草稿，保存后生效。'),
-            ('复制到其他方案',self.copy_plan,''),('清空方案',self.clear_plan,'danger-outline'))))
+            ('复制到其他方案',self.copy_plan,''),
+            ('清空方案',self.clear_plan,'danger-outline',None,'right'))))
         mv.addLayout(_compact_bar('技能',(
             ('添加技能 ID',self.add_id,''),('以选中技能新建组',self.add_group,''),
-            ('复制技能',self.copy_row,''),('删除技能',self.delete_row,'danger-outline'),
+            ('复制技能',self.copy_row,''),
             ('上移',lambda:self.move_row(-1),''),('下移',lambda:self.move_row(1),''),
-            ('按动作栏校准等级',self.calibrate_plan_bar_ranks,'','以技能名为锚点，把方案里旧技能ID替换为动作栏当前已学等级；仅改spellID，保留策略与观察ID，可在保存前撤销。'))))
+            ('按动作栏校准等级',self.calibrate_plan_bar_ranks,'','以技能名为锚点，把方案里旧技能ID替换为动作栏当前已学等级；仅改spellID，保留策略与观察ID，可在保存前撤销。'),
+            ('删除技能',self.delete_row,'danger-outline',None,'right'))))
         self.rows.header().setStretchLastSection(True); split.addWidget(middle)
         right=QScrollArea(); right.setWidgetResizable(True); right.setFrameShape(QScrollArea.Shape.NoFrame)
         # 策略属性表单折叠到「高级设置」内按需展开，右侧常驻只保留选中条目提示与策略条件树。
@@ -1380,16 +1386,15 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.skill_form=form
         form.addRow('技能组名称',self.group_name); form.addRow('技能组循环次数',self.group_rounds)
         # 原「策略属性」基础表单并入「高级设置」折叠区；控件、信号、setRowVisible 语义不变，仅改变呈现层级。
-        advanced_toggle=QToolButton(); advanced_toggle.setText('高级设置'); advanced_toggle.setCheckable(True); advanced_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon); advanced_toggle.setArrowType(Qt.ArrowType.RightArrow); advanced_toggle.toggled.connect(lambda checked:(advanced_toggle.setArrowType(Qt.ArrowType.DownArrow if checked else Qt.ArrowType.RightArrow),self.advanced_area.setVisible(checked))); rv.addWidget(advanced_toggle)
+        advanced_toggle=QToolButton(); advanced_toggle.setText('高级设置'); advanced_toggle.setCheckable(True); advanced_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon); advanced_toggle.setArrowType(Qt.ArrowType.RightArrow); advanced_toggle.toggled.connect(lambda checked:(advanced_toggle.setArrowType(Qt.ArrowType.DownArrow if checked else Qt.ArrowType.RightArrow),self.advanced_area.setVisible(checked)))
         self.advanced_area=QWidget(); advanced_holder=QVBoxLayout(self.advanced_area); advanced_holder.setContentsMargins(0,0,0,0); advanced_holder.addLayout(form)
         advanced_layout=QFormLayout(); advanced_layout.setContentsMargins(8,2,8,2); advanced_holder.addLayout(advanced_layout)
-        advanced_layout.addRow('使用额度范围',self.scope); advanced_layout.addRow(self.preempt); advanced_layout.addRow(self.preempt_channel); advanced_layout.addRow(self.emergency); advanced_layout.addRow('紧急后操作',self.after); advanced_layout.addRow('技能组退出',self.group_exit); advanced_layout.addRow(self.group_maintain); advanced_layout.addRow(self.adopt_cast); self.advanced_area.setVisible(False); rv.addWidget(self.advanced_area)
+        advanced_layout.addRow('使用额度范围',self.scope); advanced_layout.addRow(self.preempt); advanced_layout.addRow(self.preempt_channel); advanced_layout.addRow(self.emergency); advanced_layout.addRow('紧急后操作',self.after); advanced_layout.addRow('技能组退出',self.group_exit); advanced_layout.addRow(self.group_maintain); advanced_layout.addRow(self.adopt_cast); self.advanced_area.setVisible(False)
         self.advanced_toggle=advanced_toggle
         # 只读诊断/预览文本较长，常驻会稀释策略属性编辑区。折叠到「探测预览」按钮下按需展开。
         self.diagnostic_toggle=QToolButton(); self.diagnostic_toggle.setText('探测预览'); self.diagnostic_toggle.setCheckable(True)
         self.diagnostic_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon); self.diagnostic_toggle.setArrowType(Qt.ArrowType.RightArrow)
         self.diagnostic_toggle.toggled.connect(lambda checked:(self.diagnostic_toggle.setArrowType(Qt.ArrowType.DownArrow if checked else Qt.ArrowType.RightArrow),self.diagnostic_area.setVisible(checked)))
-        rv.addWidget(self.diagnostic_toggle)
         self.diagnostic_area=QWidget(); diagnostic_layout=QVBoxLayout(self.diagnostic_area); diagnostic_layout.setContentsMargins(8,2,8,2)
         self.advanced_notice=QLabel('能力提示：APL／列表已接入持续、条件重触发和每战斗触发；目标触发、抢占及紧急规则尚未接入。可用性、资源、范围、目标关系和冷却状态未知时按约束放行但保留未知诊断；只有明确冷却中才阻断。目标方式只透传动作栏按键，不自动选目标或点地。')
         self.advanced_notice.setWordWrap(True); self.advanced_notice.setObjectName('muted'); diagnostic_layout.addWidget(self.advanced_notice)
@@ -1398,34 +1403,43 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.strategy=QLabel('所有“使用”策略组都必须满足；任一“跳过”策略组满足时就跳过该技能。组内条件全部满足才算该组满足。'); self.strategy.setWordWrap(True); diagnostic_layout.addWidget(self.strategy)
         self.qualification_diagnostic=QLabel('默认技能资格：请选择技能'); self.qualification_diagnostic.setWordWrap(True); diagnostic_layout.addWidget(self.qualification_diagnostic)
         self.strategy_preview=QLabel('策略条件预览：等待公开观察'); self.strategy_preview.setWordWrap(True); diagnostic_layout.addWidget(self.strategy_preview)
-        self.diagnostic_area.setVisible(False); rv.addWidget(self.diagnostic_area)
+        self.diagnostic_area.setVisible(False)
         # 策略区分两张卡片：上卡是只读的条件结构，下卡是所选条件的可编辑表单。
         # 列表与详情明确分隔，避免树和表单垂直堆叠造成的大片空白与对齐混淆。
         structure_card=QFrame(); structure_card.setObjectName('panel')
         structure_layout=QVBoxLayout(structure_card); structure_layout.setContentsMargins(10,8,10,8); structure_layout.setSpacing(4)
         strategy_title=QLabel('策略条件列表'); strategy_title.setObjectName('section'); structure_layout.addWidget(strategy_title)
         strategy_hint=QLabel('所有“使用”组均需满足，组内条件全部满足才生效；选中条件在下方编辑；尚未添加条件时此树留空。'); strategy_hint.setObjectName('muted'); strategy_hint.setWordWrap(True); structure_layout.addWidget(strategy_hint)
-        self.strategy_model=QStandardItemModel(self); self.strategy_tree=QTreeView(); self.strategy_tree.setModel(self.strategy_model); self.strategy_tree.setHeaderHidden(True); self.strategy_tree.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers); self.strategy_tree.setMinimumHeight(110); self.strategy_tree.setMaximumHeight(190); structure_layout.addWidget(self.strategy_tree)
+        self.strategy_model=QStandardItemModel(self); self.strategy_tree=QTreeView(); self.strategy_tree.setModel(self.strategy_model); self.strategy_tree.setHeaderHidden(True); self.strategy_tree.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers); self.strategy_tree.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed); structure_layout.addWidget(self.strategy_tree)
         rv.addWidget(structure_card)
         edit_card=QFrame(); edit_card.setObjectName('panel')
         edit_layout=QVBoxLayout(edit_card); edit_layout.setContentsMargins(0,0,0,0); edit_layout.setSpacing(0)
         edit_header=QLabel('编辑所选条件'); edit_header.setObjectName('section'); edit_header.setContentsMargins(10,8,10,4); edit_layout.addWidget(edit_header)
         # 编辑区沿用底部留白：控件标签在上、输入框占满卡片宽度，长来源说明折叠收起。
         self.inline_area=QScrollArea(); self.inline_area.setWidgetResizable(True); self.inline_area.setFrameShape(QScrollArea.Shape.NoFrame)
-        self.inline_area.setMinimumHeight(260); self.inline_area.setMaximumHeight(380)
-        self.inline_area.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Expanding); edit_layout.addWidget(self.inline_area,1)
-        rv.addWidget(edit_card,1)
+        self.inline_area.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Preferred); edit_layout.addWidget(self.inline_area)
+        rv.addWidget(edit_card)
         self.strategy_tree.selectionModel().currentChanged.connect(self.select_condition)
         right.setWidget(inspector)
         # 策略编辑按钮固定在滚动区下方，滚动策略列表时始终可见。
         panel=QWidget(); pv=QVBoxLayout(panel); pv.setContentsMargins(0,0,0,0); pv.setSpacing(0); pv.addWidget(right,1)
         strategy_actions=QWidget(); strategy_actions.setObjectName('strategy_actions'); av=QVBoxLayout(strategy_actions); av.setContentsMargins(8,6,8,6); av.setSpacing(6)
         rule=QFrame(); rule.setFrameShape(QFrame.Shape.HLine); rule.setFrameShadow(QFrame.Shadow.Sunken); av.addWidget(rule)
-        for title,buttons in (('新建',(('使用策略',lambda:self.add_condition('use')),('跳过策略',lambda:self.add_condition('skip')))),('编辑',(('添加条件',lambda:self.add_condition(None)),('编辑条件',self.edit_condition),('删除',self.delete_condition)))):
-            line=QHBoxLayout(); line.addWidget(QLabel(title))
-            for text,callback in buttons:
-                button=QPushButton(text); button.clicked.connect(callback); line.addWidget(button)
-            av.addLayout(line)
+        # 面板开关与使用／跳过策略同排并列；展开区放在按钮区下方按需显示。
+        line=QHBoxLayout(); line.addWidget(QLabel('面板'))
+        line.addWidget(advanced_toggle); line.addWidget(self.diagnostic_toggle); line.addStretch(1)
+        line.addWidget(QLabel('新建'))
+        for text,callback in (('使用策略',lambda:self.add_condition('use')),('跳过策略',lambda:self.add_condition('skip'))):
+            button=QPushButton(text); button.clicked.connect(callback); line.addWidget(button)
+        av.addLayout(line)
+        line=QHBoxLayout(); line.addWidget(QLabel('编辑'))
+        for text,callback in (('添加条件',lambda:self.add_condition(None)),('编辑条件',self.edit_condition),('删除',self.delete_condition)):
+            button=QPushButton(text); button.clicked.connect(callback); line.addWidget(button)
+        line.addStretch(1)
+        for text,callback in (('撤销',self.undo),('保存策略',self.save)):
+            button=QPushButton(text); button.setObjectName('compact'); button.clicked.connect(callback); line.addWidget(button)
+        av.addLayout(line)
+        av.addWidget(self.advanced_area); av.addWidget(self.diagnostic_area)
         self.strategy_actions=strategy_actions; pv.addWidget(strategy_actions)
         split.addWidget(panel); split.setSizes([230,540,390])
         self.statusBar().showMessage('Qt 独立工作区 · Format 10 观察 · 输入仅限手动启动的受保护实验')
@@ -1790,7 +1804,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         else: selection.clearSelection(); selection.setCurrentIndex(self.row_model.index(-1,0),selection.SelectionFlag.Clear)
         self.rows.verticalScrollBar().setValue(scroll if preserve else 0)
         selection.blockSignals(blocked)
-        self.select_row(self.rows.currentIndex(),self.row_model.index(-1,0))
+        self.select_row(self.rows.currentIndex(),self.row_model.index(-1,0),auto_first=False)
         if restore_condition:
             condition_index=self._condition_index_for_path(restore_condition)
             if condition_index.isValid(): self.strategy_tree.setCurrentIndex(condition_index)
@@ -1855,7 +1869,34 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if value is None: continue
             item=model.item(index) if hasattr(model,'item') else None
             if item is not None: item.setEnabled(is_mode_value_supported(field,value,mode))
-    def select_row(self,current,previous):
+    def _flush_current_editor(self):
+        """切换技能前把当前条件编辑器里尚未落地的编辑同步写回（静默，不改选中/不重建）。
+
+        InlineCondition 的 editingFinished 走 QTimer 延迟提交；若此时切换技能，
+        clear_inline 会销毁编辑器，延迟提交被 isValid 守卫丢弃，编辑就丢了。
+        这里在编辑器仍存活、仍关联旧技能时同步 apply 一次，走捕获 path 静默写回。
+        """
+        editor=self.inline_area.widget()
+        if editor is None or not hasattr(editor,'apply'): return
+        # 只读的旧版／未知条件编辑器没有 current_kind，apply 会崩溃；跳过。
+        if not getattr(editor,'current_kind',None): return
+        self._flushing_inline=True
+        try:
+            editor.apply()
+        finally:
+            self._flushing_inline=False
+    def _first_condition_index(self):
+        """策略树中第一个条件节点（第一个策略的第一个条件）；无则返回无效索引。"""
+        for r in range(self.strategy_model.rowCount()):
+            mode=self.strategy_model.index(r,0)
+            for g in range(self.strategy_model.rowCount(mode)):
+                group=self.strategy_model.index(g,0,mode)
+                for c in range(self.strategy_model.rowCount(group)):
+                    cond=self.strategy_model.index(c,0,group)
+                    if isinstance(cond.data(Qt.ItemDataRole.UserRole),(tuple,list)): return cond
+        return self.strategy_model.index(-1,0)
+    def select_row(self,current,previous,auto_first=True):
+        self._flush_current_editor()
         path,row=self.selected_row(); self.enable_editor(row is not None)
         if row is None: self.row_title.setText('请选择条目｜选中左侧技能后显示可编辑表单，旧值不会丢失'); self.strategy_model.clear(); self.clear_inline(); return
         self.row_title.setText(str(self._display_skill_name(row))+' · '+str(row.get('spellID','—')))
@@ -1872,7 +1913,15 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if isinstance(strategy,dict):
                 for condition in (strategy.get('conditions') or {}).values() if isinstance(strategy.get('conditions') or {},dict) else ():
                     if isinstance(condition,dict) and condition.get('kind')=='internalCooldown' and type(condition.get('threshold')) in (int,float): seconds=condition['threshold']
-        self.cd.setValue(seconds); self.show_strategies(row); self.update_strategy_preview(row)
+        self.cd.setValue(seconds); self.show_strategies(row)
+        # 切换技能（用户点击技能行）时，策略列表默认选中该技能第一个策略的
+        # 第一个条件，编辑区随之展示它；没有策略则策略树为空、编辑区不展示。
+        # 刷新（save_strategies 后）走 auto_first=False，保留 restore_condition 指定项。
+        if auto_first:
+            first=self._first_condition_index()
+            if first.isValid(): self.strategy_tree.setCurrentIndex(first)
+            else: self.strategy_tree.clearSelection(); self.clear_inline()
+        self.update_strategy_preview(row)
         group=row.get('group') if isinstance(row.get('group'),dict) else None
         is_priority_parent=self.selected and self.selected[0]=='优先级推荐' and len(path)==1
         self.skip.setEnabled(not is_priority_parent)
@@ -1977,9 +2026,28 @@ class Workbench(ProjectTransferActions,QMainWindow):
             updated=replace_group(row,{key:value},row['group'].get('steps'))
             self.checkpoint(); self.selected[3][path[0]]=updated; self.refresh_rows(select_path=tuple(path))
         except (ValueError,TypeError,KeyError) as e: QMessageBox.warning(self,'技能组设置无效',str(e))
+    def _resize_strategy_tree(self):
+        """策略条件列表按可见行数展开高度；宽度仍跟随面板，不设固定上下限。"""
+        def count(parent=None):
+            parent=parent if parent is not None else self.strategy_model.index(-1,0)
+            total=0
+            for row in range(self.strategy_model.rowCount(parent)):
+                index=self.strategy_model.index(row,0,parent)
+                total+=1
+                if self.strategy_tree.isExpanded(index): total+=count(index)
+            return total
+        rows=count(); line=self.strategy_tree.sizeHintForRow(0)
+        if line<=0: line=22
+        self.strategy_tree.setFixedHeight(min(max(rows*line+8,28),1200))
+    def _resize_inline_area(self):
+        """编辑条件按内容自然高度展开；左右宽度固定跟随卡片。"""
+        widget=self.inline_area.widget()
+        if widget is None:
+            self.inline_area.setFixedHeight(0); return
+        self.inline_area.setFixedHeight(min(max(widget.sizeHint().height()+8,40),1200))
     def show_strategies(self,row):
-        self.strategy_model.clear(); strategies=row.get('strategies') or {}
-        if not isinstance(strategies,dict): self.strategy_model.appendRow(QStandardItem('策略结构未知，已保留')); return
+        self.strategy_model.clear(); self._resize_strategy_tree(); strategies=row.get('strategies') or {}
+        if not isinstance(strategies,dict): self.strategy_model.appendRow(QStandardItem('策略结构未知，已保留')); self._resize_strategy_tree(); return
         roots={}
         for si,group in strategies.items():
             if not isinstance(group,dict): self.strategy_model.appendRow(QStandardItem('未知策略，已保留')); continue
@@ -2014,7 +2082,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                         details.append('光环 SpellID %s' % c.get('spellID'))
                     elif c.get('spellID') is not None: details.append('ID '+str(c['spellID']))
                 child=QStandardItem(title+(' · '+' · '.join(details) if details else '')); child.setData((si,ci),Qt.ItemDataRole.UserRole); parent.appendRow(child)
-        self.strategy_tree.expandAll()
+        self.strategy_tree.expandAll(); self._resize_strategy_tree()
     def update_qualification_diagnostic(self,row):
         from strategy_preview import action_public_state, public_state
         from condition_capabilities import legacy_qualification_notes
@@ -2118,23 +2186,47 @@ class Workbench(ProjectTransferActions,QMainWindow):
         try: condition=row['strategies'][chosen[0]]['conditions'][chosen[1]]
         except (KeyError,TypeError): self.clear_inline(); return
         identity=tuple(chosen); selected=tuple(path)
+        state={'old':copy.deepcopy(condition)}
         def commit(value):
-            current_path,current_row=self.selected_row()
-            if not current_row or tuple(current_path)!=selected: raise ValueError('当前条目已变化')
-            strategies=copy.deepcopy(current_row.get('strategies') or {})
-            if strategies[identity[0]]['conditions'][identity[1]]!=condition: raise ValueError('条件已变化，请重新选择')
-            strategies[identity[0]]['conditions'][identity[1]]=value; self.save_strategies(strategies,selected,identity)
+            # 按编辑器创建时捕获的 path 写回，不再依赖 self.selected_row()：
+            # 切换技能时失焦触发的延迟提交必须写回原技能，而不是被
+            # "当前条目已变化"校验拒绝后丢弃。state 记录最近一次提交值，
+            # 供同一编辑器连续编辑时的旧值校验使用。
+            self._write_condition(selected,identity,state['old'],value,refresh=not getattr(self,'_flushing_inline',False))
+            state['old']=copy.deepcopy(value)
         mode,class_token=self._condition_context()
         # 先摘下旧编辑器并延迟删除，避免 setWidget 同步销毁旧控件树时，
         # 若其输入框仍在处理 focusOutEvent 而触发 0xc0000005。
         self.clear_inline()
         self.inline_area.setWidget(InlineCondition(condition,commit,self.inline_area,
             cdm_entries=self.cdm_condition_entries(),mode=mode,class_token=class_token,parent_spell_id=row.get('spellID')))
+        self._resize_inline_area()
     def clear_inline(self):
         old=self.inline_area.takeWidget()
         if old: old.deleteLater()
+        self.inline_area.setFixedHeight(0)
     def strategy_selection(self):
         idx=self.strategy_tree.currentIndex(); return idx.data(Qt.ItemDataRole.UserRole) if idx.isValid() else None
+    def _write_condition(self,path,identity,old,value,refresh=True):
+        """把条件编辑按捕获的 path 写回；refresh=False 用于切换技能前的静默保存。"""
+        if not self.selected: return
+        path=tuple(path); row=self.selected[3].get(path[0]) if path else None
+        if len(path)==2 and isinstance(row,dict):
+            row=((row.get('group') or {}).get('steps') or {}).get(path[1])
+        if not isinstance(row,dict): return
+        strategies=copy.deepcopy(row.get('strategies') or {})
+        try:
+            if strategies[identity[0]]['conditions'][identity[1]]!=old: raise ValueError('条件已变化，请重新选择')
+        except (KeyError,TypeError): raise ValueError('条件已变化，请重新选择')
+        strategies[identity[0]]['conditions'][identity[1]]=value
+        if refresh:
+            self.save_strategies(strategies,path,identity)
+        else:
+            updated=replace_strategies(row,strategies)
+            if len(path)==2:
+                parent=self.selected[3][path[0]]; steps=copy.deepcopy(parent['group']['steps']); steps[path[1]]=updated
+                updated=replace_group(parent,{},steps)
+            self.checkpoint(); self.selected[3][path[0]]=updated
     def save_strategies(self,strategies,restore_row=None,restore_condition=None):
         path,row=self.selected_row()
         if not row: return
