@@ -2581,6 +2581,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
         catalog=self._skill_attribute_catalog(token)
         fields=dict(result[2]); fields['技能属性目录']=catalog
         fields['法术书属性诊断']=self.skill_attribute_diagnostics
+        # 实时动作图标页仅用于图标显示，不参与技能资格、冷却或派发判断。
+        if '动作图标目录' in fields:
+            self.assets.apply_live_icons(fields['动作图标目录'])
         return result[0],result[1],fields
     def _latest_observation(self):
         return self._decorate_observation(self.observer.latest) if self.observer else None

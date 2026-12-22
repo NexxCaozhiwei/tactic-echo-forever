@@ -39,7 +39,7 @@ def format10_log_signature(fields):
     """递归忽略逐帧变化的时间戳与身份，避免把同一状态重复写入日志。"""
     if isinstance(fields,dict):
         return {key:format10_log_signature(value) for key,value in fields.items()
-                if key not in ('采集帧身份','观察帧时间','observed_at')}
+                if key not in ('采集帧身份','观察帧时间','observed_at','动作图标目录')}
     if isinstance(fields,list): return [format10_log_signature(value) for value in fields]
     return fields
 

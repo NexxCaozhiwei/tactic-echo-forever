@@ -67,9 +67,11 @@ class Format10Observer:
     def __init__(self):
         self.freshness=FrameFreshness(); self.names={}; self.parts={}; self.name_identity=None
         self.native_candidates={}; self.native_context=None
+        self.action_icon_pages={}; self.action_icon_identity=None
     def reset(self):
         self.freshness.reset(); self.parts.clear(); self.name_identity=None
         self.native_candidates.clear(); self.native_context=None
+        self.action_icon_pages.clear(); self.action_icon_identity=None
     def _stable_native(self,key,value,sequence,seen):
         seen.add(key)
         if type(value) is not bool:
@@ -247,6 +249,37 @@ class Format10Observer:
                 '图标ID':file_id if 1<=file_id<=2147483647 else None,
                 '来源':'PUBLIC',
                 '说明':'游戏内自动攻击按钮显示当前主手武器图标；由公开物品与图标接口实时取得，未知不使用固定图标猜测'}
+        # 动作实时图标页：标记 241，零基 p[2496..2559]。7 页×15 槽覆盖 96 个动作槽，
+        # 每页携带动作目录代次 p[953]，防止跨目录混拼；凑齐 7 页才发布完整目录。
+        if p[2496]==241:
+            icon_page=p[2497]; icon_valid=p[2498]; icon_revision=p[2499]
+            if icon_page not in range(7) or icon_valid not in (0,1) or icon_revision!=p[953]:
+                self.action_icon_pages.clear(); self.action_icon_identity=None
+                fields['动作图标目录质量']='INVALID'
+            elif icon_valid==0:
+                self.action_icon_pages.clear(); self.action_icon_identity=None
+                fields['动作图标目录质量']='UNKNOWN'
+            else:
+                identity=(frame.session,p[953])
+                if identity!=self.action_icon_identity:
+                    self.action_icon_pages.clear(); self.action_icon_identity=identity
+                self.action_icon_pages[icon_page]=[
+                    int.from_bytes(p[2500+4*j:2504+4*j],'big') for j in range(15)]
+                fields['动作图标目录质量']='VALID' if len(self.action_icon_pages)<7 else 'COMPLETE'
+                if len(self.action_icon_pages)==7:
+                    actions=fields.get('动作目录',[])
+                    catalog=[]
+                    for button in range(1,97):
+                        action=actions[button-1] if button-1<len(actions) and actions[button-1].get('button')==button else None
+                        if not action: continue
+                        file_id=self.action_icon_pages[(button-1)//15][(button-1)%15]
+                        if 1<=file_id<=2147483647:
+                            catalog.append({'button':button,
+                                            'kind':'spell' if action.get('kind')=='macro' else action.get('kind'),
+                                            'objectID':action['id'],'fileDataID':file_id,
+                                            'quality':'PUBLIC','source':'PUBLIC'})
+                    fields['动作图标目录']=catalog
+                    fields['动作图标代次']=p[953]
         if p[28]==1:
             auras=[]
             for i in range(16):

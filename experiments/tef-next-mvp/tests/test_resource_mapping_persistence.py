@@ -158,3 +158,55 @@ def test_live_icon_registered_and_synced_then_cleared(tmp_path,monkeypatch):
     service.note_live_icon(135325)  # 已缓存不再登记
     assert service.live_icon_ids==[]
     service.close()
+
+
+def test_live_action_icons_override_without_writing_manifest_mapping(tmp_path,monkeypatch):
+    """实时动作图标页覆盖显示映射并登记同步，但不污染 icon-mappings.json。"""
+    import json
+    app=QApplication.instance() or QApplication([])
+    service=AssetService(tmp_path); service.game_root=tmp_path
+    service.local_identity=('wowf','71427'); service._apply_identity(service.local_identity)
+    service._apply_manifest_result(None,{'client':{'product':'wowf','build':'71427'},'entries':[
+        {'quality':'PUBLIC','category':'spell','objectID':20356,'fileDataID':10324}]})
+    catalog_path=service.cache/'icon-mappings.json'
+    before=json.loads(catalog_path.read_text(encoding='utf8'))
+    live=[{'button':1,'kind':'spell','objectID':20356,'fileDataID':135999,'quality':'PUBLIC'},
+          {'button':2,'kind':'spell','objectID':20772,'fileDataID':222222,'quality':'PUBLIC'},
+          {'button':3,'kind':'spell','objectID':111,'fileDataID':0,'quality':'PUBLIC'}]
+    assert service.apply_live_icons(live) is True
+    assert service.live_icon_mapping[('spell',20356)]==135999
+    assert service.mapping[('spell',20356)]==10324   # 权威磁盘映射未被改写
+    assert json.loads(catalog_path.read_text(encoding='utf8'))==before
+    assert set(service.live_icon_ids)=={135999,222222}
+    assert service.apply_live_icons(live) is False    # 幂等不刷世代
+    calls=[]
+    monkeypatch.setattr(service.casc,'start',lambda tool,storage,identity,cache,entries,hashes:calls.append(entries))
+    service._start_resource_sync('tool')
+    assert any(e.get('fileDataID')==135999 and e.get('category')=='live' for e in calls[0])
+    # 全量替换：已离开实时目录的覆盖失效，不残留过期图标。
+    assert service.apply_live_icons([live[0]]) is True
+    assert ('spell',20772) not in service.live_icon_mapping
+    # 身份切换清空实时覆盖层。
+    service._apply_identity(('wowf','71542'))
+    assert service.live_icon_mapping=={}
+    service.close()
+
+
+def test_decorate_observation_applies_live_action_icons(tmp_path):
+    """工作台装饰观察帧时接入实时图标覆盖层，只作用于显示映射。"""
+    from qt_prototype.workbench import Workbench
+    app=QApplication.instance() or QApplication([])
+    service=AssetService(tmp_path); service.local_identity=('wowf','71427')
+    service._apply_identity(service.local_identity)
+    class Host:
+        def __init__(self,assets):
+            self.assets=assets; self.skill_attribute_diagnostics={}
+        def _skill_attribute_catalog(self,token): return {}
+        _decorate_observation=Workbench._decorate_observation
+    host=Host(service)
+    live=[{'button':1,'kind':'spell','objectID':20356,'fileDataID':135999,'quality':'PUBLIC'}]
+    result=('VALID','ok',{'职业':2,'动作图标目录':live})
+    fields=host._decorate_observation(result)[2]
+    assert service.live_icon_mapping[('spell',20356)]==135999
+    assert fields['动作图标目录']==live
+    service.close()

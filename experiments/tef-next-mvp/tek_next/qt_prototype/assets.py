@@ -85,7 +85,7 @@ class AssetService(QObject):
                 shared=repository/'local-data/resource-cache'
                 if not shared.exists() and self.base_cache.exists(): shutil.copytree(self.base_cache,shared)
                 self.base_cache=shared
-        self.cache=self.base_cache/'unverified'; self.mapping={}; self.generation=0; self.pending=set(); self.missing=set()
+        self.cache=self.base_cache/'unverified'; self.mapping={}; self.live_icon_mapping={}; self.generation=0; self.pending=set(); self.missing=set()
         self.resource_index_status='missing'; self._index_warned=False
         self.live_icon_ids=[]  # 实时上报但缓存缺失的图标（如主手武器），供下次同步一并提取
         self.cross_build_icon_ids=[]  # 仅图标来源：产品相同但 build 不同的旧清单 fileDataID，不参与资格判断
@@ -226,6 +226,7 @@ class AssetService(QObject):
         elif self.resource_index_status!='missing':
             # 索引存在但读不出（版本不符或内容损坏）时不静默：这是整批图标变成 ? 的根因。
             self.resource_audit.write('resource_index_unusable',status=self.resource_index_status,cache=str(self.cache))
+        self.live_icon_mapping={}
         self.generation+=1; self.pending.clear(); self.missing.clear()
         self.changed.emit()
     def set_game_root(self,root):
@@ -455,6 +456,25 @@ class AssetService(QObject):
         """
         if type(file_id) is int and file_id>=1 and file_id not in self.file_hashes and file_id not in self.live_icon_ids:
             self.live_icon_ids.append(file_id)
+    def apply_live_icons(self,entries):
+        """应用实时动作图标页：仅公开正整数 fileDataID，不写入 icon-mappings.json。
+        输入为当前帧完整目录，全量替换覆盖层，避免过期图标滞留；只影响图标显示。
+        """
+        if not isinstance(entries,list): return False
+        mapping={}; ids=[]
+        for entry in entries:
+            if not isinstance(entry,dict) or entry.get('quality')!='PUBLIC': continue
+            kind=entry.get('kind'); object_id=entry.get('objectID'); file_id=entry.get('fileDataID')
+            if kind not in ('spell','item') or type(object_id) is not int or object_id<1: continue
+            if type(file_id) is not int or not 1<=file_id<=2147483647: continue
+            mapping[(kind,object_id)]=file_id
+            ids.append(file_id)
+        changed=mapping!=self.live_icon_mapping
+        self.live_icon_mapping=mapping
+        for file_id in ids: self.note_live_icon(file_id)
+        if changed:
+            self.generation+=1; self.missing.clear(); self.changed.emit()
+        return changed
     def has_icon(self,file_id):
         """缓存里是否已有该 FileDataID 的图标（哈希索引命中或旧式单文件存在）。"""
         if type(file_id) is not int or file_id<1: return False
@@ -503,7 +523,7 @@ class AssetService(QObject):
         if kind=='spell' and object_id in DEFAULT_ATTACK_ICONS:
             return self.attack_icon(object_id)
         map_key=('cdm',cdm_category,object_id,spell_id) if kind=='cdm' else (kind,object_id)
-        return self.icon_file(self.mapping.get(map_key))
+        return self.icon_file(self.live_icon_mapping.get(map_key) or self.mapping.get(map_key))
     def class_icon(self,class_token):
         cell=CLASS_ICON_CELLS.get(class_token)
         if cell is None: return self.icon('placeholder',0)
