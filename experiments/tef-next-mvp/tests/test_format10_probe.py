@@ -322,7 +322,8 @@ def test_runtime_controls_are_character_scoped_and_encode_explicit_defaults():
     lua.execute('db={}; assert(lab.RuntimeControls.initialize(db))')
     payload=lua.table()
     lua.eval('lab.RuntimeControls.write')(payload)
-    assert [payload[i] for i in range(65,75)]==[235,2,1,1,2,0,0,0,1,0]
+    # 门禁默认开启：payload[71]=intent、payload[72]=gate 均为 1。
+    assert [payload[i] for i in range(65,75)]==[235,2,1,1,2,0,1,1,1,0]
     lua.execute('assert(lab.RuntimeControls.setSemiKey("E"))')
     state=lua.eval('lab.RuntimeControls.snapshot()')
     assert state['semiKey']=='E'
@@ -355,8 +356,9 @@ def test_manual_gate_stays_open_out_of_combat_until_explicit_close():
     assert lua.eval('lab.RuntimeControls.snapshot().intent') is True
     assert lua.eval('lab.RuntimeControls.snapshot().gate')==0
     lua.execute('lab.RuntimeControls.worldChanged()')
-    assert lua.eval('lab.RuntimeControls.snapshot().intent') is False
-    assert lua.eval('lab.RuntimeControls.snapshot().gate')==0
+    # 世界切换（含进游戏/reload 的 PLAYER_ENTERING_WORLD）默认恢复放行。
+    assert lua.eval('lab.RuntimeControls.snapshot().intent') is True
+    assert lua.eval('lab.RuntimeControls.snapshot().gate')==1
 
 def test_semi_auto_can_open_gate_and_requires_combat_confirmation():
     lua=lupa.LuaRuntime(unpack_returned_tuples=True)
@@ -462,7 +464,9 @@ def test_dispatch_controls_are_embedded_and_hud_start_stop_use_existing_gate():
       end
       function CreateFrame(kind,name,parent,template)
         local f={scripts={},TitleText=fakeText(),Text=fakeText(),checked=false,text="",shown=true}
-        function f:SetSize() end; function f:SetPoint(...) self.point={...} end; function f:ClearAllPoints() end
+        function f:SetSize(w,h) self.width=w; self.height=h end
+        function f:GetSize() return self.width,self.height end
+        function f:SetPoint(...) self.point={...} end; function f:ClearAllPoints() end
         function f:SetMovable() end; function f:SetFrameStrata() end; function f:SetClampedToScreen() end
         function f:EnableMouse() end; function f:RegisterForDrag() end
         function f:SetScript(k,v) self.scripts[k]=v end; function f:StartMoving() self.moving=true end; function f:StopMovingOrSizing() self.stopped=true end
@@ -484,20 +488,25 @@ def test_dispatch_controls_are_embedded_and_hud_start_stop_use_existing_gate():
     assert lua.eval('lab.RuntimeControls.cleanHUDPrefs({version=2,visible=true,locked=true}).locked') is True
     assert lua.eval('lab.RuntimeControls.hud.shown') is True
     assert lua.eval('lab.RuntimeControls.panel==lab.RuntimeControls.inlineRoot') is True
-    assert lua.eval('lab.RuntimeControls.hudStart.text')=='开始派发'
-    assert lua.eval('lab.RuntimeControls.hudSettings.text')=='打开设置'
+    assert lua.eval('lab.RuntimeControls.hudToggle.text')=='启停'
+    assert lua.eval('lab.RuntimeControls.hudSettings.text')=='设置'
+    assert lua.eval('lab.RuntimeControls.hudNotice') in (None,'nil')
+    lua.execute('local w,h=lab.RuntimeControls.hud:GetSize(); assert(w==116 and h==58,"HUD must be 116x58, got "..tostring(w).."x"..tostring(h))')
     lua.execute('lab.RuntimeControls.hudSettings.scripts.OnClick(lab.RuntimeControls.hudSettings)')
     assert lua.eval('opened')=='controls'
     lua.execute('lab.RuntimeControls.hudDragHandle.scripts.OnDragStart(lab.RuntimeControls.hudDragHandle)')
     assert lua.eval('lab.RuntimeControls.hud.moving') is True
     lua.execute('lab.RuntimeControls.hudDragHandle.scripts.OnDragStop(lab.RuntimeControls.hudDragHandle)')
     assert lua.eval('lab.RuntimeControls.hud.stopped') is True
-    lua.execute('lab.RuntimeControls.hudStart.scripts.OnClick(lab.RuntimeControls.hudStart)')
+    # 门禁默认开启：初始化后已是 intent=true / gate=1；点击【启停】先关门，再点开门。
     assert lua.eval('lab.RuntimeControls.snapshot().intent') is True
     assert lua.eval('lab.RuntimeControls.snapshot().gate')==1
-    lua.execute('lab.RuntimeControls.hudStop.scripts.OnClick(lab.RuntimeControls.hudStop)')
+    lua.execute('lab.RuntimeControls.hudToggle.scripts.OnClick(lab.RuntimeControls.hudToggle)')
     assert lua.eval('lab.RuntimeControls.snapshot().intent') is False
     assert lua.eval('lab.RuntimeControls.snapshot().gate')==0
+    lua.execute('lab.RuntimeControls.hudToggle.scripts.OnClick(lab.RuntimeControls.hudToggle)')
+    assert lua.eval('lab.RuntimeControls.snapshot().intent') is True
+    assert lua.eval('lab.RuntimeControls.snapshot().gate')==1
     lua.execute('assert(lab.RuntimeControls.setHUDVisible(false)); assert(lab.RuntimeControls.setHUDLocked(false))')
     assert lua.eval('lab.RuntimeControls.hud.shown') is False
     assert lua.eval('db.dispatchHUD.locked') is False
@@ -508,3 +517,36 @@ def test_dispatch_controls_are_embedded_and_hud_start_stop_use_existing_gate():
     assert lua.eval('lab.RuntimeControls.panelSemiKey.text')=='E'
     lua.execute('assert(lab.RuntimeControls.setSemiKey("E")); lab.RuntimeControls.panelSemiClear.scripts.OnClick(lab.RuntimeControls.panelSemiClear)')
     assert lua.eval('lab.RuntimeControls.snapshot().semiKey')==''
+
+
+def test_gate_defaults_open_on_login_reload_and_world_change_but_honors_hard_gates():
+    """进游戏、reload、世界切换后门禁默认放行；许可/信号/停止模式硬门禁仍生效。"""
+    lua=lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute('''lab={}; function issecretvalue(v) return false end; function GetBindingAction() return "" end
+      combat=false; now=1; function UnitAffectingCombat() return combat end; function GetTime() return now end''')
+    source=Path(__file__).resolve().parents[1]/'format10_lab'/'RuntimeControls.lua'
+    lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',source.read_text(encoding='utf-8'))
+    # 首次登录：默认放行
+    lua.execute('db={}; assert(lab.RuntimeControls.initialize(db))')
+    assert lua.eval('lab.RuntimeControls.snapshot().intent') is True
+    assert lua.eval('lab.RuntimeControls.snapshot().gate')==1
+    # reload：即使上次关过门，重新初始化仍默认放行
+    lua.execute('lab.RuntimeControls.closeGate(); assert(lab.RuntimeControls.set("intent",false))')
+    assert lua.eval('lab.RuntimeControls.snapshot().gate')==0
+    lua.execute('db2={dispatchControl=db.dispatchControl}; assert(lab.RuntimeControls.initialize(db2))')
+    assert lua.eval('lab.RuntimeControls.snapshot().intent') is True
+    assert lua.eval('lab.RuntimeControls.snapshot().gate')==1
+    # PLAYER_ENTERING_WORLD（登录与 reload 均触发）：保持默认放行
+    lua.execute('lab.RuntimeControls.worldChanged()')
+    assert lua.eval('lab.RuntimeControls.snapshot().intent') is True
+    assert lua.eval('lab.RuntimeControls.snapshot().gate')==1
+    # 硬门禁：许可关闭、信号关闭、停止模式仍强制关闭
+    lua.execute('assert(lab.RuntimeControls.set("permission",false)); lab.RuntimeControls.worldChanged()')
+    assert lua.eval('lab.RuntimeControls.snapshot().intent') is False
+    assert lua.eval('lab.RuntimeControls.snapshot().gate')==0
+    lua.execute('assert(lab.RuntimeControls.set("permission",true)); assert(lab.RuntimeControls.set("signal",false)); lab.RuntimeControls.worldChanged()')
+    assert lua.eval('lab.RuntimeControls.snapshot().intent') is False
+    assert lua.eval('lab.RuntimeControls.snapshot().gate')==0
+    lua.execute('assert(lab.RuntimeControls.set("signal",true)); assert(lab.RuntimeControls.set("mode","stop")); lab.RuntimeControls.worldChanged()')
+    assert lua.eval('lab.RuntimeControls.snapshot().intent') is False
+    assert lua.eval('lab.RuntimeControls.snapshot().gate')==0

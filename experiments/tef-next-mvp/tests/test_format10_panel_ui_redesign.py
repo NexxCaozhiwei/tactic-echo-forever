@@ -29,6 +29,7 @@ def panel():
       local function mk()
         local f={kind="Frame",value="",shown=false,scripts={},checked=false}
         function f:SetSize(w,h) self.width=w; self.height=h end
+        function f:GetSize() return self.width,self.height end
         function f:SetPoint(a,b,c,x,y) self.point={a,b,c,x,y} end
         function f:ClearAllPoints() end
         function f:SetFrameStrata() end
@@ -324,6 +325,7 @@ def _runtime_controls_lua():
                  TitleText=mkText(),Text=mkText(),checked=false}
         rc_widgets[#rc_widgets+1]=f
         function f:SetSize(w,h) self.width=w; self.height=h end
+        function f:GetSize() return self.width,self.height end
         function f:SetPoint(...) self.point={...} end; function f:ClearAllPoints() end
         function f:SetMovable() end; function f:SetFrameStrata() end; function f:SetClampedToScreen() end
         function f:EnableMouse() end; function f:RegisterForDrag() end
@@ -368,13 +370,22 @@ def test_runtime_controls_buttons_and_inputs_use_cold_backdrop():
       end
       assert(btn_count>=10, "expected >=10 cold buttons, got "..btn_count)
       assert(input_count==4, "expected 4 cold inputs, got "..input_count)
-      -- 2. HUD 三按钮文案不变，且冷蓝绘制。
-      assert(lab.RuntimeControls.hudStart.value=="开始派发")
-      assert(lab.RuntimeControls.hudSettings.value=="打开设置")
-      assert(lab.RuntimeControls.hudStart.backdropColor[1] < lab.RuntimeControls.hudStart.backdropColor[3])
+      -- 2. HUD 精简为【启停】【设置】两按钮，且冷蓝绘制。
+      assert(lab.RuntimeControls.hudToggle.value=="启停")
+      assert(lab.RuntimeControls.hudSettings.value=="设置")
+      assert(lab.RuntimeControls.hudNotice==nil, "HUD notice row must be removed")
+      local w,h=lab.RuntimeControls.hud:GetSize()
+      assert(w==116 and h==58, "HUD must be compact 116x58, got "..w.."x"..h)
+      -- 按钮紧贴文字：各 48px、间距 4px、右边缘 106 距 116 边框留 10px。
+      local tb=lab.RuntimeControls.hudToggle; local sb=lab.RuntimeControls.hudSettings
+      assert(tb.width==48 and sb.width==48, "HUD buttons must be 48px wide, got "..tostring(tb.width).."/"..tostring(sb.width))
+      local gap=sb.point[4]-(tb.point[4]+tb.width)
+      assert(gap==4, "HUD button gap must be 4px, got "..tostring(gap))
+      assert(sb.point[4]+sb.width==106, "rightmost HUD button edge must be 106")
+      assert(lab.RuntimeControls.hudToggle.backdropColor[1] < lab.RuntimeControls.hudToggle.backdropColor[3])
       -- 3. 复用共享主题色：按钮常规色等于 ObservationPanel.UI.button。
       local ui=lab.ObservationPanel.UI
-      assert(math.abs(lab.RuntimeControls.hudStart.backdropColor[1]-ui.button[1])<0.001,
+      assert(math.abs(lab.RuntimeControls.hudToggle.backdropColor[1]-ui.button[1])<0.001,
         "must reuse shared UITheme.button color")
     ''')
 
@@ -431,6 +442,7 @@ def _realistic_lua(with_builtin_text=False):
         local f={kind="Frame",value="",shown=false,scripts={},checked=false,
                  explicitTexts={}}
         function f:SetSize(w,h) self.width=w; self.height=h end
+        function f:GetSize() return self.width,self.height end
         function f:SetPoint(a,b,c,x,y) self.point={a,b,c,x,y} end
         function f:ClearAllPoints() end
         function f:SetFrameStrata() end

@@ -1501,6 +1501,13 @@ def test_qt_maintenance_remains_armed_until_exact_cast_receipt(app,tmp_path,monk
     class Observer:
         def __init__(self): self.events=queue.Queue(); self.stop_event=threading.Event(); self.latest=('OBSERVING','正常',fields); self.thread=None
         def stop(self): self.stop_event.set()
+    # 首次派发前刷新观察帧时间：隔离构建环境下，本测试从 stamp 构造到首次 poll 可能超过
+    # 0.5 秒新鲜度窗口，固定 stamp 会被判过期导致派发被阻断（后续两处派发已有同类刷新）。
+    fresh_stamp=time.monotonic()
+    fields['采集帧身份']['observed_at']=fresh_stamp
+    fields['观察帧时间']=fresh_stamp
+    fields['光环观察'][0]['observed_at']=fresh_stamp
+    fields['配置观察'][0]['observed_at']=fresh_stamp
     w.observer=Observer(); w.observer.events.put(w.observer.latest); w.poll()
     assert w.maintenance_run.phase=='LOCKED' and w.maintenance_input_sent and len(protection.sent)==1
     assert '已发送' in w.maintenance_status.text() or '发送' in w.maintenance_status.text()

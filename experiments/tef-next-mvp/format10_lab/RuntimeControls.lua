@@ -101,8 +101,9 @@ local function applyKeys(keys)
  return true
 end
 local function defaults()
+ -- 门禁默认开启：进游戏、reload、世界切换后直接放行，无需每次手动点【启停】。
  return {version=1,permission=true,signal=true,mode="manual",autoStart=false,
-  intent=false,gate=0,revision=1,intentKey="",openKey="",closeKey="",semiKey=""}
+  intent=true,gate=1,revision=1,intentKey="",openKey="",closeKey="",semiKey=""}
 end
 local function revision(value)
  value=(tonumber(value) or 0)%254+1
@@ -127,17 +128,37 @@ function M.clean(raw)
  if semi~=nil then p.semiKey=normalizeSemiKey(semi) or "" end
  return p
 end
+local function save()
+ if not M.db or not M.state then return false end
+ M.state.revision=revision(M.state.revision)
+ M.db.dispatchControl=M.state
+ return true
+end
+-- 门禁默认开启：进游戏、reload、世界切换后复用同一口径恢复放行。
+-- 许可关闭、AP 信号关闭或停止模式仍强制关闭，不越过既有硬门禁。
+local function applyDefaultGate()
+ local s=M.state
+ if not s then return end
+ M.lastCombat=nil; M.gateOpenedAt=nil
+ if not s.permission or not s.signal or s.mode=="stop" then
+  s.intent=false; s.gate=0
+ elseif s.mode=="manual" then
+  s.intent=true; s.gate=1
+ else
+  s.intent=true; s.gate=2
+ end
+end
 function M.initialize(db)
  db=public(db,"table")
  if not db then return false,"实验保存配置不可用" end
  local raw=public(db.dispatchControl,"table")
  M.state=M.clean(raw)
- M.state.intent=false; M.state.gate=0
+ M.db=db
+ applyDefaultGate()
  db.dispatchControl=M.state
  M.hudPrefs=M.cleanHUDPrefs and M.cleanHUDPrefs(db.dispatchHUD) or nil
  if not M.hudPrefs then M.hudPrefs={version=2,visible=true,locked=false,point="BOTTOMRIGHT",relativePoint="BOTTOMRIGHT",x=-24,y=24} end
  db.dispatchHUD=M.hudPrefs
- M.db=db; M.lastCombat=nil; M.gateOpenedAt=nil
  M.pendingKeys=true
  M.validateSemiKey()
  if M.ensureHUD then M.ensureHUD() end
@@ -146,18 +167,13 @@ function M.initialize(db)
 end
 function M.worldChanged()
  if not M.state then return end
- M.lastCombat=nil; M.gateOpenedAt=nil
- M.set("intent",false)
+ applyDefaultGate()
+ save()
+ if M.refreshPanel then M.refreshPanel() end
 end
 function M.snapshot()
  if not M.state then return nil end
  return M.clean(M.state)
-end
-local function save()
- if not M.db or not M.state then return false end
- M.state.revision=revision(M.state.revision)
- M.db.dispatchControl=M.state
- return true
 end
 function M.set(key,value)
  local s=M.state
@@ -473,8 +489,10 @@ function M.ensureHUD()
  if M.hud or type(CreateFrame)~="function" or not UIParent then return M.hud end
  if not M.hudPrefs then M.hudPrefs=M.cleanHUDPrefs(nil) end
  local hud=CreateFrame("Frame","TEF10DispatchHUD",UIParent)
- -- HUD 尺寸 360×152 → 300×150 → 240×104（呈现层精简；位置、门禁、派发路径不变）。
- M.hud=hud; hud:SetSize(240,104); hud:SetFrameStrata("HIGH"); hud:SetMovable(true); hud:EnableMouse(true); hud:SetClampedToScreen(true)
+ -- HUD 尺寸持续精简：360×152 → 300×150 → 240×104 → 176×72 → 116×58。
+ -- 仅保留【启停】【设置】两按钮，按钮各 48px 宽紧贴文字；状态行精简为短码；位置、门禁、派发路径不变。
+ local HUD_W,HUD_H=116,58
+ M.hud=hud; hud:SetSize(HUD_W,HUD_H); hud:SetFrameStrata("HIGH"); hud:SetMovable(true); hud:EnableMouse(true); hud:SetClampedToScreen(true)
  hud:SetPoint(M.hudPrefs.point or "BOTTOMRIGHT",UIParent,M.hudPrefs.relativePoint or "BOTTOMRIGHT",M.hudPrefs.x or -24,M.hudPrefs.y or 24)
  local background=hud:CreateTexture(nil,"BACKGROUND")
  if background and type(background.SetAllPoints)=="function" and type(background.SetColorTexture)=="function" then
@@ -482,8 +500,8 @@ function M.ensureHUD()
  end
  if type(hud.CreateTexture)=="function" then
   for _,edge in ipairs({
-   {"TOPLEFT","TOPLEFT",0,0,240,2},{"BOTTOMLEFT","BOTTOMLEFT",0,0,240,2},
-   {"TOPLEFT","TOPLEFT",0,0,2,104},{"TOPRIGHT","TOPRIGHT",0,0,2,104},
+   {"TOPLEFT","TOPLEFT",0,0,HUD_W,2},{"BOTTOMLEFT","BOTTOMLEFT",0,0,HUD_W,2},
+   {"TOPLEFT","TOPLEFT",0,0,2,HUD_H},{"TOPRIGHT","TOPRIGHT",0,0,2,HUD_H},
   }) do
    local texture=hud:CreateTexture(nil,"BORDER")
    if texture and type(texture.SetSize)=="function" and type(texture.SetPoint)=="function" and type(texture.SetColorTexture)=="function" then
@@ -496,18 +514,25 @@ function M.ensureHUD()
   if type(item.SetTextColor)=="function" then item:SetTextColor(0.94,0.96,0.99,1) end
   return item
  end
- M.hudTitle=hudLabel("派发控制",8,-6,224); setFontSize(M.hudTitle,12)
- M.hudState=hudLabel("状态未知",8,-24,224); setFontSize(M.hudState,12)
+ -- 紧凑布局：标题 y=-4 / 状态 y=-18 / 按钮 y=-32；状态行用 3 字短码避免窄 HUD 溢出。
+ -- 完整口径仍在设置页；"状态不代表已派发"的语义由短码（放行中/待战斗/闭门中/已停止等）保留。
+ M.hudTitle=hudLabel("派发控制",6,-4,HUD_W-12); setFontSize(M.hudTitle,11)
+ M.hudState=hudLabel("状态未知",6,-18,HUD_W-12); setFontSize(M.hudState,11)
  local function hudButton(text,x,width,callback)
-  return uiButton(hud,text,x,-46,width,callback,12,26)
+  return uiButton(hud,text,x,-32,width,callback,11,20)
  end
- M.hudStart=hudButton("开始派发",8,70,function() M.startFromHUD() end)
- M.hudStop=hudButton("停止派发",84,70,function() M.stopFromHUD() end)
- M.hudSettings=hudButton("打开设置",160,70,function() M.openPanel() end)
- M.hudNotice=hudLabel("状态不代表已派发",8,-80,224); setFontSize(M.hudNotice,11)
+ -- 启停：单一按钮按当前状态切换。运行中（有意图）→ 停止；否则 → 开门启动。
+ -- 两按钮各 48px，间距 4px；右边缘 106，距 116 宽边框留 10px，不再有大片空隙。
+ M.hudToggle=hudButton("启停",6,48,function()
+  local snap=M.snapshot and M.snapshot()
+  if snap and snap.intent then M.stopFromHUD() else M.startFromHUD() end
+ end)
+ M.hudSettings=hudButton("设置",58,48,function() M.openPanel() end)
+ -- 兼容别名：既有测试与外部引用 hudStart/hudStop 指向同一启停按钮。
+ M.hudStart=M.hudToggle; M.hudStop=M.hudToggle
  local dragHandle=CreateFrame("Frame",nil,hud)
  M.hudDragHandle=dragHandle
- dragHandle:SetSize(240,18); dragHandle:SetPoint("TOPLEFT",hud,"TOPLEFT",0,0); dragHandle:EnableMouse(true); dragHandle:RegisterForDrag("LeftButton")
+ dragHandle:SetSize(HUD_W,18); dragHandle:SetPoint("TOPLEFT",hud,"TOPLEFT",0,0); dragHandle:EnableMouse(true); dragHandle:RegisterForDrag("LeftButton")
  dragHandle:SetScript("OnDragStart",function()
   if M.hudPrefs and not M.hudPrefs.locked then hud:StartMoving() end
  end)
@@ -528,17 +553,16 @@ function M.refreshHUD(message)
  if not M.state or not M.hud then return end
  local s=M.state
  local stateText
- if not s.permission then stateText="阻断：游戏端派发许可关闭"
- elseif not s.signal then stateText="阻断：AP信号关闭"
- elseif s.mode=="stop" then stateText="已停止：当前为停止模式"
- elseif not s.intent then stateText="已停止：运行意图关闭"
- elseif s.gate==1 then stateText="运行意图开启 · 门禁放行"
- elseif s.gate==2 then stateText="运行意图开启 · 等待战斗"
- else stateText="运行意图开启 · 门禁关闭" end
+ -- 3 字短码，不用「X：YYYY」长句式；完整口径仍在设置页。
+ if not s.permission then stateText="无许可"
+ elseif not s.signal then stateText="无信号"
+ elseif s.mode=="stop" then stateText="模式停"
+ elseif not s.intent then stateText="已停止"
+ elseif s.gate==1 then stateText="放行中"
+ elseif s.gate==2 then stateText="待战斗"
+ else stateText="闭门中" end
  M.hudState:SetText(stateText)
- if message and M.hudNotice then M.hudNotice:SetText(message)
- elseif M.hudNotice then M.hudNotice:SetText("状态不代表已派发") end
- local lockText=M.hudPrefs and M.hudPrefs.locked and " · 已锁" or " · 可拖动"
+ local lockText=M.hudPrefs and M.hudPrefs.locked and " · 已锁" or ""
  if M.hudTitle then M.hudTitle:SetText("派发控制"..lockText) end
 end
 function M.buildInline(parent)
