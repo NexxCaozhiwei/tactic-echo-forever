@@ -1,5 +1,9 @@
 # TEF Next 实验技术路线汇总
 
+## 2026-12-23 单文件工作台窗口捕获修复
+
+43MB 精简单文件构建把 `windows_capture.pyd` 平铺到供应根目录，PyInstaller 将其收集为顶层扩展模块并遮蔽包 `__init__.py`，导致运行时 `from windows_capture import WindowsCapture` 失败、Format 10 观察报 `WgcCaptureError`。改为生成 `windows_capture/` 包目录布局，补供应目录结构回归测试。重建后 Qt 回归 184 passed，实机日志 `format10_quality=OBSERVING / VALID`、公开状态 45 条、`WgcCaptureError` 0 次，用户确认测试通过。根因、构建与实机证据及边界见[单文件工作台 Windows 图形捕获失效修复与实机验证](SINGLE_FILE_WGC_FIX_2026-12-23.md)。
+
 ## 2026-12-09 图标同步时序及恢复
 
 真实补齐当前Build缺少的81个纹理，失败0。同步入口先刷新目录再取清单，增加失败重试、旧Build结果隔离和资源审计日志；实际提取、Qt读取证据及历史根因边界见[图标同步诊断与修复](ICON_SYNC_RECOVERY_2026-12-09.md)。

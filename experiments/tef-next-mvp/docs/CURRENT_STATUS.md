@@ -1,5 +1,9 @@
 # TEF Next／TEK Next 当前状态
 
+## 2026-12-23 单文件工作台窗口捕获修复与实机通过
+
+同步远端 4 个提交至 `0c9e7c6`（含 43MB 单文件精简构建、241 实时动作图标页、HUD 紧凑化和蓝灯 15 秒窗口），按新脚本重建并部署游戏端插件（TOC 34 文件校验一致）。首次交付的单文件 EXE 因供应目录把 `windows_capture.pyd` 平铺，PyInstaller 收集为顶层扩展模块并遮蔽 `windows_capture` 包，运行时报 `WgcCaptureError`。`tek_next/prepare_wgc_vendor.py` 改为生成 `windows_capture/` 包目录布局并补回归测试后，Qt 回归 184 passed，EXE 42,261,686 字节、SHA-256 `bedb1d004ebfb19bbe722fcd515831bd3ff0f4147758d7d7cf17b1e9211597eb`。实机日志 `tef-lab-20261223-140723-d2419e69.jsonl` 显示 `format10_quality=OBSERVING / VALID`、`format10_public_state` 45 条、`WgcCaptureError` 0 次，用户确认测试通过。仅修复公开观察捕获链，未改变输入门禁或实机派发语义；完整记录见[单文件工作台 Windows 图形捕获失效修复与实机验证](SINGLE_FILE_WGC_FIX_2026-12-23.md)。
+
 ## 2026-12-11 自动攻击图标改为实时主手武器图标
 
 用户指出各职业近战自动攻击图标均为其主手武器图标、每职业不同，要求以实时获取为准。此前工作台 HUD 对 6603 使用清单里的固定法术图标（`spell 6603 → fileDataID 135642`，蓝色拳套），与游戏内实际动作按钮图标不一致。本轮按公开 API 修正：

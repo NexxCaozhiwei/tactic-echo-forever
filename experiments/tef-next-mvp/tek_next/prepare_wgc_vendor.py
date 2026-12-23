@@ -32,18 +32,22 @@ def prepare(source, target):
 
     if target.exists():
         shutil.rmtree(target)
-    target.mkdir(parents=True)
-    shutil.copy2(init_src, target / '__init__.py')
-    shutil.copy2(pyd_src, target / 'windows_capture.pyd')
+    # 必须保留 windows_capture/ 包目录：若把 pyd 直接放在供应根，PyInstaller
+    # 会把它收集为顶层 windows_capture 扩展模块，遮蔽包 __init__.py 中的
+    # WindowsCapture 类，运行时 import 成功但 from ... import WindowsCapture 失败。
+    package = target / 'windows_capture'
+    package.mkdir(parents=True)
+    shutil.copy2(init_src, package / '__init__.py')
+    shutil.copy2(pyd_src, package / 'windows_capture.pyd')
 
-    text = (target / '__init__.py').read_text(encoding='utf-8')
+    text = (package / '__init__.py').read_text(encoding='utf-8')
     normalized = text.replace('\r\n', '\n')
     for old, new, expected in _TARGET_LINES:
         count = normalized.count(old)
         if count != expected:
             raise ValueError(f'windows_capture 补丁点数量异常：{old!r}，期望 {expected}，实际 {count}')
         normalized = normalized.replace(old, new, expected)
-    (target / '__init__.py').write_bytes(normalized.replace('\n', '\r\n').encode('utf-8'))
+    (package / '__init__.py').write_bytes(normalized.replace('\n', '\r\n').encode('utf-8'))
     return target
 
 

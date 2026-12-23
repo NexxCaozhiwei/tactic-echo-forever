@@ -126,3 +126,25 @@ def test_format10_log_signature_ignores_per_frame_identity_and_timestamp():
     assert bridge.format10_log_signature(first) == bridge.format10_log_signature(next_frame)
     changed_state = {**next_frame, "光环观察": [{"spellID": 10157, "value": False, "observed_at": 10.2}]}
     assert bridge.format10_log_signature(next_frame) != bridge.format10_log_signature(changed_state)
+
+
+def test_wgc_vendor_keeps_windows_capture_package_layout(tmp_path):
+    """精简供应目录必须保持 windows_capture/ 包结构，不能把 pyd 放平到根目录。
+
+    放平后 PyInstaller 会把它收集为顶层 windows_capture 扩展模块，遮蔽包
+    __init__.py 中的 WindowsCapture 类，导致 onefile 运行时 WgcCaptureError。
+    """
+    import importlib.util
+    import prepare_wgc_vendor
+
+    spec = importlib.util.find_spec('windows_capture')
+    assert spec is not None and spec.origin
+    target = tmp_path / 'wgc-vendor'
+    prepare_wgc_vendor.prepare(Path(spec.origin).parent, target)
+    assert (target / 'windows_capture' / '__init__.py').is_file()
+    assert (target / 'windows_capture' / 'windows_capture.pyd').is_file()
+    assert not (target / '__init__.py').exists()
+    assert not (target / 'windows_capture.pyd').exists()
+    init_text = (target / 'windows_capture' / '__init__.py').read_text(encoding='utf-8')
+    assert '\nimport cv2\n' not in init_text.replace('\r\n', '\n')
+    assert 'from .windows_capture import' in init_text
