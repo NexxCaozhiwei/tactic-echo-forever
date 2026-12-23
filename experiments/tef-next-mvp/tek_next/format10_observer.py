@@ -8,7 +8,8 @@ from environment_state import EnvironmentState
 _ARCANE_DIAG={0:'OK',1:'NO_HOST',2:'PREPARE_NO_LOADER',3:'PREPARE_NO_CONTAINER',
               4:'PREPARE_NO_REFRESH',5:'PREPARE_OTHER',6:'NO_VIEWER',7:'NO_CHILDREN',
               8:'NO_400574',9:'UNKNOWN_APPLICATIONS',10:'WAIT_RETRY',11:'SETVALUE_FAILED',
-              12:'NO_AURA_CACHE',13:'FORBIDDEN_AURA_CACHE',14:'CACHE_NOT_ACCESSIBLE',15:'OTHER'}
+              12:'NO_AURA_CACHE',13:'FORBIDDEN_AURA_CACHE',14:'CACHE_NOT_ACCESSIBLE',15:'OTHER',
+              16:'PUB_NIL',17:'PUB_ERR',18:'PUB_APPLICATIONS_UNKNOWN',19:'PUB_SETVALUE_FAILED'}
 
 def visual_state(pixel):
     matches={name for name in ('matched','unmatched') for gamma in GAMMAS
@@ -369,14 +370,9 @@ class Format10Observer:
                            '来源':'NATIVE_VISUAL','质量':'OBSERVATION_ONLY'}
         # 四格做三帧稳定，避免 Lua 0.2 秒刷新瞬态直接变成 NULL；未稳定时
         # 质量标 UNKNOWN，供诊断区分通道不可用与真实 0 层。
-        # 层数真值只取 CDM 四格（1787-1790）：游戏端读到的
-        # BuffIconCooldownViewer.auraDataCached.applications。
-        # 1777-1781 的 HELPFUL AuraContainer 阈值格仅作诊断记录：
-        # 2026-12-21 实测 CDM 四格报 2 层时这组仍恒为全 False（底色），
-        # 不得把它当作“已确认 0 层”。
-        helpful_bits=[self._stable_native(('arcane_helpful',i-1776),visual_state(visual[i]),
-                                          frame.sequence,seen_native)
-                      for i in range(1777,1781)]
+        # 层数真值仍取 CDM 四格（1787-1790），1777-1786 的原生 AuraContainer
+        # 阈值格与零基 2232 的原生按钮数仅作诊断记录，不参与放行；
+        # 原生阈值格不得当作“已确认 0 层”，待实机确认点亮后再切换来源。
         cdm_bits=[self._stable_native(('arcane',i-1786),visual_state(visual[i]),
                                       frame.sequence,seen_native)
                   for i in range(1787,1791)]
@@ -386,6 +382,7 @@ class Format10Observer:
             arcane_bits,channel=cdm_bits,'UNKNOWN'
         fields['奥冲观察']={'有益阈值':[visual_state(visual[i]) for i in range(1777,1782)],
                          '有害阈值':[visual_state(visual[i]) for i in range(1782,1787)],
+                         '按钮数':p[2232] if len(p)>2232 else None,
                          'CDM层数阈值':arcane_bits,
                          '来源通道':channel,
                          '来源':'NATIVE_VISUAL',

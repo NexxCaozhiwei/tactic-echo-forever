@@ -102,6 +102,7 @@ local function start(mode)
  if lab.Performance then lab.Performance.setMode(mode==1 and "PUBLIC_READONLY" or "SIMULATED") end
  local payload={}; for i=1,2560 do payload[i]=mode==0 and (i-1)%256 or 0 end
  payload[2232]=255 -- 零基2231：奥冲诊断码缺省未知，由 Format10Arcane.write 覆盖
+ payload[2233]=255 -- 零基2232：奥冲原生按钮数缺省未知，由 Format10Arcane.write 覆盖
  frame:SetScript("OnUpdate",function(_,dt)
   if legacyLoaded()~=false then stop("检测到旧实验插件，已停止。") return end
   elapsed=elapsed+dt; lifecycleTime=lifecycleTime+dt; if elapsed<0.05 then return end; elapsed=0

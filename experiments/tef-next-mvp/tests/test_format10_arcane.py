@@ -21,7 +21,8 @@ def test_public_aura_secret_applications_passed_directly_to_setvalue():
     assert lua.eval('lab.Format10Arcane.last_error') is None
 
 
-def test_public_aura_api_failure_falls_back_to_cdm_and_reports_unknown():
+def test_public_aura_api_failure_falls_back_to_cdm_and_reports_pub_diagnostic():
+    """公开光环 API 无可用层数时回退 CDM；两路都失败时以第一路径诊断码为主并保留 CDM 原因。"""
     lua=_runtime('{cooldownID=123,auraDataCached={applications=2}}')
     lua.execute('C_UnitAuras={GetPlayerAuraBySpellID=function() return nil end}')
     lua.execute('lab.Format10Arcane.layout(object(),3,true); lab.Format10Arcane.update(0.05)')
@@ -29,10 +30,15 @@ def test_public_aura_api_failure_falls_back_to_cdm_and_reports_unknown():
     assert lua.eval('lab.Format10Arcane.last_error') is None
     lua.execute('BuffIconCooldownViewer={GetChildren=function() return {cooldownID=123} end}')
     lua.execute('C_UnitAuras={GetPlayerAuraBySpellID=function() return nil end}; lab.Format10Arcane.update(0.25)')
-    assert lua.eval('lab.Format10Arcane.last_error')=='NO_AURA_CACHE'
+    assert lua.eval('lab.Format10Arcane.last_error')=='PUB_NIL'
+    assert str(lua.eval('lab.Format10Arcane.last_detail')).endswith('|CDM:NO_AURA_CACHE')
+    lua.execute('local p={}; lab.Format10Arcane.write(p); diag=p[2232]')
+    assert lua.globals().diag==16
     lua.execute('C_UnitAuras={GetPlayerAuraBySpellID=function(id) if id==400573 then return {} end end}; lab.Format10Arcane.update(0.25)')
-    assert lua.eval('lab.Format10Arcane.last_error')=='NO_AURA_CACHE'
+    assert lua.eval('lab.Format10Arcane.last_error')=='PUB_APPLICATIONS_UNKNOWN'
     assert str(lua.eval('lab.Format10Arcane.last_detail')).startswith('PUB:')
+    lua.execute('local p={}; lab.Format10Arcane.write(p); diag=p[2232]')
+    assert lua.globals().diag==18
 
 
 def test_arcane_cdm_threshold_bars_use_linked_aura_applications():
@@ -47,6 +53,7 @@ def test_arcane_cdm_threshold_bars_use_linked_aura_applications():
      function object() local f={}; function f:SetAllPoints() end; function f:EnableMouse() end; function f:Show() end; function f:Hide() end
       function f:ClearAllPoints() end; function f:SetPoint() end; function f:SetSize() end; function f:SetColorTexture() end
       function f:SetUnit() end; function f:SetEnabled() end; function f:UpdateAllAuras() end; function f:SetStatusBarTexture() end
+      function f:SetAuraSlotEnabled() end
       function f:SetStatusBarColor() end; function f:SetMinMaxValues() end; function f:SetFillStyle() end
       function f:SetValue(v) self.value=v; hits=hits+1 end; function f:SetApplicationBar() end
       function f:GetIcon() return nil end; function f:CreateTexture() return object() end
@@ -76,6 +83,7 @@ def _runtime(children_lua, fail_loads=0):
      function object() local f={}; function f:SetAllPoints() end; function f:EnableMouse() end; function f:Show() end; function f:Hide() end
       function f:ClearAllPoints() end; function f:SetPoint() end; function f:SetSize() end; function f:SetColorTexture() end
       function f:SetUnit() end; function f:SetEnabled() end; function f:UpdateAllAuras() end; function f:SetStatusBarTexture() end
+      function f:SetAuraSlotEnabled() end
       function f:SetStatusBarColor() end; function f:SetMinMaxValues() end; function f:SetFillStyle() end
       function f:SetValue(v) self.value=v; hits=hits+1 end; function f:SetApplicationBar() end
       function f:GetIcon() return nil end; function f:CreateTexture() return object() end
@@ -154,17 +162,18 @@ def test_diagnostic_code_publishes_latest_channel_failure():
     assert lua.globals().diag==0  # OK
 
 
-def test_helpful_aura_containers_filter_400574_buff():
-    """12.x 原生只允许 HELPFUL 光环按 spellID 过滤，故 HELPFUL 容器绑 400574 增益。"""
+def test_native_aura_containers_compare_helpful_and_harmful_400573():
+    """原生容器同轮对照 HELPFUL/HARMFUL 400573，显式启用并显示槽位，且发布原生按钮数。"""
     lua=lupa.LuaRuntime(unpack_returned_tuples=True)
     lua.execute('''
-     lab={}; slots={}
+     lab={}; slots={}; enabled_slots={}; container_shown=0
      function issecretvalue() return false end; function InCombatLockdown() return false end
      C_AddOns={LoadAddOn=function() return true end}; AuraContainerSortMethod={ExpirationOnly=1}; AuraContainerSortDirection={Reverse=1}
      Enum={StatusBarFillStyle={StandardNoRangeFill=1}}
      function object() local f={}; function f:SetAllPoints() end; function f:EnableMouse() end; function f:Show() end; function f:Hide() end
       function f:ClearAllPoints() end; function f:SetPoint() end; function f:SetSize() end; function f:SetColorTexture() end
       function f:SetUnit() end; function f:SetEnabled() end; function f:UpdateAllAuras() end; function f:SetStatusBarTexture() end
+      function f:SetAuraSlotEnabled(key,enabled) enabled_slots[#enabled_slots+1]={key=key,enabled=enabled} end
       function f:SetStatusBarColor() end; function f:SetMinMaxValues() end; function f:SetFillStyle() end
       function f:SetValue() end; function f:SetApplicationBar() end
       function f:GetIcon() return nil end; function f:CreateTexture() return object() end
@@ -173,13 +182,20 @@ def test_helpful_aura_containers_filter_400574_buff():
        opts.initializeFrame(object())
       end
       return f end
-     function CreateFrame() return object() end
+     function CreateFrame(kind,...)
+      local f=object()
+      if kind=="AuraContainer" then function f:Show() container_shown=container_shown+1 end end
+      return f
+     end
     ''')
     source=Path(__file__).resolve().parents[1]/'format10_lab'/'Format10Arcane.lua'
     lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',source.read_text(encoding='utf-8'))
-    lua.execute('lab.Format10Arcane.layout(object(),3,true); lab.Format10Arcane.update(0.05)')
-    assert [lua.eval(f'slots[{i}].filter') for i in range(1,6)]==['HELPFUL']*5
-    assert [lua.eval(f'slots[{i}].spell') for i in range(1,6)]==[400574]*5
+    lua.execute('lab.Format10Arcane.layout(object(),3,true); lab.Format10Arcane.update(0.05); local p={}; lab.Format10Arcane.write(p); button_count=p[2233]')
+    assert [lua.eval(f'slots[{i}].filter') for i in range(1,11)]==['HELPFUL']*5+['HARMFUL']*5
+    assert [lua.eval(f'slots[{i}].spell') for i in range(1,11)]==[400573]*10
+    assert lua.eval('container_shown')==10
+    assert all(lua.eval(f'enabled_slots[{i}].enabled') is True for i in range(1,11))
+    assert lua.globals().button_count==10
 
 def test_secret_containing_cache_is_read_without_accessibility_veto():
     """战斗中缓存表可能含 Secret 字段；不得用 issecrettable／canaccesstable 前置否决。"""
@@ -203,11 +219,50 @@ def test_cache_secret_table_without_field_reports_not_accessible():
     assert lua.globals().diag==14
 
 
-def test_cdm_is_read_before_public_aura_api():
-    """CDM 缓存可读时先取 CDM，不在其之前调用公开光环 API，避免战斗中干扰缓存读取。"""
+def test_public_aura_api_is_read_before_cdm():
+    """公开光环 API 可读时优先取光环，不再触碰 CDM 的 auraDataCached 缓存。"""
     lua=_runtime('{cooldownID=123,auraDataCached={applications=2}}')
-    lua.execute('PUB_CALLED=0; C_UnitAuras={GetPlayerAuraBySpellID=function() PUB_CALLED=PUB_CALLED+1; return {applications=3} end}')
+    lua.execute('SET_VALUES={}; object_orig=object; '
+                'function object() local f=object_orig(); function f:SetValue(v) SET_VALUES[#SET_VALUES+1]=v end; return f end')
+    lua.execute('CDM_CALLED=0; BuffIconCooldownViewer.GetChildren=function() CDM_CALLED=CDM_CALLED+1; return {cooldownID=123,auraDataCached={applications=2}} end')
+    lua.execute('C_UnitAuras={GetPlayerAuraBySpellID=function(id) if id==400573 then return {applications=3} end end}')
     lua.execute('lab.Format10Arcane.layout(object(),3,true); lab.Format10Arcane.update(0.05)')
-    assert lua.globals().hits==4
+    assert [lua.eval(f'SET_VALUES[{i}]') for i in range(1,5)]==[3,3,3,3]
     assert lua.eval('lab.Format10Arcane.last_error') is None
-    assert lua.eval('PUB_CALLED')==0
+    assert lua.eval('CDM_CALLED')==0
+
+
+def test_public_aura_api_error_publishes_diagnostic():
+    """公开光环 API 调用报错时发布独立诊断码，并保留 CDM 兜底原因。"""
+    lua=_runtime('{cooldownID=123}')
+    lua.execute('C_UnitAuras={GetPlayerAuraBySpellID=function() error("PROTECTED") end}')
+    lua.execute('lab.Format10Arcane.layout(object(),3,true); lab.Format10Arcane.update(0.05); local p={}; lab.Format10Arcane.write(p); diag=p[2232]')
+    assert lua.globals().hits==0
+    assert str(lua.eval('lab.Format10Arcane.last_error'))=='PUB_ERR'
+    assert str(lua.eval('lab.Format10Arcane.last_detail')).startswith('PUB_ERR:')
+    assert lua.globals().diag==17
+
+
+def test_public_aura_api_setvalue_failure_publishes_diagnostic():
+    """公开光环 API 取到 Secret 层数但进度条不接受时发布独立诊断码。"""
+    lua=_runtime('{}')
+    lua.execute('SECRET=3; function issecretvalue(v) return v==SECRET end; '
+                'object_orig=object; '
+                'function object() local f=object_orig(); function f:SetValue() error("BAD_VALUE") end; return f end')
+    lua.execute('C_UnitAuras={GetPlayerAuraBySpellID=function(id) if id==400573 then return {applications=SECRET} end end}')
+    lua.execute('lab.Format10Arcane.layout(object(),3,true); lab.Format10Arcane.update(0.05); local p={}; lab.Format10Arcane.write(p); diag=p[2232]')
+    assert str(lua.eval('lab.Format10Arcane.last_error')).startswith('PUB_SETVALUE_FAILED:')
+    assert lua.globals().diag==19
+
+
+def test_native_slot_enable_failure_keeps_prepare_retrying():
+    """原生槽位未能启用时不标记就绪，按钮数保持 0 并继续退避重试。"""
+    lua=_runtime('{cooldownID=123,auraDataCached={applications=2}}')
+    lua.execute('object_orig=object; '
+                'function object() local f=object_orig(); function f:SetAuraSlotEnabled() error("PROTECTED") end; return f end')
+    lua.execute('lab.Format10Arcane.layout(object(),3,true); lab.Format10Arcane.update(0.05); '
+                'local p={}; lab.Format10Arcane.write(p); diag=p[2232]; count=p[2233]')
+    assert lua.globals().hits==0
+    assert lua.globals().diag==5  # PREPARE_OTHER
+    assert lua.globals().count==0
+    assert str(lua.eval('lab.Format10Arcane.last_error')).endswith('SLOT_ENABLE_FAILED')
