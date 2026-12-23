@@ -47,7 +47,7 @@
 - 构建脚本必须隔离临时目录：设 `TMP`/`TEMP`/`TMPDIR` 与 `LOCALAPPDATA` 到 `.buildtmp-qt/<stamp>/` 下再调用，否则 pytest 清理累积临时目录会触发环境批量删除保护导致退出码非 0（测试本身仍全过）。
 - 构建成功后清理 `dist/tef-qt-*` 历史时间戳产物与 `tef-qt-*build.log`/`qt-build-*.log`，**严格只匹配 `tef-qt-*`**，绝不触碰 `dist/tek` 正式产物、`deployment-backups` 或其他 dist 数据；清理失败仅告警，不影响构建成功。清理若触发批量删除保护，改用 PowerShell 工具单独执行。
 - 日常改代码用源码启动器（`启动TEK-Next-Qt工作台.bat` → `run-qt-source.ps1`），不构建、不生成 `_internal`；只有需要独立 EXE 快照或分发时才走一键构建。源码启动与 EXE 构建两条路径互不替代，资源路径分别由 `resource_path()` 的 `sys.frozen=False` 与 `_MEIPASS` 分支解析。
-- 产物体积：固定路径下只保留一份（约 288M），其中 `_internal` 的 cv2/PySide6/numpy/PIL 等固定依赖约 251M。`dist/tek` 是正式版产物，不受实验版清理约束影响。
+- 产物体积（2026-12-23 单文件精简构建）：固定路径下只保留一份单文件 EXE（约 43 MB），同目录附 `build_info.json`（含 EXE SHA256，必须作为 sidecar，不能内嵌）与可选 `tools/CASCConsole`；不再生成 `_internal`。实现为构建期 `prepare_wgc_vendor.py` 把 `windows_capture` 顶层 `import cv2` 延迟到 `save_as_image()` 内，并由 `tek_next/qt_workbench_onefile.spec` 过滤未用二进制、插件与翻译；numpy（WGC 帧缓冲）与 OpenBLAS 必须保留。`dist/tek` 是正式版产物，不受实验版清理约束影响。
 
 ## 2026-12-09 实验策略编辑约束
 

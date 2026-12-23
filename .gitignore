@@ -10,6 +10,7 @@ build/
 dist/
 release/
 *.spec
+!experiments/tef-next-mvp/tek_next/qt_workbench_onefile.spec
 *.exe
 *.msi
 *.zip

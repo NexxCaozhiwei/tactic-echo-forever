@@ -4,7 +4,7 @@ $lab=$PSScriptRoot
 $repo=Split-Path -Parent (Split-Path -Parent $lab)
 $python=if ($PythonExe) { $PythonExe } else { Join-Path $repo 'build/tek-next-qt-venv/Scripts/python.exe' }
 # 固定产物路径：便于桌面快捷方式长期有效（对齐正式版 dist/tek 的做法）。
-# 实验版固定为 dist/tef-qt/TEK-Next-Qt-Workbench/，每次构建覆盖同一目录，不再用时间戳。
+# 实验版固定为 dist/tef-qt/TEK-Next-Qt-Workbench/TEK-Next-Qt-Workbench.exe，每次构建覆盖同一目录，不再用时间戳。
 $output=if ($OutputDirectory) { $OutputDirectory } else { Join-Path $repo 'dist/tef-qt' }
 $build=Join-Path $repo 'build/tek-next-qt-workbench'
 if (-not (Test-Path -LiteralPath $python)) { throw '未找到 Qt 独立环境。' }
@@ -18,40 +18,46 @@ try {
     $env:PYTHONPATH=$previousPythonPath
 }
 if ($LASTEXITCODE -ne 0) { throw 'Qt 回归失败。' }
-# 将最近一次已缓存的 build 图标包随构建内置，新安装可从内置包继承真实 PNG，避免首次全量同步。
-$bundledArg = ''
-$wowfCache = Join-Path $repo 'local-data/resource-cache/wowf'
-if (Test-Path -LiteralPath $wowfCache) {
-    $latestBuild = Get-ChildItem -LiteralPath $wowfCache -Directory | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'resource-index.json') } | Sort-Object Name | Select-Object -Last 1
-    if ($latestBuild) {
-        $bundledArg = "--add-data=$($latestBuild.FullName);bundled-resource-cache/wowf/$($latestBuild.Name)"
-    }
+# windows_capture 2.0.1 顶层 import cv2 会把 125 MB OpenCV 拉入产物；业务路径只用
+# frame.frame_buffer（numpy）与 windows_capture.pyd，从未调用 save_as_image()。
+# 构建期生成两行延迟导入的隔离供应目录，只提供给 PyInstaller，不改动本机 venv。
+$vendor=Join-Path $build 'wgc-vendor'
+& $python (Join-Path $lab 'tek_next/prepare_wgc_vendor.py') --target $vendor
+if ($LASTEXITCODE -ne 0) { throw 'WGC 精简供应目录生成失败。' }
+$previousVendor=$env:TEF_WGC_VENDOR
+$env:TEF_WGC_VENDOR=$vendor
+$stage=Join-Path $build 'onefile-dist'
+try {
+    & $python -m PyInstaller --noconfirm --clean --distpath $stage --workpath (Join-Path $build 'work') (Join-Path $lab 'tek_next/qt_workbench_onefile.spec')
+} finally {
+    $env:TEF_WGC_VENDOR=$previousVendor
 }
-$pyinstallerArgs = @('--noconfirm','--clean','--onedir','--windowed','--icon',(Join-Path $repo 'tek/assets/tray-frieren.ico'),"--add-data=$(Join-Path $repo 'tek/assets/tray-frieren.ico');tek/assets","--add-data=$(Join-Path $repo 'tek/assets/tray-frieren.png');tek/assets")
-# 攻击类默认图标(6603 自动攻击 / 5019 魔杖射击 / 75 自动射击)全部内置
-foreach ($iconName in @('attack_6603_default.png','shoot_5019_default.png','auto_shot_75_default.png')) {
-    $pyinstallerArgs += "--add-data=$(Join-Path $lab "assets/$iconName");experiments/tef-next-mvp/assets"
-}
-if ($bundledArg) { $pyinstallerArgs += $bundledArg }
-$pyinstallerArgs += @('--name','TEK-Next-Qt-Workbench','--hidden-import','windows_capture','--hidden-import','windows_capture.windows_capture','--distpath',$output,'--workpath',(Join-Path $build 'work'),'--specpath',$build,'--paths',$repo,'--paths',(Join-Path $lab 'tek_next'),'--paths',(Join-Path $lab 'tek_lab'),(Join-Path $lab 'tek_next/qt_workbench.py'))
-& $python -m PyInstaller @pyinstallerArgs
 if ($LASTEXITCODE -ne 0) { throw 'Qt 工作台构建失败。' }
-$exe=Join-Path $output 'TEK-Next-Qt-Workbench/TEK-Next-Qt-Workbench.exe'
+$singleExe=Join-Path $stage 'TEK-Next-Qt-Workbench.exe'
+if (-not (Test-Path -LiteralPath $singleExe)) { throw '未生成单文件工作台 EXE。' }
+$fixedDir=Join-Path $output 'TEK-Next-Qt-Workbench'
+New-Item -ItemType Directory -Force -Path $fixedDir | Out-Null
+# 从旧 onedir 产物重建时移除 _internal，避免固定路径下残留 283 MB 的旧依赖目录。
+$oldInternal=Join-Path $fixedDir '_internal'
+if (Test-Path -LiteralPath $oldInternal) { Remove-Item -LiteralPath $oldInternal -Recurse -Force }
+Copy-Item -LiteralPath $singleExe -Destination (Join-Path $fixedDir 'TEK-Next-Qt-Workbench.exe') -Force
+$exe=Join-Path $fixedDir 'TEK-Next-Qt-Workbench.exe'
 $cascSource=Join-Path $repo 'build/casc-console-v1.0.240'
 if (-not (Test-Path -LiteralPath (Join-Path $cascSource 'CASCConsole.exe'))) {
     throw '缺少随附资源工具：请将 CASCConsole 1.0.240 完整解压到 build/casc-console-v1.0.240 后重建。'
 }
-$cascTarget=Join-Path (Split-Path -Parent $exe) 'tools/CASCConsole'
+$cascTarget=Join-Path $fixedDir 'tools/CASCConsole'
 New-Item -ItemType Directory -Force -Path $cascTarget | Out-Null
 Get-ChildItem -LiteralPath $cascSource -File | Where-Object { $_.Extension -in '.exe','.dll','.config' -or $_.Name -match '^(LICENSE|NOTICE|COPYING)' } | ForEach-Object {
     Copy-Item -LiteralPath $_.FullName -Destination $cascTarget -Force
 }
 # 构建期写入版本信息（OBS-03）：冻结 EXE 不含 .git，运行时只读同目录 build_info.json。
+# build_info 含 EXE 自身 SHA256，因此必须作为 sidecar 放在同目录，不能内嵌。
 & $python (Join-Path $lab 'tek_next/write_build_info.py') --repo $repo --exe $exe --version-file (Join-Path $repo 'VERSION') --capture-backend 'wgc'
 if ($LASTEXITCODE -ne 0) { throw '构建信息写入失败。' }
-& $python -c "import subprocess,sys; subprocess.run([sys.argv[1],'--smoke-test'],check=True,timeout=45)" $exe
+& $python -c "import subprocess,sys; subprocess.run([sys.argv[1],'--smoke-test'],check=True,timeout=60)" $exe
 if ($LASTEXITCODE -ne 0) { throw 'Qt 工作台启动检查失败。' }
-Write-Host "Qt 工作台候选：$exe"
+Write-Host "Qt 工作台单文件候选：$exe"
 # 固定路径产物：构建成功后清理历史遗留的时间戳产物（tef-qt-<时间戳>/tef-qt-*-*）
 # 与散落日志，只保留固定的 dist/tef-qt/。严格匹配 tef-qt-*，绝不触碰 dist/tek 正式产物
 # 与 deployment-backups。清理失败（如批量删除保护）仅告警，不影响已成功的构建。
