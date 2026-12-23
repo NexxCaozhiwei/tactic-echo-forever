@@ -167,7 +167,7 @@ class SingleAttempt:
                 if any(isinstance(c,dict) and c.get('kind') in ('cdmBuff','cdmCooldown') for c in conditions.values()): return True
         return False
     def choose(self,fields,actions,now,verify_locked=False,runtime_state=None,trigger_policy=None,
-               trigger_namespace=None,cast_expected=None):
+               trigger_namespace=None,cast_expected=None,outside_combat_allowed=False):
         self.diagnostic=None
         if self.phase!='ARMED' and not (verify_locked and self.phase=='LOCKED' and self.attempted): return None
         if not isinstance(fields,dict) or type(now) not in (int,float) or not math.isfinite(now): self.reason='状态未知'; return None
@@ -212,7 +212,10 @@ class SingleAttempt:
                     self.phase='STOPPED'; self.reason='技能组目标代次变化；阻止旧目标步骤派发'; return None
                 if self.sequence_event_sequence is None or event_baseline<self.sequence_event_sequence:
                     self.phase='STOPPED'; self.reason='技能组施法事件代次倒退；阻止派发并重新核对'; return None
-        if control.get('mode')=='auto' and fields.get('战斗')!=1:
+        # HUD 左键 15 秒拉怪窗口（对齐原版 OutsideCombatAllowed）内允许脱战派发普通技能；
+        # 其余自动模式脱战仍阻断，不授予任何自动进入世界的脱战输入资格。
+        pull_allowed=outside_combat_allowed() if callable(outside_combat_allowed) else bool(outside_combat_allowed)
+        if control.get('mode')=='auto' and fields.get('战斗')!=1 and not pull_allowed:
             self.reason='自动模式需要公开战斗状态'; return None
         observation_rows=({self.sequence_index:self.rows.get(self.sequence_index)}
                           if self.source=='sequence' and isinstance(self.rows,dict) else self.rows)
@@ -415,11 +418,13 @@ class SingleAttempt:
 
 
 def attempt_once(run,fields,actions,now,protection,latest,clock,audit,runtime_state=None,before_send=None,
-                 trigger_policy=None,trigger_namespace=None,after_input_call=None,cast_expected=None):
+                 trigger_policy=None,trigger_namespace=None,after_input_call=None,cast_expected=None,
+                 outside_combat_allowed=False):
     """封存一次身份后才调用独立输入实例；失败与未知均锁定，不推测成功。"""
     run.diagnostic=None
     initial=run.choose(fields,actions,now,runtime_state=runtime_state,trigger_policy=trigger_policy,
-                       trigger_namespace=trigger_namespace,cast_expected=cast_expected)
+                       trigger_namespace=trigger_namespace,cast_expected=cast_expected,
+                       outside_combat_allowed=outside_combat_allowed)
     if initial is None: return None,run.reason
     initial_control=fields.get('游戏派发控制') if isinstance(fields,dict) else None
     semi_mode=isinstance(initial_control,dict) and initial_control.get('mode')=='semi'
@@ -448,7 +453,8 @@ def attempt_once(run,fields,actions,now,protection,latest,clock,audit,runtime_st
     if not isinstance(latest_frame,tuple) or len(latest_frame)!=3 or latest_frame[0] not in ('VALID','OBSERVING') or not isinstance(latest_frame[2],dict): return None,'最新观察帧未知'
     fresh=latest_frame[2]; refreshed=run.choose(fresh,fresh.get('动作目录'),clock(),runtime_state=runtime_state,
                                                 trigger_policy=trigger_policy,trigger_namespace=trigger_namespace,
-                                                cast_expected=cast_expected)
+                                                cast_expected=cast_expected,
+                                                outside_combat_allowed=outside_combat_allowed)
     difference=decision_difference(initial,refreshed)
     if refreshed is None or difference:
         run.diagnostic={'stage':'复核','category':diagnostic_category(run.reason) if refreshed is None else '运行状态变化','detail':run.reason if refreshed is None else difference}

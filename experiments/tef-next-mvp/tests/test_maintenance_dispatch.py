@@ -403,6 +403,9 @@ def test_auto_mode_requires_combat_but_manual_mode_allows_out_of_combat_maintena
     config,fields,actions=data(); fields['游戏派发控制']['mode']='auto'
     run=SingleAttempt(); assert run.arm(config,'MAGE')
     assert run.choose(fields,actions,10.2) is None and '公开战斗状态' in run.reason
+    # 仅 HUD 左键 15 秒拉怪窗口内授权脱战先手；窗口外仍阻断。
+    assert run.choose(fields,actions,10.2,outside_combat_allowed=lambda:False) is None
+    assert run.choose(fields,actions,10.2,outside_combat_allowed=lambda:True) is not None
     fields['战斗']=1
     assert run.choose(fields,actions,10.2) is not None
 

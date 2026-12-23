@@ -41,7 +41,7 @@ class ObservationHud(QWidget):
         game={'off':'意图关闭','waiting':'意图开启，门禁等待','open':'意图开启，门禁开放','unknown':'未知／过期'}[self.game_state]
         self.setToolTip('\n'.join((*self.standard_lines,f'推荐：{self.recommendation_name}',f'完整键位：{self.binding or "无"}',
             f'方案：{self.source}',f'状态点：{self._dot_meaning()}；游戏端：{game}',
-            '左键：红／蓝→绿（派发中）、绿→蓝（关派发回待命）；右键：关门回蓝待命／停止态单发；Ctrl+左键：红↔蓝（停止↔待命，蓝灯进战自动转绿派发）；Ctrl+右键：唤起工作台至前台。',
+            '左键：红→蓝（待命）、蓝→绿（开 15 秒开放窗口并立即派发，未进战超时回蓝）、绿保持并立即派发；右键：任意灯→红（硬停止，始终不派发）；Ctrl+左键：红→蓝、蓝／绿→红；Ctrl+右键：唤起工作台至前台。',
             '三档灯完全由本机状态决定，蓝灯=待命进战派发、绿灯=派发中、红灯=不派发；游戏门禁上报仅作诊断，不再影响点色。')))
     def set_snapshot(self,mode,run_state,cast,dispatch,issue):
         values=tuple(str(x or '未知') for x in (mode,run_state,cast,dispatch,issue));old=(self.mode,self.run_state,self.cast,self.dispatch,self.issue)
@@ -243,7 +243,7 @@ class ObservationHud(QWidget):
             if ctrl:
                 command='front' if event.button()==Qt.MouseButton.RightButton else 'toggle'
             else:
-                command='close_or_single' if event.button()==Qt.MouseButton.RightButton else 'gate'
+                command='hard_stop' if event.button()==Qt.MouseButton.RightButton else 'left_advance'
             self.control_requested.emit(command)
     def leaveEvent(self,event):self.hover=False;self.pressed=False;self.update();super().leaveEvent(event)
     def closeEvent(self,event):self.visual_timer.stop();self.marquee_timer.stop();self._marquee_running=False;super().closeEvent(event)

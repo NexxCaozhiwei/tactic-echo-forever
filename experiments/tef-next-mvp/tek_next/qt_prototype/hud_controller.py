@@ -13,12 +13,14 @@ class HudController(QObject):
     def command(self,action):
         w=self.w;active=w.priority_active or w.maintenance_active
         if action=='front':w.bring_to_front()
-        elif action=='gate':w.open_hud_gate_round()
-        elif action=='close_or_single':w.close_or_single_hud()
+        elif action=='left_advance':w.hud_left_advance()
+        elif action=='hard_stop':w.hud_hard_stop()
         elif action=='start' and not active:w.toggle_dispatch(True)
         elif action=='pause' and active:w.toggle_dispatch(False)
         elif action=='toggle':w.hud_toggle_dispatch()
         w.sync_dispatch_toggle()
+        fields=getattr(w,'latest_fields',None)
+        self.sync(fields if isinstance(fields,dict) else {},getattr(w,'observation_status',None) in ('VALID','OBSERVING'))
     def sync(self,fields,fresh):
         # 本地三档状态机是点色唯一来源：Stop 硬停止=红，派发中=绿，意图开启未派发=蓝。
         # 游戏门禁读数只写入只读诊断字段，不再决定蓝/绿，避免过期或 quality 非 VALID 吞掉蓝灯。

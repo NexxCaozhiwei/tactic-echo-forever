@@ -1,5 +1,5 @@
 """HUD交互、展示身份和视觉效果；全部使用合成事件，不连接游戏输入。"""
-import sys
+import sys,time
 from pathlib import Path
 from types import SimpleNamespace
 import pytest
@@ -26,7 +26,7 @@ def test_display_binding_keeps_modifiers_without_changing_identity(binding,expec
     assert format_hud_binding(binding)==expected and original==binding
 
 @pytest.mark.parametrize('mode',list(ObservationHud.SIZES))
-@pytest.mark.parametrize('button,modifier,command',[(Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier,'gate'),(Qt.MouseButton.RightButton,Qt.KeyboardModifier.NoModifier,'close_or_single'),(Qt.MouseButton.LeftButton,Qt.KeyboardModifier.ControlModifier,'toggle'),(Qt.MouseButton.RightButton,Qt.KeyboardModifier.ControlModifier,'front')])
+@pytest.mark.parametrize('button,modifier,command',[(Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier,'left_advance'),(Qt.MouseButton.RightButton,Qt.KeyboardModifier.NoModifier,'hard_stop'),(Qt.MouseButton.LeftButton,Qt.KeyboardModifier.ControlModifier,'toggle'),(Qt.MouseButton.RightButton,Qt.KeyboardModifier.ControlModifier,'front')])
 def test_primary_clicks_are_independent_of_mode_button(hud,mode,button,modifier,command):
     hud.set_mode(mode);events=[];hud.control_requested.connect(events.append)
     point=(hud.primary_rect().center()+QPointF(hud.MARGIN,hud.MARGIN)).toPoint()
@@ -44,9 +44,9 @@ def test_drag_never_dispatches_and_position_lock_keeps_clicks(hud,mode):
     assert hud.pos()!=before and events==[]
     hud.set_locked(True);before=hud.pos()
     QTest.mouseClick(hud,Qt.MouseButton.LeftButton,pos=point)
-    assert hud.pos()==before and events==['gate']
+    assert hud.pos()==before and events==['left_advance']
     hud.set_mouse_passthrough(True);QTest.mouseClick(hud,Qt.MouseButton.LeftButton,pos=point)
-    assert events==['gate'] and hud.windowFlags()&Qt.WindowType.WindowTransparentForInput
+    assert events==['left_advance'] and hud.windowFlags()&Qt.WindowType.WindowTransparentForInput
 
 @pytest.mark.parametrize('kind',('ordinary','queue'))
 def test_pulse_deduplicates_requests_and_restores_at_240ms(kind):
@@ -94,36 +94,104 @@ def test_log_adapter_never_changes_audit_outcome_or_calls_input():
 def test_workbench_hud_controls_use_only_existing_local_handlers(tmp_path):
     app=QApplication.instance() or QApplication([]);w=Workbench(tmp_path,observe=False);calls=[]
     w.hud_toggle_dispatch=lambda:calls.append(('hud_toggle',None));w.bring_to_front=lambda:calls.append(('front',None))
-    w.open_hud_gate_round=lambda:calls.append(('gate',None));w.close_or_single_hud=lambda:calls.append(('close_or_single',None))
-    w.hud_controller.command('gate');w.hud_controller.command('close_or_single');w.priority_active=True;w.hud_controller.command('toggle');w.hud_controller.command('front')
-    assert calls==[('gate',None),('close_or_single',None),('hud_toggle',None),('front',None)]
+    w.hud_left_advance=lambda:calls.append(('left_advance',None));w.hud_hard_stop=lambda:calls.append(('hard_stop',None))
+    w.hud_controller.command('left_advance');w.hud_controller.command('hard_stop');w.priority_active=True;w.hud_controller.command('toggle');w.hud_controller.command('front')
+    assert calls==[('left_advance',None),('hard_stop',None),('hud_toggle',None),('front',None)]
     w.priority_active=False;w.close()
 
 
-def test_hud_left_click_opens_temporary_gate_until_combat_exit(tmp_path):
-    """左键对齐原版临时开门：不立即派发，进战自动转绿，脱战回蓝待命。"""
+def test_hud_left_advance_red_to_blue_to_green_and_green_idempotent(tmp_path):
+    """左键递进启停：红→蓝（待命）、蓝→绿（立即派发）、绿保持且幂等。"""
     app=QApplication.instance() or QApplication([])
-    w=Workbench(tmp_path,observe=False);calls=[]
+    w=Workbench(tmp_path,observe=False)
     w.selected=('优先级推荐','MAGE:single','single',{})
-    def toggle(enabled):
-        # 模拟真实 toggle_dispatch：首行会先清掉本地开门轮次。
-        calls.append(enabled)
-        w._clear_hud_gate_round('工作台显式启动' if enabled else '本地派发关闭')
-        w.priority_active=enabled
-    w.toggle_dispatch=toggle
-    w.open_hud_gate_round()
+    w._dispatch_start_readiness=lambda journal_exists=None:(True,'')
+    arms=[]
+    w.arm_priority_once=lambda:arms.append('arm') or setattr(w,'priority_active',True)
+    w.hud_run_intent=False; w.hud_intent_stopped=False
+    w.hud_controller.command('left_advance')
+    assert w.hud_run_intent is True and w.priority_active is False and arms==[]
+    assert w.hud_gate_round is None and w.hud_gate_standby is True
+    w.hud_controller.sync({},True); assert w.hud.lamp=='standby'
+    w.hud_controller.command('left_advance')
+    assert w.priority_active is True and arms==['arm'] and w.hud_run_intent is True
     assert w.hud_gate_round is not None and w.hud_gate_round['state']=='opened'
-    assert w.hud_gate_round['hud'] is True and w.hud_gate_standby is True and calls==[]
-    assert w.hud_run_intent is True
-    w._drive_hud_gate_round({'战斗':1})
-    assert calls==[True] and w.hud_gate_round['state']=='combat'
+    assert w._hud_pull_window_open() is True and w.hud_gate_standby is True
+    w.hud_controller.sync({},True); assert w.hud.lamp=='dispatch'
+    w.hud_controller.command('left_advance')
+    assert w.priority_active is True and arms==['arm'] and w.hud_run_intent is True
+    w.close()
+
+
+def test_hud_left_advance_15s_pull_window_timeout_returns_blue(tmp_path):
+    """对齐原版 GatePullWindow：蓝灯左键开 15 秒窗口立即派发，未进战超时回蓝不回红。"""
+    app=QApplication.instance() or QApplication([])
+    w=Workbench(tmp_path,observe=False)
+    w.dispatch_mode='auto'; w.selected=('优先级推荐','MAGE:single','single',{})
+    arms=[]; pauses=[]
+    w.arm_priority_once=lambda:arms.append('arm') or setattr(w,'priority_active',True)
+    w.pause_priority=lambda reason='手动暂停':(pauses.append(reason),setattr(w,'priority_active',False))
+    w.hud_run_intent=False; w.hud_intent_stopped=False; w.auto_last_combat=0
+    w.hud_controller.command('left_advance')  # 红→蓝
+    assert w.hud_gate_round is None and w.priority_active is False
+    w.hud_controller.command('left_advance')  # 蓝→绿并开 15 秒窗口
+    assert arms==['arm'] and w.priority_active is True and w._hud_pull_window_open() is True
+    w.hud_controller.sync({},True); assert w.hud.lamp=='dispatch'
+    # 窗口内脱战：自动模式不得立刻把绿灯打回蓝。
+    w._drive_hud_gate_round({'战斗':0}); w._drive_auto_mode({'战斗':0})
+    assert w.priority_active is True and w._hud_pull_window_open() is True and pauses==[]
+    w.hud_controller.sync({},True); assert w.hud.lamp=='dispatch'
+    # 15 秒未进战：关轮次、关派发、回蓝灯待命（非红灯）。
+    w.hud_gate_round['started']=time.monotonic()-w.HUD_GATE_PULL_WINDOW-1
     w._drive_hud_gate_round({'战斗':0})
-    assert calls==[True,False] and w.hud_gate_round is None and w.hud_gate_standby is True
+    assert w.hud_gate_round is None and w.priority_active is False and pauses
+    assert w._hud_pull_window_open() is False
+    assert w.hud_intent_stopped is False and w.hud_run_intent is True
+    w.hud_controller.sync({},True); assert w.hud.lamp=='standby'
+    w.close()
+
+
+def test_hud_pull_window_combat_then_exit_returns_blue(tmp_path):
+    """15 秒窗口内进战保持派发，随后脱战关轮次回蓝灯待命。"""
+    app=QApplication.instance() or QApplication([])
+    w=Workbench(tmp_path,observe=False)
+    w.dispatch_mode='auto'; w.selected=('优先级推荐','MAGE:single','single',{})
+    arms=[]; pauses=[]
+    w.arm_priority_once=lambda:arms.append('arm') or setattr(w,'priority_active',True)
+    w.pause_priority=lambda reason='手动暂停':(pauses.append(reason),setattr(w,'priority_active',False))
+    w.hud_run_intent=True; w.hud_intent_stopped=False
+    w.hud_left_advance()
+    assert arms==['arm'] and w.hud_gate_round['state']=='opened'
+    w._drive_hud_gate_round({'战斗':1})
+    assert w.hud_gate_round['state']=='combat' and arms==['arm'] and w.priority_active is True
+    assert w._hud_pull_window_open() is False
+    w._drive_hud_gate_round({'战斗':0})
+    assert w.hud_gate_round is None and w.priority_active is False and pauses
+    w.hud_controller.sync({},True); assert w.hud.lamp=='standby'
+    w.close()
+
+
+def test_hud_left_advance_to_green_uses_workbench_start_chain(tmp_path):
+    """蓝→绿直接走工作台启动链，不被就绪预判吞掉；模式门禁与实际发键门禁仍生效。"""
+    app=QApplication.instance() or QApplication([])
+    w=Workbench(tmp_path,observe=False)
+    w.selected=('优先级推荐','MAGE:single','single',{})
+    w._dispatch_start_readiness=lambda journal_exists=None:(False,'未就绪')
+    arms=[]
+    w.arm_priority_once=lambda:arms.append('arm') or setattr(w,'priority_active',True)
+    assert w.hud_toggle_dispatch() is True
+    w.hud_left_advance()
+    assert arms==['arm'] and w.priority_active is True and w.hud_run_intent is True
+    w.hud_controller.sync({},True); assert w.hud.lamp=='dispatch'
+    # stop 模式不允许立即派发，左键仍保持蓝灯。
+    w.priority_active=False; w.dispatch_mode='stop'
+    w.hud_left_advance()
+    assert arms==['arm'] and w.priority_active is False and w.hud_run_intent is True
     w.close()
 
 
 def test_hud_ctrl_left_only_toggles_intent_without_opening_gate(tmp_path):
-    """Ctrl+左键对齐原版 ToggleIntent：纯 intent 开关，不建轮次、不派发。"""
+    """Ctrl+左键切换键：红→蓝纯 intent 开关，不建轮次、不派发。"""
     app=QApplication.instance() or QApplication([])
     w=Workbench(tmp_path,observe=False)
     w.selected=('优先级推荐','MAGE:single','single',{})
@@ -134,18 +202,48 @@ def test_hud_ctrl_left_only_toggles_intent_without_opening_gate(tmp_path):
     w.close()
 
 
-def test_hud_right_click_closes_active_round_or_dispatches_single(tmp_path):
+@pytest.mark.parametrize('lamp',('off','standby','dispatch'))
+def test_hud_right_click_hard_stops_from_any_lamp(tmp_path,lamp):
+    """右键停止键：任意灯一律转红并锁住自动重启，不单发也不回蓝。"""
     app=QApplication.instance() or QApplication([])
     w=Workbench(tmp_path,observe=False);calls=[]
     w.selected=('优先级推荐','MAGE:single','single',{})
-    w.toggle_dispatch=lambda enabled:(calls.append(enabled),setattr(w,'priority_active',enabled))
-    w.priority_active=True; w.hud_gate_round={'state':'combat','started':0}
-    w.close_or_single_hud()
-    assert calls==[False] and w.hud_gate_round is None and w.hud_single_shot is False
+    w.dispatch_mode='auto'
+    w.stop_current_dispatch=lambda:(calls.append('stop'),setattr(w,'priority_active',False))
+    w.arm_priority_once=lambda:calls.append('arm')
+    if lamp=='standby':
+        w.hud_run_intent=True; w.hud_gate_standby=True
+    elif lamp=='dispatch':
+        w.hud_run_intent=True; w.priority_active=True
+    w.hud_controller.command('hard_stop')
+    assert calls==['stop'] and w.hud_intent_stopped is True and w.hud_run_intent is False
+    assert w.priority_active is False and w.hud_single_shot is False and w.hud_gate_round is None
+    assert w.auto_paused is True
+    w.hud_controller.sync({},True); assert w.hud.lamp=='off'
+    w._drive_hud_standby({'战斗':1}); w._drive_auto_mode({'战斗':1})
+    assert calls==['stop']
+    w.close()
+
+
+@pytest.mark.parametrize('mode',('manual','auto'))
+def test_hud_standby_auto_advances_to_green_on_combat_in_manual_and_auto_modes(tmp_path,mode):
+    """蓝灯待命：进战且门禁允许时自动转绿派发，手动与自动模式均适用；红灯不派发。"""
+    app=QApplication.instance() or QApplication([])
+    w=Workbench(tmp_path,observe=False)
+    w.dispatch_mode=mode
+    w.selected=('优先级推荐','MAGE:single','single',{})
     w._dispatch_start_readiness=lambda journal_exists=None:(True,'')
-    w.arm_priority_once=lambda:setattr(w,'priority_active',True)
-    w.close_or_single_hud()
-    assert w.hud_single_shot is True and w.priority_active is True and calls==[False]
+    arms=[]
+    w.arm_priority_once=lambda:arms.append('arm') or setattr(w,'priority_active',True)
+    w.hud_run_intent=False; w.hud_intent_stopped=True; w.auto_last_combat=0
+    w._drive_hud_standby({'战斗':1})
+    assert arms==[] and w.hud_intent_stopped is True
+    assert w.hud_toggle_dispatch() is True
+    w._drive_hud_standby({'战斗':0})
+    assert arms==[] and w.priority_active is False
+    w._drive_hud_standby({'战斗':1})
+    assert arms==['arm'] and w.priority_active is True and w.hud_run_intent is True
+    w.hud_controller.sync({},True); assert w.hud.lamp=='dispatch'
     w.close()
 
 def test_legacy_combined_lock_migrates_and_new_controls_persist(tmp_path):
@@ -161,7 +259,8 @@ def test_legacy_combined_lock_migrates_and_new_controls_persist(tmp_path):
 
 def test_hover_press_leave_and_dragging_mode_button_do_not_activate(hud):
     point=(hud.primary_rect().center()+QPointF(hud.MARGIN,hud.MARGIN)).toPoint()
-    QTest.mouseMove(hud,point);assert hud.hover
+    move=QMouseEvent(QEvent.Type.MouseMove,QPointF(point),QPointF(hud.mapToGlobal(point)),Qt.MouseButton.NoButton,Qt.MouseButton.NoButton,Qt.KeyboardModifier.NoModifier)
+    QApplication.sendEvent(hud,move);assert hud.hover
     QTest.mousePress(hud,Qt.MouseButton.LeftButton,pos=point);assert hud.pressed and hud.visual_style()['overlay']==.22
     QApplication.sendEvent(hud,QEvent(QEvent.Type.Leave));assert not hud.hover and not hud.pressed
     QTest.mouseRelease(hud,Qt.MouseButton.LeftButton,pos=QPoint(hud.width()-1,hud.height()-1))
@@ -290,35 +389,41 @@ def test_hud_toggle_from_idle_enters_standby_and_workbench_start_clears_stop_loc
     w.close()
 
 
-def test_hud_left_click_opens_temporary_gate_without_immediate_dispatch(tmp_path):
-    """左键对齐原版临时开门：只开门等进战，不立即派发；重复点击不重开。"""
+def test_hud_left_advance_from_red_only_enters_standby_without_gate_round(tmp_path):
+    """红灯首次左键只进蓝灯待命，不建临时开门轮次、不派发。"""
     app=QApplication.instance() or QApplication([])
     w=Workbench(tmp_path,observe=False);calls=[]
     w.selected=('优先级推荐','MAGE:single','single',{})
     w.arm_priority_once=lambda:(calls.append('arm'),setattr(w,'priority_active',True))
     w._clear_hud_gate_round=lambda reason=None:None
-    # 空闲 → 左键临时开门：蓝灯待命，不启动派发。
-    w.open_hud_gate_round()
-    assert w.hud_gate_round['state']=='opened' and w.priority_active is False and calls==[]
-    assert w.hud_run_intent is True and w.hud_gate_standby is True
+    w.hud_run_intent=False; w.hud_intent_stopped=True
+    w.hud_left_advance()
+    assert w.hud_gate_round is None and w.priority_active is False and calls==[]
+    assert w.hud_run_intent is True and w.hud_intent_stopped is False and w.hud_gate_standby is True
     w.hud_controller.sync({},True); assert w.hud.lamp=='standby'
-    # 已开门再点左键：仅保留 HUD 标记，不重开、不派发。
-    w.open_hud_gate_round()
-    assert w.priority_active is False and calls==[] and w.hud_gate_round['hud'] is True
     w.close()
 
 
-def test_hud_right_click_closes_to_blue_not_red(tmp_path):
-    """右键关门只回蓝待命，不置硬停止（红由 Ctrl+左键负责）。"""
+def test_hud_right_click_always_returns_to_red(tmp_path):
+    """绿灯右键硬停止回红，不回蓝待命，也不单发。"""
     app=QApplication.instance() or QApplication([])
     w=Workbench(tmp_path,observe=False)
     w.selected=('优先级推荐','MAGE:single','single',{})
-    w.priority_active=True; w.hud_run_intent=True
-    w.close_or_single_hud()
-    assert w.priority_active is False and w.hud_intent_stopped is False and w.hud_run_intent is True
+    w.priority_active=True; w.hud_run_intent=True; w.hud_intent_stopped=False
+    w.hud_hard_stop()
+    assert w.priority_active is False and w.hud_intent_stopped is True and w.hud_run_intent is False
     w.hud_controller.sync({},True)
-    assert w.hud.lamp=='standby'
+    assert w.hud.lamp=='off'
     w.close()
+
+
+def test_hud_tooltip_documents_new_key_map(hud):
+    """悬停说明与当前按键矩阵一致。"""
+    tip=hud.toolTip()
+    assert '蓝→绿（开 15 秒开放窗口并立即派发，未进战超时回蓝）' in tip
+    assert '右键：任意灯→红（硬停止，始终不派发）' in tip
+    assert 'Ctrl+左键：红→蓝、蓝／绿→红' in tip
+    assert 'Ctrl+右键：唤起工作台至前台' in tip
 
 
 def test_hud_lamp_state_pure_matrix():

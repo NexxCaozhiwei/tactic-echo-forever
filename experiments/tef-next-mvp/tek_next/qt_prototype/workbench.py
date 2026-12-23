@@ -92,6 +92,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
         # HUD 单点「运行意图」锁存：对齐原版 intent 与「是否正在派发」分离。
         # 绿灯关门/脱战暂停只关门禁、不关意图 → 保持蓝灯；只有 Stop 才回红灯。
         self.hud_run_intent=False
+        # HUD 左键蓝→绿对齐原版 Runtime:OpenGateRound 的 15 秒拉怪窗口：
+        # 窗口内允许脱战派发普通技能，15 秒未进战或进战再脱战回蓝灯待命。
+        self.HUD_GATE_PULL_WINDOW=15
         # HUD 推荐图标/名称固定：记住最近一次由公开候选确认的技能，公开帧短暂过期
         # 或APL暂时无候选时沿用，避免显示层在技能图标与职业图标之间来回跳。仅在
         # 新的明确候选到达时更新；存储层名称/图标目录本身已是只增不覆盖。
@@ -301,11 +304,30 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 if index>=0:
                     self.semi_key_combo.blockSignals(True); self.semi_key_combo.setCurrentIndex(index); self.semi_key_combo.blockSignals(False)
         self.semi_key_combo.setEnabled(mode=='semi')
-        if mode=='stop': self.stop_current_dispatch()
-        self.hud_gate_standby=False
-        self.hud_intent_stopped=False
+        if mode=='stop':
+            self.stop_current_dispatch()
+            self.hud_intent_stopped=True
+        else:
+            self.hud_gate_standby=False
+            self.hud_intent_stopped=False
         self.auto_paused=False; self.auto_last_combat=None
         self._apply_semi_key(); self.sync_dispatch_toggle()
+
+    def _drive_hud_standby(self,fields,journal_pending=False):
+        """HUD 蓝灯待命：进战且实时门禁允许时自动转绿立即派发（手动与自动模式均适用）。
+
+        只复用既有 toggle_dispatch(True) 启动链与就绪判定，不新增发键路径；
+        红灯、停止／半自动模式和旧临时开门轮次期间不介入。
+        """
+        if self.dispatch_mode in ('stop','semi'): return
+        if self.hud_intent_stopped or not self.hud_run_intent: return
+        if self._hud_round_active() or self.hud_gate_round is not None: return
+        if not isinstance(fields,dict) or fields.get('战斗')!=1: return
+        mode_ok,_=dispatch_mode_gate(self.dispatch_mode,self._dispatch_semi_key_value())
+        if not mode_ok: return
+        ready,_=self._dispatch_start_readiness(journal_pending)
+        if not ready: return
+        self.toggle_dispatch(True)
 
     def _drive_auto_mode(self,fields,journal_pending=False):
         """自动启动模式：进战斗自动开始，脱战暂停并保留进度。"""
@@ -901,8 +923,14 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if self.priority_audit: self.priority_audit.write('hud_single_shot_finished')
         self.priority_status.setText('HUD 单发：当前推荐技能已完成一次尝试并回到关门待机；左键可重新开门')
 
+    def _hud_pull_window_open(self):
+        """对齐原版 Runtime:GatePullWindowOpen：15 秒拉怪窗口内允许脱战派发普通技能。"""
+        gate=self.hud_gate_round
+        return (isinstance(gate,dict) and gate.get('state')=='opened'
+                and 0<=time.monotonic()-gate.get('started',0)<self.HUD_GATE_PULL_WINDOW)
+
     def _drive_hud_gate_round(self,fields):
-        """每帧推进临时开门轮次；只读取公开战斗状态，不控制游戏门禁。"""
+        """每帧推进 HUD 左键 15 秒开放窗口；只读取公开战斗状态，不控制游戏门禁。"""
         gate=self.hud_gate_round
         if not isinstance(gate,dict):return
         combat=fields.get('战斗') if isinstance(fields,dict) else None
@@ -910,24 +938,24 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if gate.get('state')=='opened':
             if combat==1:
                 self.hud_single_shot=False
-                self.toggle_dispatch(True)
-                # toggle_dispatch(True) 首行会 _clear_hud_gate_round 清空 self.hud_gate_round；
-                # 必须把 combat 状态重新写回实例属性，不能只改局部 gate 引用，
-                # 否则下一帧读不到轮次、脱战分支永远无法自动关闭。
+                if not self._hud_round_active(): self.toggle_dispatch(True)
                 if self._hud_round_active():
-                    self.hud_gate_round={'state':'combat','started':time.monotonic(),'hud':hud}
-                    self.statusBar().showMessage('临时开门轮次：进战，已启动派发',4000)
+                    # 已在派发中：不重启派发，仅从 opened 推进到 combat，并保留 HUD 归属。
+                    self.hud_gate_round={'state':'combat','started':None,'hud':hud}
+                    self.hud_gate_standby=True
+                    self.statusBar().showMessage('临时开门轮次：进战，继续按规则派发',4000)
                 else:
                     self._clear_hud_gate_round('进战后启动失败')
-                    self.hud_gate_standby=True
-            elif combat==0 and time.monotonic()-gate.get('started',0)>=15:
+                    self.hud_gate_standby=False
+            elif combat==0 and time.monotonic()-gate.get('started',0)>=self.HUD_GATE_PULL_WINDOW:
                 self._clear_hud_gate_round('等待进战超时')
-                self.hud_gate_standby=True
-                self.statusBar().showMessage('临时开门轮次：15 秒内未进战，已关闭',4000)
+                if self._hud_round_active(): self.toggle_dispatch(False)
+                self.hud_gate_standby=False
+                self.statusBar().showMessage('临时开门轮次：15 秒内未进战，已关闭回蓝灯待命',4000)
         elif gate.get('state')=='combat' and combat==0:
             self._clear_hud_gate_round('脱战关闭轮次')
             if self._hud_round_active(): self.toggle_dispatch(False)
-            self.hud_gate_standby=True
+            self.hud_gate_standby=False
             self.statusBar().showMessage('临时开门轮次：已脱战，派发回到待机',4000)
 
     def stop_current_dispatch(self):
@@ -940,36 +968,61 @@ class Workbench(ProjectTransferActions,QMainWindow):
         elif self.priority_active or self.priority_paused_config is not None or self.sequence_paused_config is not None:
             self.stop_priority('用户结束运行意图')
 
-    def hud_toggle_dispatch(self):
-        """HUD Ctrl+左键：红↔蓝（停止↔待命），这是运行意图总开关。
+    def _hud_stop_to_red(self,reason):
+        """HUD 硬停止公共路径：Stop 语义清进度并锁住自动重启，回红灯。"""
+        self.stop_current_dispatch()
+        self.hud_intent_stopped=True
+        self.hud_run_intent=False
+        self.hud_gate_standby=True
+        self._clear_hud_gate_round(reason)
+        if self.dispatch_mode=='auto': self.auto_paused=True
+        self.sync_dispatch_toggle()
 
-        红灯=停止且不派发；蓝灯=待命，不自动建轮次。与原版 ToggleIntent 一致：
-        Ctrl+左键只切运行意图，不派发也不开门；派发由左键临时开门或进战触发。
-        用独立的 hud_intent_stopped 标志锁住自动重启，避免被 _drive_auto_mode 清零。
-        """
-        dispatching=self._hud_round_active()
-        # 停止态（hud_intent_stopped）优先：红→蓝恢复，即使测试替身残留派发标志。
-        if not self.hud_intent_stopped and (
-                dispatching or self.hud_run_intent):
-            # 蓝或绿 → 红：真正停止（Stop 语义，清空暂停进度），并锁住自动重启。
-            # 派发中优先按停止；待命（意图开）也按停止；只有停止态才走下面的红→蓝。
-            self.stop_current_dispatch()
-            self.hud_intent_stopped=True
-            self.hud_run_intent=False
-            self.hud_gate_standby=True
-            self._clear_hud_gate_round('Ctrl+左键停止回红')
-            if self.dispatch_mode=='auto': self.auto_paused=True
-            self.sync_dispatch_toggle()
-            return False
-        # 红 → 蓝：对齐原版 ToggleIntent，纯 intent 开关；不建开门轮次、不派发。
-        # 进战/派发由左键临时开门负责，Ctrl+左键只恢复运行意图到蓝灯待命。
-        self._clear_hud_gate_round('Ctrl+左键恢复意图')
+    def _hud_enter_standby(self,reason):
+        """HUD 蓝灯待命公共路径：只恢复运行意图，不建轮次、不派发。"""
+        self._clear_hud_gate_round(reason)
         self.hud_intent_stopped=False
         self.hud_run_intent=True
         self.hud_gate_standby=True
         self.hud_single_shot=False
         self.sync_dispatch_toggle()
+
+    def hud_toggle_dispatch(self):
+        """HUD Ctrl+左键：切换键，红→蓝（待命），蓝／绿→红（硬停止）。"""
+        dispatching=self._hud_round_active()
+        # 停止态优先：红→蓝恢复，即使测试替身残留派发标志。
+        if not self.hud_intent_stopped and (dispatching or self.hud_run_intent):
+            self._hud_stop_to_red('Ctrl+左键停止回红')
+            return False
+        self._hud_enter_standby('Ctrl+左键恢复意图')
         return True
+
+    def hud_left_advance(self):
+        """HUD 左键：红→蓝（待命）、蓝→绿（对齐原版 15 秒开放窗口并立即派发）、绿保持。"""
+        dispatching=self._hud_round_active()
+        if not self.hud_intent_stopped and dispatching:
+            return
+        if self.hud_intent_stopped or not self.hud_run_intent:
+            self._hud_enter_standby('HUD 左键红转蓝')
+            return
+        mode_ok,mode_reason=dispatch_mode_gate(self.dispatch_mode,self._dispatch_semi_key_value())
+        if not mode_ok:
+            self.statusBar().showMessage('HUD 左键暂不可立即派发：'+mode_reason,4000)
+            return
+        # 蓝→绿与工作台「启动当前方案」走同一入口：职业、草稿、方案等就绪条件由 arm_*
+        # 与轮询门禁逐项校验并给出具体原因，不在此处用 _dispatch_start_readiness 提前吞掉点击。
+        self.toggle_dispatch(True)
+        if self._hud_round_active():
+            # 对齐原版 Runtime:OpenGateRound：脱战左键开 15 秒拉怪窗口，窗口内允许
+            # 脱战派发普通技能；15 秒未进战由 _drive_hud_gate_round 关轮次回蓝待命。
+            self.hud_gate_round={'state':'opened','started':time.monotonic(),'hud':True}
+            self.hud_gate_standby=True
+            if self.priority_audit:
+                self.priority_audit.write('hud_gate_round_opened',source='left_advance')
+
+    def hud_hard_stop(self):
+        """HUD 右键：停止键，任意灯一律转红，硬停止且不再派发。"""
+        self._hud_stop_to_red('HUD 右键硬停止')
 
     def reset_dispatch_progress(self):
         if self.maintenance_journal.exists():
@@ -3599,7 +3652,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 spellID=self.maintenance_run.attempted_spell_id)
         try:
             runtime=self.cast_history.state_for_rows(self.maintenance_run.rows,time.monotonic(),'MAGE')
-            result,reason=attempt_once(self.maintenance_run,fields,actions,time.monotonic(),self.protection,self._latest_observation,time.monotonic,audit,runtime_state=runtime,before_send=before_send,after_input_call=after_input_call)
+            result,reason=attempt_once(self.maintenance_run,fields,actions,time.monotonic(),self.protection,self._latest_observation,time.monotonic,audit,runtime_state=runtime,before_send=before_send,after_input_call=after_input_call,outside_combat_allowed=self._hud_pull_window_open)
         except Exception as exc:
             if self.maintenance_run.attempted and not self.maintenance_run.external_call_started:
                 if not settle_not_called_attempt(self.maintenance_run,self.maintenance_journal,
@@ -3895,7 +3948,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 before_send=before_send,after_input_call=after_input_call,
                 trigger_policy=None if group else self.priority_trigger_policy,
                 trigger_namespace=None if group else (class_token,self.priority_config[1],'apl'),
-                cast_expected=cast_expected)
+                cast_expected=cast_expected,outside_combat_allowed=self._hud_pull_window_open)
         except Exception as exc:
             if run.attempted and not run.external_call_started:
                 settle_not_called_attempt(run,journal,request_id,'预派发期间异常且输入器未调用')
@@ -4812,7 +4865,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                                        trigger_policy=self.priority_trigger_policy if self.dispatch_kind=='priority' else None,
                                        trigger_namespace=(self.priority_config[0],self.priority_config[1],'apl')
                                        if self.dispatch_kind=='priority' and self.priority_config else None,
-                                       cast_expected=cast_tail_expected)
+                                       cast_expected=cast_tail_expected,outside_combat_allowed=self._hud_pull_window_open)
         except Exception as exc:
             if self.priority_run.attempted and not self.priority_run.external_call_started:
                 if not settle_not_called_attempt(self.priority_run,self.maintenance_journal,
@@ -5020,7 +5073,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
         try:
             result,reason=attempt_once(self.priority_run,fields,actions,time.monotonic(),self.protection,
                 self._latest_observation,time.monotonic,audit,
-                runtime_state=runtime,before_send=before_send,after_input_call=after_input_call)
+                runtime_state=runtime,before_send=before_send,after_input_call=after_input_call,
+                outside_combat_allowed=self._hud_pull_window_open)
         except Exception as exc:
             if self.priority_run.attempted and not self.priority_run.external_call_started:
                 if not settle_not_called_attempt(self.priority_run,self.maintenance_journal,
@@ -5221,6 +5275,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         # 本机自动启动模式：进战斗开始、脱战暂停；游戏端门禁已固定常开。
         if status in ('VALID','OBSERVING'):
             self._drive_hud_gate_round(fields)
+            self._drive_hud_standby(fields,journal_pending)
             self._drive_auto_mode(fields,journal_pending)
         if isinstance(control,dict):
             control_hint=(' · 游戏控制 '+control.get('mode','未知')+'／意图'+('开' if control.get('intent') else '关')+
