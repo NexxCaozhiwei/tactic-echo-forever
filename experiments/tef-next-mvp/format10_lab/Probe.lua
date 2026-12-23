@@ -101,6 +101,7 @@ local function start(mode)
  if lab.Format10Environment then lab.Format10Environment.reset() end
  if lab.Performance then lab.Performance.setMode(mode==1 and "PUBLIC_READONLY" or "SIMULATED") end
  local payload={}; for i=1,2560 do payload[i]=mode==0 and (i-1)%256 or 0 end
+ payload[2232]=255 -- 零基2231：奥冲诊断码缺省未知，由 Format10Arcane.write 覆盖
  frame:SetScript("OnUpdate",function(_,dt)
   if legacyLoaded()~=false then stop("检测到旧实验插件，已停止。") return end
   elapsed=elapsed+dt; lifecycleTime=lifecycleTime+dt; if elapsed<0.05 then return end; elapsed=0
@@ -121,7 +122,7 @@ local function start(mode)
    if lab.Format10Resources then measured("资源状态观察帧",lab.Format10Resources.update,0.05) end
    if lab.Format10Casts then measured("施法事件观察帧",lab.Format10Casts.update) end
    if lab.Format10Actions then measured("动作状态观察帧",lab.Format10Actions.update,0.05); measured("动作状态序列化",lab.Format10Actions.write,payload) end
-   if lab.Format10Arcane then measured("奥术状态观察帧",lab.Format10Arcane.update,0.05) end
+   if lab.Format10Arcane then measured("奥术状态观察帧",lab.Format10Arcane.update,0.05); measured("奥术诊断序列化",lab.Format10Arcane.write,payload) end
    if lab.Format10Names then measured("名称观察序列化",lab.Format10Names.write,payload) end
    if lab.Format10Events then measured("事件观察序列化",lab.Format10Events.write,payload) end
    if lab.Format10Lifecycle then

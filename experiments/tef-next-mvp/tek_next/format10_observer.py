@@ -4,6 +4,12 @@ from format10_freshness import FrameFreshness
 from format10_palette import VISUAL, CDM_VISUAL, GAMMAS, display_color, TOLERANCE, base_color
 from environment_state import EnvironmentState
 
+# 零基 2231（Lua 一基 2232）：Format10Arcane 通道失败原因公开码。
+_ARCANE_DIAG={0:'OK',1:'NO_HOST',2:'PREPARE_NO_LOADER',3:'PREPARE_NO_CONTAINER',
+              4:'PREPARE_NO_REFRESH',5:'PREPARE_OTHER',6:'NO_VIEWER',7:'NO_CHILDREN',
+              8:'NO_400574',9:'UNKNOWN_APPLICATIONS',10:'WAIT_RETRY',11:'SETVALUE_FAILED',
+              12:'NO_AURA_CACHE',13:'FORBIDDEN_AURA_CACHE',14:'CACHE_NOT_ACCESSIBLE',15:'OTHER'}
+
 def visual_state(pixel):
     matches={name for name in ('matched','unmatched') for gamma in GAMMAS
              if max(abs(a-b) for a,b in zip(pixel,display_color(VISUAL[name],gamma)))<=TOLERANCE}
@@ -361,10 +367,31 @@ class Format10Observer:
                            '自身总时长':time_range(visual,1603,total),'自身剩余':time_range(visual,1633,thresholds),
                            '目标总时长':time_range(visual,1645,total),'目标剩余':time_range(visual,1675,thresholds),
                            '来源':'NATIVE_VISUAL','质量':'OBSERVATION_ONLY'}
+        # 四格做三帧稳定，避免 Lua 0.2 秒刷新瞬态直接变成 NULL；未稳定时
+        # 质量标 UNKNOWN，供诊断区分通道不可用与真实 0 层。
+        # 层数真值只取 CDM 四格（1787-1790）：游戏端读到的
+        # BuffIconCooldownViewer.auraDataCached.applications。
+        # 1777-1781 的 HELPFUL AuraContainer 阈值格仅作诊断记录：
+        # 2026-12-21 实测 CDM 四格报 2 层时这组仍恒为全 False（底色），
+        # 不得把它当作“已确认 0 层”。
+        helpful_bits=[self._stable_native(('arcane_helpful',i-1776),visual_state(visual[i]),
+                                          frame.sequence,seen_native)
+                      for i in range(1777,1781)]
+        cdm_bits=[self._stable_native(('arcane',i-1786),visual_state(visual[i]),
+                                      frame.sequence,seen_native)
+                  for i in range(1787,1791)]
+        if all(type(v) is bool for v in cdm_bits):
+            arcane_bits,channel=cdm_bits,'CDM_VIEWER'
+        else:
+            arcane_bits,channel=cdm_bits,'UNKNOWN'
         fields['奥冲观察']={'有益阈值':[visual_state(visual[i]) for i in range(1777,1782)],
                          '有害阈值':[visual_state(visual[i]) for i in range(1782,1787)],
-                         'CDM层数阈值':[visual_state(visual[i]) for i in range(1787,1791)],
-                         '来源':'NATIVE_VISUAL','质量':'OBSERVATION_ONLY'}
+                         'CDM层数阈值':arcane_bits,
+                         '来源通道':channel,
+                         '来源':'NATIVE_VISUAL',
+                         '质量':'OBSERVATION_ONLY' if all(type(v) is bool for v in arcane_bits) else 'UNKNOWN',
+                         '诊断码':p[2231],
+                         '诊断':_ARCANE_DIAG.get(p[2231])}
         if p[1920] in (213,214):
             event_version=1 if p[1920]==213 else 2
             sequence=int.from_bytes(p[1921:1925],'big'); count=p[1925]

@@ -1,7 +1,12 @@
 local _,lab=...
-local M={}; lab.Format10Arcane=M
+local M={}; lab.Format10Arcane=M; _G.TEF10_ARCANE=M -- 游戏内排障句柄：/run print(TEF10_ARCANE.last_error)
+M.last_error=nil
+local ERRORS={OK=0,NO_HOST=1,PREPARE_NO_LOADER=2,PREPARE_NO_CONTAINER=3,PREPARE_NO_REFRESH=4,
+ PREPARE_OTHER=5,NO_VIEWER=6,NO_CHILDREN=7,NO_400574=8,UNKNOWN_APPLICATIONS=9,WAIT_RETRY=10,
+ SETVALUE_FAILED=11,NO_AURA_CACHE=12,FORBIDDEN_AURA_CACHE=13,CACHE_NOT_ACCESSIBLE=14,OTHER=15}
+M.error_code=ERRORS.NO_HOST
 local host,bases,buttons,bars,containers,cell=nil,{},{},{},{},0
-local ready,attempted=false,false
+local ready=false; local clock=0; local next_attempt=0; local failures=0
 local elapsed=1
 local function position(item,index)
  item:ClearAllPoints(); item:SetPoint("TOPLEFT",host,"TOPLEFT",(index%160)*cell,-math.floor(index/160)*cell); item:SetSize(cell,cell)
@@ -25,18 +30,26 @@ function M.layout(parent,size,live)
  for i,b in pairs(bars) do position(b,1786+i) end
  if live then host:Show() else host:Hide() end
 end
+local function clear_containers()
+ for _,c in ipairs(containers) do pcall(c.SetEnabled,c,false); pcall(c.Hide,c) end
+ containers={}; buttons={}; bars={}
+end
 local function prepare()
- if ready or attempted or type(InCombatLockdown)~="function" then return end
- local ok,combat=pcall(InCombatLockdown); if not ok or public(combat,"boolean")~=false then return end
- attempted=true
- local success=pcall(function()
+ if ready or type(InCombatLockdown)~="function" then return end
+ if clock<next_attempt then M.error_code=ERRORS.WAIT_RETRY; return end
+ local ok,combat=pcall(InCombatLockdown)
+ if not ok or public(combat,"boolean")~=false then M.error_code=ERRORS.WAIT_RETRY; return end
+ next_attempt=clock+1 -- 退避：失败后不在同一帧反复 LoadAddOn／CreateFrame
+ local success,err=pcall(function()
   local load=C_AddOns and C_AddOns.LoadAddOn or LoadAddOn; if type(load)~="function" then error("NO_LOADER") end
   local loaded,why=load("Blizzard_AuraContainer"); if not loaded and why~="ALREADY_LOADED" then error("NO_CONTAINER") end
   for i=1,10 do
    local index=i; local threshold=(i-1)%5; local filter=i<=5 and "HELPFUL" or "HARMFUL"
    local c=CreateFrame("AuraContainer",nil,host,"CustomAuraContainerTemplate"); containers[#containers+1]=c
    c:SetAllPoints(host); c:SetUnit("player")
-   c:AddAuraSlot("tef10_arcane_"..i,filter,{candidateFilters={includeSpellIDs={[400573]=true}},
+   -- 12.x 原生 AuraContainer 只允许对 HELPFUL 光环按 spellID 过滤；
+   -- 400574 是玩家身上可见的奥术冲击层数增益，400573 是 HARMFUL debuff 不可按 ID 过滤。
+   c:AddAuraSlot("tef10_arcane_"..i,filter,{candidateFilters={includeSpellIDs={[filter=="HELPFUL" and 400574 or 400573]=true}},
     sortMethod=AuraContainerSortMethod.ExpirationOnly,sortDirection=AuraContainerSortDirection.Reverse,
     initializeFrame=function(button)
      buttons[index]=button; button:EnableMouse(false); position(button,1776+index)
@@ -57,33 +70,118 @@ local function prepare()
    b:SetStatusBarColor(72/255,182/255,85/255,1); b:SetMinMaxValues(i-1,i); b:Hide(); bars[i]=b
   end
  end)
- if success then ready=true; for i=1,10 do paint(bases[i],false) end
- else for _,c in ipairs(containers) do pcall(c.SetEnabled,c,false); pcall(c.Hide,c) end; for i=1,14 do paint(bases[i],nil) end end
+ if success then
+  ready=true; failures=0; M.last_error=nil; M.error_code=ERRORS.OK
+  for i=1,10 do paint(bases[i],false) end
+ else
+  clear_containers()
+  failures=failures+1
+  local reason=tostring(err)
+  M.last_error='PREPARE:'..reason
+  M.error_code=reason:find('NO_LOADER',1,true) and ERRORS.PREPARE_NO_LOADER
+   or reason:find('NO_CONTAINER',1,true) and ERRORS.PREPARE_NO_CONTAINER
+   or reason:find('NO_REFRESH',1,true) and ERRORS.PREPARE_NO_REFRESH or ERRORS.PREPARE_OTHER
+  next_attempt=clock+math.min(1+failures,5)
+  for i=1,14 do paint(bases[i],nil) end
+ end
 end
 function M.update(dt)
- if not host then return end; prepare()
+ if not host then M.error_code=ERRORS.NO_HOST; return end
+ clock=clock+(dt or 0); prepare()
  elapsed=elapsed+(dt or 0); if elapsed<0.2 then return end; elapsed=0
  for i=1,4 do paint(bases[10+i],nil); if bars[i] then bars[i]:Hide() end end
  if not ready or #bars~=4 then return end
+ local value,reason
+ local detail
+ -- 公开层数可能是 Secret：只校验类型并把原值原样交给 SetValue，不做比较或数值转换。
+ local function applications(value)
+  if type(issecretvalue)~="function" then return nil end
+  local ok,secret=pcall(issecretvalue,value)
+  if not ok or type(secret)~="boolean" then return nil end
+  if secret or type(value)=="number" then return value end
+  return nil
+ end
+ -- 1) 优先走 12-21 实测可用的 CDM 缓存路径；不在其之前调用公开光环 API，
+ --    避免战斗内额外调用干扰后续 auraDataCached 读取。
  local viewer=_G.BuffIconCooldownViewer
  local getInfo=C_CooldownViewer and C_CooldownViewer.GetCooldownViewerCooldownInfo
- if not viewer or type(viewer.GetChildren)~="function" or type(getInfo)~="function" then return end
- local ok,children=pcall(function() return {viewer:GetChildren()} end); if not ok then return end
- local match
- for i=1,math.min(#children,200) do
-  local child=children[i]; local got,id=pcall(function() return child.cooldownID end); id=got and public(id,"number")
-  if id then
-   local good,raw=pcall(getInfo,id); local info=good and public(raw,"table")
-   if info then local success,spell=pcall(function() return info.spellID end); if success and public(spell,"number")==400574 then if match then return end; match=child end end
+ if not viewer or type(viewer.GetChildren)~="function" or type(getInfo)~="function" then
+  reason='NO_VIEWER'
+ else
+  local ok,children=pcall(function() return {viewer:GetChildren()} end)
+  if not ok then reason='NO_CHILDREN'
+  else
+   -- 多个 400574 子项时只接受 applications 真正可读的那一项。
+   for i=1,math.min(#children,200) do
+    local child=children[i]; local got,id=pcall(function() return child.cooldownID end); id=got and public(id,"number")
+    if id then
+     local good,raw=pcall(getInfo,id); local info=good and public(raw,"table")
+     if info then
+      local success,spell=pcall(function() return info.spellID end)
+      if success and public(spell,"number")==400574 then
+       local got_cache,cache=pcall(function() return child.auraDataCached end)
+       if not got_cache then
+        if not reason then reason='CACHE_NOT_ACCESSIBLE'; detail='AURA_CACHE:'..tostring(cache) end
+       elseif cache==nil then
+        if not reason then reason='NO_AURA_CACHE' end
+       else
+        local got_value,raw_value=pcall(function() return cache.applications end)
+        if not got_value then
+         if not reason then reason='CACHE_NOT_ACCESSIBLE'; detail='APPLICATIONS:'..tostring(raw_value) end
+        else
+         local apps=applications(raw_value)
+         if apps~=nil then value=apps; reason=nil; detail=nil; break end
+         if not reason then reason='UNKNOWN_APPLICATIONS' end
+        end
+       end
+      end
+     end
+    end
+   end
   end
  end
- if not match then return end
- for i,b in ipairs(bars) do
-  local success=pcall(function()
-   local value=match.auraDataCached.applications; local secret=issecretvalue(value)
-   if type(secret)~="boolean" or (not secret and type(value)~="number") then error("UNKNOWN") end
-   b:SetValue(value)
-  end)
-  if success then paint(bases[10+i],false); b:Show() end
+ -- 2) CDM 无有效层数时再用公开玩家光环 API 兜底（400573/400574 依次尝试）。
+ if value==nil then
+  local auraGet=C_UnitAuras and C_UnitAuras.GetPlayerAuraBySpellID
+  if type(auraGet)=="function" then
+   for _,spellID in ipairs({400573,400574}) do
+    local ok,present,raw,err=pcall(function()
+     local aura=auraGet(spellID)
+     if aura==nil then return false,nil,nil end
+     local got,value=pcall(function() return aura.applications end)
+     if not got then return true,nil,value end
+     return true,value,nil
+    end)
+    if ok and present then
+     local apps=raw~=nil and applications(raw) or nil
+     if apps~=nil then value=apps; reason=nil; detail=nil; break end
+     detail=detail or ('PUB:'..tostring(err or 'UNKNOWN_APPLICATIONS'))
+    elseif not ok then
+     detail=detail or ('PUB_ERR:'..tostring(present))
+    else
+     detail=detail or ('PUB_NIL:'..tostring(spellID))
+    end
+   end
+  end
  end
+ if value==nil then
+  local key=reason or 'NO_400574'
+  M.last_error=key
+  M.last_detail=detail
+  M.error_code=ERRORS[key] or ERRORS.OTHER
+  return
+ end
+ M.error_code=ERRORS.OK; M.last_error=nil; M.last_detail=nil
+ for i,b in ipairs(bars) do
+  local success,err=pcall(function() b:SetValue(value) end)
+  if success then paint(bases[10+i],false); b:Show()
+  else
+   M.last_error='SETVALUE_FAILED:'..tostring(err)
+   M.error_code=ERRORS.SETVALUE_FAILED
+  end
+ end
+end
+-- 零基 2231（Lua 一基 2232）：把奥冲四格通道的失败原因发布到公开字节，供桌面端诊断。
+function M.write(payload)
+ payload[2232]=M.error_code or 0
 end

@@ -1,5 +1,17 @@
 # TEF Next／TEK Next 当前状态
 
+## 2026-12-23 奥冲光环层数条件派发异常排查（CDM 优先顺序修正，待实机验证）
+
+21:44 复测战斗内仍报 `12 NO_AURA_CACHE`。对照 12-21 正常版本（战斗内 60 级法师稳定解出 1～2 层、仅走 CDM），已将 `Format10Arcane.lua` 调整为 CDM 优先、公开光环 API 仅作兜底，区分 `14 CACHE_NOT_ACCESSIBLE` 与 `12 NO_AURA_CACHE`，并新增 `last_detail` 记录原始错误文本。奥冲＋观察器专项 45 passed；Lua SHA-256 `53e371f3...` 已部署，待 `/reload` 后战斗叠层复测。详见[排查报告](奥冲光环层数条件派发异常排查_2026-12-23.md)第七节。
+
+## 2026-12-23 奥冲光环层数条件派发异常排查（战斗内 Secret 门禁修正，待实机验证）
+
+21:36 复测日志显示脱战时 `CDM_VIEWER` 可正确读出 2／3 层，进入战斗立即失败，定位到本轮新增的 `issecrettable`／`canaccesstable` 前置门禁误否决了含 Secret 字段的公开缓存表。已移除前置否决、把公开光环 API 分支整体纳入 `pcall`，并把失败阶段细分为独立诊断码（12 `NO_AURA_CACHE`、13 `FORBIDDEN_AURA_CACHE`、14 `CACHE_NOT_ACCESSIBLE`、15 `OTHER`）。奥冲专项 44 passed；新 EXE SHA-256 `cbb19312...` 已重建启动，游戏端 `Format10Arcane.lua`（SHA-256 `344f0f96...`）已部署，待 `/reload` 后战斗内复测。详见[奥冲光环层数条件派发异常排查](奥冲光环层数条件派发异常排查_2026-12-23.md)第六节。
+
+## 2026-12-23 奥冲光环层数条件派发异常排查（取证改动已部署，信号源待修复）
+
+用户报告 `auraPresence(400573, 0..1)` 条件不能正常派发。配置核对确认条件已保存且「状态」留空属层数范围模式预期；实机诊断包显示四格通道 `奥冲观察.CDM层数阈值` 全帧为 `None`，游戏端公开诊断码为 `9`（`UNKNOWN_APPLICATIONS`）或 `11`（`SETVALUE_FAILED`），12-21 曾正常输出 1／2 层、12-22 起全灭。窗口按 0 层放行奥冲，尾部前瞻门槛 `cap=1` 改排队寒冰箭／奥术飞弹，顶层带抢占的奥冲又用停止宏打断该技能，形成失败循环。已补公开诊断码、准备失败退避重试、多 `400574` 子项选择与桌面三帧稳定，游戏插件与固定路径单文件工作台均已更新并启动（EXE SHA-256 `a40f80b6...`）；新会话诊断仍为 `9`／`11`，问题在客户端信号源，未擅自放宽 NULL 语义或 Secret 门禁。详细证据与修复选项见[奥冲光环层数条件派发异常排查](奥冲光环层数条件派发异常排查_2026-12-23.md)，路线汇总见[技术路线汇总](TECHNICAL_ROUTES.md)。
+
 ## 2026-12-23 单文件工作台窗口捕获修复与实机通过
 
 同步远端 4 个提交至 `0c9e7c6`（含 43MB 单文件精简构建、241 实时动作图标页、HUD 紧凑化和蓝灯 15 秒窗口），按新脚本重建并部署游戏端插件（TOC 34 文件校验一致）。首次交付的单文件 EXE 因供应目录把 `windows_capture.pyd` 平铺，PyInstaller 收集为顶层扩展模块并遮蔽 `windows_capture` 包，运行时报 `WgcCaptureError`。`tek_next/prepare_wgc_vendor.py` 改为生成 `windows_capture/` 包目录布局并补回归测试后，Qt 回归 184 passed，EXE 42,261,686 字节、SHA-256 `bedb1d004ebfb19bbe722fcd515831bd3ff0f4147758d7d7cf17b1e9211597eb`。实机日志 `tef-lab-20261223-140723-d2419e69.jsonl` 显示 `format10_quality=OBSERVING / VALID`、`format10_public_state` 45 条、`WgcCaptureError` 0 次，用户确认测试通过。仅修复公开观察捕获链，未改变输入门禁或实机派发语义；完整记录见[单文件工作台 Windows 图形捕获失效修复与实机验证](SINGLE_FILE_WGC_FIX_2026-12-23.md)。

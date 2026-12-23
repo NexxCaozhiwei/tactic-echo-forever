@@ -1,5 +1,17 @@
 # TEF Next 实验技术路线汇总
 
+## 2026-12-23 奥冲光环层数条件派发异常排查（CDM 优先顺序修正）
+
+21:44 战斗内复测仍报 `12 NO_AURA_CACHE`；对照 12-21 正常版本仅走 CDM 路径且在战斗内有效，已改为 CDM 优先、公开光环 API 仅兜底，并细分 `14 CACHE_NOT_ACCESSIBLE`／`12 NO_AURA_CACHE`、新增 `last_detail` 原始错误记录。待 `/reload` 后实机验证。证据与边界见[排查报告](奥冲光环层数条件派发异常排查_2026-12-23.md)。
+
+## 2026-12-23 奥冲光环层数条件派发异常排查（战斗内 Secret 门禁修正）
+
+21:36 复测区分出脱战可读（`CDM_VIEWER` 解出 2／3 层）、战斗内失败；根因是本轮新增 `issecrettable`／`canaccesstable` 前置门禁误否决含 Secret 字段的公开缓存表。已移除前置否决，`pcall` 内直接读取 `applications` 并原样交 `SetValue`，诊断码细分为 12／13／14／15，测试与固定路径工作台已重建部署，待 `/reload` 后实机验证。证据与边界见[排查报告](奥冲光环层数条件派发异常排查_2026-12-23.md)。
+
+## 2026-12-23 奥冲光环层数条件派发异常排查
+
+法师 `single` 第 4 行 `auraPresence(400573, 0..1)` 条件本身已正确保存，「状态」留空是层数范围模式的预期；不能正常派发的根因是奥冲四格通道 `auraDataCached.applications` 读取／`SetValue` 失败（诊断码 `9`／`11`），使窗口按 0 层求值，而尾部前瞻门槛按 `cap=1` 排除奥冲并排队下一技能，顶层带抢占的奥冲又打断该技能，形成失败循环。已补诊断码、退避重试、多子项选择与三帧稳定并重建部署；详细取证、边界与修复选项见[奥冲光环层数条件派发异常排查](奥冲光环层数条件派发异常排查_2026-12-23.md)。
+
 ## 2026-12-23 单文件工作台窗口捕获修复
 
 43MB 精简单文件构建把 `windows_capture.pyd` 平铺到供应根目录，PyInstaller 将其收集为顶层扩展模块并遮蔽包 `__init__.py`，导致运行时 `from windows_capture import WindowsCapture` 失败、Format 10 观察报 `WgcCaptureError`。改为生成 `windows_capture/` 包目录布局，补供应目录结构回归测试。重建后 Qt 回归 184 passed，实机日志 `format10_quality=OBSERVING / VALID`、公开状态 45 条、`WgcCaptureError` 0 次，用户确认测试通过。根因、构建与实机证据及边界见[单文件工作台 Windows 图形捕获失效修复与实机验证](SINGLE_FILE_WGC_FIX_2026-12-23.md)。

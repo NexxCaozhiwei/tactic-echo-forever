@@ -310,3 +310,95 @@ def test_auto_attack_v1_keeps_shoot_states_unknown():
     _,_,fields=obs.read(encode_frame(payload,1,2,1,mode=1,size=1),1,1.1)
     assert fields['自动攻击状态'] is False
     assert fields['射击状态'] is None and fields['自动射击状态'] is None
+
+
+def test_arcane_four_cells_require_three_stable_frames_and_report_quality():
+    """四格按三帧稳定去抖；未稳定时质量 UNKNOWN，且不伪造 0 层。"""
+    payload=bytearray(CELLS); payload[18:28]=bytes((8,60,1,0,0,0,255,255,0,161))
+    obs=Format10Observer()
+    assert obs.read(encode_frame(payload,1,1,1,mode=1,size=1),1,1)[0]=='WAITING'
+    gray={1787+i:VISUAL['unknown'] for i in range(4)}
+    two={1787:VISUAL['matched'],1788:VISUAL['matched'],
+         1789:VISUAL['unmatched'],1790:VISUAL['unmatched']}
+    three={1787:VISUAL['matched'],1788:VISUAL['matched'],
+           1789:VISUAL['matched'],1790:VISUAL['unmatched']}
+    _,_,fields=obs.read(encode_frame(payload,1,2,1,mode=1,size=1,visual=gray),1,1.1)
+    assert fields['奥冲观察']['CDM层数阈值']==[None]*4
+    assert fields['奥冲观察']['质量']=='UNKNOWN'
+    for seq,t in ((3,1.2),(4,1.3)):
+        _,_,fields=obs.read(encode_frame(payload,1,seq,1,mode=1,size=1,visual=two),1,t)
+        assert fields['奥冲观察']['CDM层数阈值']==[None]*4
+        assert fields['奥冲观察']['质量']=='UNKNOWN'
+    _,_,fields=obs.read(encode_frame(payload,1,5,1,mode=1,size=1,visual=two),1,1.4)
+    assert fields['奥冲观察']['CDM层数阈值']==[True,True,False,False]
+    assert fields['奥冲观察']['质量']=='OBSERVATION_ONLY'
+    # 单帧丢失立即回落为 UNKNOWN，不沿用伪造的观察质量
+    _,_,fields=obs.read(encode_frame(payload,1,6,1,mode=1,size=1,visual=gray),1,1.5)
+    assert fields['奥冲观察']['CDM层数阈值']==[None]*4
+    assert fields['奥冲观察']['质量']=='UNKNOWN'
+    for seq,t in ((7,1.6),(8,1.7)):
+        _,_,fields=obs.read(encode_frame(payload,1,seq,1,mode=1,size=1,visual=three),1,t)
+        assert fields['奥冲观察']['质量']=='UNKNOWN'
+    _,_,fields=obs.read(encode_frame(payload,1,9,1,mode=1,size=1,visual=three),1,1.8)
+    assert fields['奥冲观察']['CDM层数阈值']==[True,True,True,False]
+    assert fields['奥冲观察']['质量']=='OBSERVATION_ONLY'
+
+
+def test_arcane_helpful_cells_are_diagnostic_only_not_zero_layers():
+    """HELPFUL 阈值格稳定也不能替代 CDM 四格；否则全底色会被误读成已确认 0 层。"""
+    payload=bytearray(CELLS); payload[18:28]=bytes((8,60,1,0,0,0,255,255,0,161))
+    obs=Format10Observer()
+    obs.read(encode_frame(payload,1,1,1,mode=1,size=1),1,1)
+    helpful={1777:VISUAL['matched'],1778:VISUAL['matched'],
+             1779:VISUAL['unmatched'],1780:VISUAL['unmatched']}
+    gray={1787+i:VISUAL['unknown'] for i in range(4)}
+    visual={**gray,**helpful}
+    for seq,t in ((2,1.1),(3,1.2),(4,1.3)):
+        _,_,fields=obs.read(encode_frame(payload,1,seq,1,mode=1,size=1,visual=visual),1,t)
+    assert fields['奥冲观察']['有益阈值']==[True,True,False,False,None]
+    assert fields['奥冲观察']['CDM层数阈值']==[None]*4
+    assert fields['奥冲观察']['来源通道']=='UNKNOWN'
+    assert fields['奥冲观察']['质量']=='UNKNOWN'
+
+
+def test_arcane_unknown_quality_keeps_existing_window_null_semantics():
+    """质量 UNKNOWN 时窗口仍按 12-20 裁定：起步按 0、战斗中沿用，不改放行策略。"""
+    from arcane_stack_window import ArcaneStackWindow
+    from strategy_preview import public_state
+    payload=bytearray(CELLS); payload[18:28]=bytes((8,60,1,1,0,0,255,255,0,161))
+    obs=Format10Observer()
+    obs.read(encode_frame(payload,1,1,1,mode=1,size=1),1,1)
+    two={1787:VISUAL['matched'],1788:VISUAL['matched'],
+         1789:VISUAL['unmatched'],1790:VISUAL['unmatched']}
+    for seq,t in ((2,1.1),(3,1.2),(4,1.3)):
+        _,_,fields=obs.read(encode_frame(payload,1,seq,1,mode=1,size=1,visual=two),1,t)
+    window=ArcaneStackWindow()
+    window.observe(fields)
+    assert window.value()==2
+    gray={1787+i:VISUAL['unknown'] for i in range(4)}
+    _,_,fields=obs.read(encode_frame(payload,1,5,1,mode=1,size=1,visual=gray),1,1.4)
+    assert fields['奥冲观察']['质量']=='UNKNOWN'
+    window.observe(fields)
+    assert window.value()==2  # 战斗中 NULL 沿用
+    assert public_state(fields,1.4,mode='priority',
+                        arcane_stack_window=window)['aura_stacks'][400573]['value']==2
+
+
+def test_arcane_diagnostic_code_is_decoded_from_public_byte():
+    """零基 2231 的奥冲通道诊断码在观察字段中可读。"""
+    payload=bytearray(CELLS); payload[18:28]=bytes((8,60,1,0,0,0,255,255,0,161))
+    payload[2231]=8  # NO_400574
+    obs=Format10Observer()
+    obs.read(encode_frame(payload,1,1,1,mode=1,size=1),1,1)
+    _,_,fields=obs.read(encode_frame(payload,1,2,1,mode=1,size=1),1,1.1)
+    assert fields['奥冲观察']['诊断码']==8
+    assert fields['奥冲观察']['诊断']=='NO_400574'
+    payload[2231]=0
+    _,_,fields=obs.read(encode_frame(payload,1,3,1,mode=1,size=1),1,1.2)
+    assert fields['奥冲观察']['诊断']=='OK'
+    payload[2231]=11
+    _,_,fields=obs.read(encode_frame(payload,1,4,1,mode=1,size=1),1,1.3)
+    assert fields['奥冲观察']['诊断']=='SETVALUE_FAILED'
+    payload[2231]=255
+    _,_,fields=obs.read(encode_frame(payload,1,5,1,mode=1,size=1),1,1.4)
+    assert fields['奥冲观察']['诊断'] is None
