@@ -125,17 +125,17 @@ def test_group_rows_show_hierarchy_without_indent(app, tmp_path):
 
 
 def test_status_row_stays_compact_with_long_live_text(app, tmp_path):
-    """长观察文案不得把状态行撑高（否则宽窗口出现大片空白、主工作区被压扁）。"""
+    """三段状态合并为单行固定高；长观察文案精简显示，完整信息保留在 tooltip。"""
     w = Workbench(tmp_path, observe=False)
-    w.state.setText('OBSERVING · Format 10 · 会话 1630842051 · 序号 8674 · 代次 1 · VALID · '
-                    '公开观察有效；输入仍须通过技能资格和输入保护门禁 · 游戏控制 manual')
-    w.dispatch_readiness.setText('本地启停：可启动（APL 优先级：可启动）  ｜  游戏门禁：' + '公开观察有效；' * 8)
+    full_state = ('DISCONNECTED · 未发现可见游戏窗口 · 角色身份 未提供 · 实时职业 未知 · '
+                  '历史职业 无 · 浏览 自动（实时身份未知）· 草稿 已保存')
+    w._set_state_text(full_state)
     w.show(); app.processEvents()
-    # 两个胶囊固定 26px，门禁说明独占一整行（不与胶囊同列被挤成竖排）
     assert w.state.height() == 26 and w.dispatch_state.height() == 26
-    assert w.dispatch_readiness.y() >= w.state.y() + w.state.height()
-    assert w.dispatch_readiness.width() > w.state.width()
-    # 主工作区仍有充足高度，不被状态区吞掉
+    assert w.dispatch_readiness.height() == 26
+    assert w.state.y() == w.dispatch_state.y() == w.dispatch_readiness.y()
+    assert w.state.toolTip() == full_state
+    assert len(w.state.text()) < len(full_state)
     assert w.split.height() > 300
     w.close()
 
@@ -311,3 +311,44 @@ def test_toolbars_are_two_justified_rows(app, tmp_path):
     assert abs(save.width() - (2 * use.width() + 4)) <= 8, (
         f'保存 {save.width()} vs 两按钮+间隙 {2 * use.width() + 4}')
     w.close()
+
+
+def test_middle_toolbar_button_widths_are_balanced(app, tmp_path):
+    """中栏同行按钮宽度比例和谐：长文案略宽、短文案不显局促，且不被压出省略号。
+
+    回归：stretch 曾直接取文字像素宽，导致方案行 68~172px、技能行 54~135px
+    （最大/最小约 2.5 倍）。现引入固定基线稀释文字宽差，行内比值控制在 1.3 内。
+    """
+    from PySide6.QtWidgets import QPushButton
+    w = Workbench(tmp_path, observe=False)
+    w.setMaximumWidth(3000); w.show(); w.resize(1280, 760); app.processEvents()
+    rows = {}
+    for b in w.findChildren(QPushButton):
+        if b.property('zone') != 'middle':
+            continue
+        rows.setdefault(b.y(), []).append(b)
+    assert len(rows) == 2
+    for buttons in rows.values():
+        buttons.sort(key=lambda b: b.x())
+        widths = [b.width() for b in buttons]
+        assert max(widths) / min(widths) <= 1.3, [(b.text(), b.width()) for b in buttons]
+        for b in buttons:
+            assert b.width() >= b.minimumSizeHint().width() - 2, (
+                f'按钮被压出省略号: {b.text()} ({b.width()} < {b.minimumSizeHint().width()})')
+    w.close()
+
+
+def test_class_selector_and_identity_use_chinese_labels(app, tmp_path):
+    """浏览职业下拉与身份摘要显示中文，底层 data 仍是英文 token。"""
+    w = Workbench(tmp_path, observe=False)
+    items = [(w.class_box.itemText(i), w.class_box.itemData(i))
+             for i in range(w.class_box.count())]
+    assert ('战士', 'WARRIOR') in items and ('法师', 'MAGE') in items
+    assert ('死亡骑士', 'DEATHKNIGHT') in items and ('唤魔师', 'EVOKER') in items
+    assert all(not any(t in text for t in ('WARRIOR', 'MAGE', 'PALADIN'))
+               for text, _ in items)
+    w.current_class = 'MAGE'; w.historical_class = 'PALADIN'
+    summary = w._identity_summary()
+    assert '法师' in summary and '圣骑士' in summary
+    assert 'MAGE' not in summary and 'PALADIN' not in summary
+    w.workspace.saved = __import__('copy').deepcopy(w.workspace.data); w.close()

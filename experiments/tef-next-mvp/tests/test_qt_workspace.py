@@ -1237,7 +1237,8 @@ def test_live_profession_restores_per_class_plan_and_disconnect_keeps_historical
     w.observer.events.put(('DISCONNECTED','未连接',None)); w.poll()
     assert w.current_class is None and w.historical_class=='MAGE'
     assert w.plan_model.rowCount()>0 and w.selected is not None and w.selected[1].startswith('MAGE:')
-    assert '实时身份未知' in w.state.text() and '角色身份 未提供' in w.state.text() and '实时职业 未知' in w.state.text()
+    assert '实时身份未知' in w.state.toolTip() and '角色身份 未提供' in w.state.toolTip() and '实时职业 未知' in w.state.toolTip()
+    assert '实时职业 未知' not in w.state.text()
     assert w.priority_active is False and w.workspace.saved==data
     assert w.workspace.data['classProfiles']['MAGE:base']['single']==data['classProfiles']['MAGE:base']['single']
     assert w.workspace.data['apl']['custom']['MAGE']['multi']==data['apl']['custom']['MAGE']['multi']
@@ -1885,7 +1886,7 @@ def test_observation_stop_discards_old_frames_and_disarms_pending_experiment(app
     w=Workbench(tmp_path,observe=False); observer=Observer(); observer.events.put(('VALID','old',{})); w.observer=observer
     w.maintenance_run.phase='ARMED'; w.toggle_observation()
     assert observer.stop_event.is_set() and observer.events.empty() and w.maintenance_run.phase=='STOPPED'
-    assert w.state.text().startswith('观察已停止') and '实时职业 未知' in w.state.text()
+    assert w.state.text().startswith('观察已停止') and '实时职业 未知' in w.state.toolTip()
     w.toggle_observation(); assert observer.started==1 and not observer.stop_event.is_set()
     w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
 
@@ -2997,4 +2998,19 @@ def test_all_name_display_points_fall_back_to_spell_catalog(app,tmp_path,monkeyp
     w.refresh_library()
     labels=[w.library_model.item(i).text() for i in range(w.library_model.rowCount())]
     assert any(label.startswith('攻击 · 6603') for label in labels), labels
+    w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
+
+
+def test_dispatch_paused_state_is_red_click_start(app,tmp_path):
+    """未就绪的 paused 态为红色「点击启动」，保留禁用门禁与三态语义。"""
+    from qt_prototype import theme
+    w=Workbench(tmp_path,observe=False)
+    w.selected=None; w.workspace.saved=None; w.sync_dispatch_toggle()
+    assert w.dispatch_toggle.text()=='点击启动'
+    assert w.dispatch_toggle.property('dispatchState')=='paused'
+    assert not w.dispatch_toggle.isEnabled()
+    for selector in ('QPushButton#dispatchToggle[dispatchState="paused"]',
+                     'QPushButton#dispatchToggle[dispatchState="paused"]:disabled'):
+        rule=next(line for line in theme.STYLE.splitlines() if line.startswith(selector))
+        assert f'background: {theme.DANGER};' in rule and theme.WARNING not in rule
     w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()

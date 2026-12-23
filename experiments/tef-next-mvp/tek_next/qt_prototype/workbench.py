@@ -21,7 +21,7 @@ from .drag_tree import DragTree
 from .inline_condition import InlineCondition
 from .assets import AssetService
 from .performance import RuntimePerformance
-from workspace_context import CLASSES, class_plans, public_class
+from workspace_context import CLASSES, CLASS_LABELS, class_label, class_plans, public_class
 from .theme import STYLE, SPACE_XS, SPACE_SM, SPACE_MD, SPACE_LG, PRIMARY_DARK, TEXT_SUB, TEXT_MUTED
 from .workspace import Workspace
 from .app_settings import AppSettingsStore
@@ -404,23 +404,23 @@ class Workbench(ProjectTransferActions,QMainWindow):
             label='增益维护已停止'; short_state='上次尝试已锁定；需要核查后再启动'
             tooltip='未确认回执不会自动重发。只有确认输入函数未调用时，才能人工重新启动；调用后结果未知必须先检查日志并核查解除。'
         elif selected_kind=='增益与紧急':
-            label='派发待命' if ready else '派发暂停，点击启动'
+            label='派发待命' if ready else '点击启动'
             short_state='增益与紧急：'+('可启动' if ready else reason)
             tooltip='点击启动持续增益维护；候选按列表顺序逐项复核，且每次输入都需精确施法回执。'+('' if ready else ' '+reason)
         elif selected_kind=='列表循环':
             resume=(self.sequence_paused_config is not None and self.selected and
                 self.sequence_paused_config[:3]==(self.selected[1].split(':')[0],self.selected[2],self.selected[3]))
-            label='派发待命' if ready else '派发暂停，点击启动'
+            label='派发待命' if ready else '点击启动'
             short_state='列表循环：'+('可启动' if ready else reason)
             tooltip=('点击继续同一已保存方案并保留列表进度。' if resume else '点击启动当前选中的已保存列表循环方案。')+('' if ready else ' '+reason)
         elif selected_kind=='优先级推荐':
             resume=(self.priority_paused_config is not None and self.selected and
                 self.priority_paused_config==(self.selected[1].split(':')[0],self.selected[2],self.selected[3]))
-            label='派发待命' if ready else '派发暂停，点击启动'
+            label='派发待命' if ready else '点击启动'
             short_state='APL 优先级：'+('可启动' if ready else reason)
             tooltip=('点击继续同一已保存方案并保留策略历史。' if resume else '点击启动当前选中的已保存优先级方案。')+('' if ready else ' '+reason)
         else:
-            label='派发暂停，点击启动'; short_state='请选择增益与紧急、APL 或列表循环方案'
+            label='点击启动'; short_state='请选择增益与紧急、APL 或列表循环方案'
             tooltip=reason
         if not mode_ok:
             label='停止模式' if self.dispatch_mode=='stop' else mode_reason
@@ -429,17 +429,25 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.dispatch_toggle.setText(label)
         self.dispatch_toggle.setToolTip(tooltip)
         self.dispatch_toggle.setEnabled(mode_ok and (active or ready))
-        # 色块三态：绿=正在派发(checked)、蓝=派发待命(可点击)、琥珀=派发暂停(未就绪)。
+        # 色块三态：绿=正在派发(checked)、蓝=派发待命(可点击)、红=点击启动(未就绪)。
         # 用动态属性驱动 QSS，disabled 时不覆盖 stop/半自动模式的禁用灰。
         toggle_state='dispatch' if active else ('standby' if ready and mode_ok else 'paused')
         self.dispatch_toggle.setProperty('dispatchState',toggle_state)
         self.dispatch_toggle.style().unpolish(self.dispatch_toggle); self.dispatch_toggle.style().polish(self.dispatch_toggle)
-        self.dispatch_state.setText('工作台：'+short_state)
+        if active: brief_state='工作台：派发中'
+        elif not mode_ok: brief_state='工作台：停止' if self.dispatch_mode=='stop' else '工作台：未放行'
+        elif '已停止' in label: brief_state='工作台：已停止'
+        else: brief_state='工作台：可启动' if ready else '工作台：未就绪'
+        full_state='工作台：'+short_state
+        if not mode_ok: full_state+='；'+mode_reason
+        self._set_compact_status(self.dispatch_state,brief_state,full_state,150)
         gate=self._dispatch_game_gate()
         if hasattr(self,'dispatch_readiness'):
-            self.dispatch_readiness.setText('模式：'+MODE_LABELS.get(self.dispatch_mode,self.dispatch_mode)+
-                                             '  ｜  本地启停：'+('运行中' if active else ('可启动（'+reason+'）' if ready else '不可启动（'+reason+'）'))+
-                                             '  ｜  游戏门禁：'+gate)
+            mode_text=MODE_LABELS.get(self.dispatch_mode,self.dispatch_mode)
+            full_readiness=('模式：'+mode_text+'  ｜  本地启停：'+
+                            ('运行中' if active else ('可启动（'+reason+'）' if ready else '不可启动（'+reason+'）'))+
+                            '  ｜  游戏门禁：'+gate)
+            brief_readiness=mode_text+' · '+('运行中' if active else ('可启动' if ready and mode_ok else '未就绪'))
             tip='游戏端门禁已旁路为常开（静态许可）；何时开始/暂停由本机模式决定。所有模式均检查观察新鲜度、人工按键占用、按键恢复和魔兽前台目标；半自动模式另需实体触发键授权。SendInput 仅在完整保护复核通过后调用。'
             diagnostics=getattr(self.protection,'diagnostics',None)
             if callable(diagnostics):
@@ -447,7 +455,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                     snapshot=diagnostics(); rate=snapshot.get('rate_limiter',{}); failures=snapshot.get('dispatch_failures',{})
                     tip+=' 当前频率 '+str(rate.get('used_global','?'))+'/'+str(rate.get('max_per_second','?'))+' 次/秒；近5秒输入异常 '+str(failures.get('recent_failures','?'))+'/'+str(failures.get('threshold','?'))+'。'
                 except Exception: pass
-            self.dispatch_readiness.setToolTip(tip)
+            self._set_compact_status(self.dispatch_readiness,brief_readiness,full_readiness+' ｜ '+tip,190)
         if hasattr(self,'pending_lock_banner'):
             # 实验口径（全部自动继续）：未知输入由系统自动留证并继续派发，不再向用户显示
             # “待人工核查/核查并解除旧锁定”横幅——用户不必再为任何问题原因手动解锁。
@@ -1391,15 +1399,12 @@ class Workbench(ProjectTransferActions,QMainWindow):
         top.addStretch()
         self.issue_button=QPushButton('问题 0');self.issue_button.clicked.connect(self.show_issues);top.addWidget(self.issue_button)
         save=QPushButton('保存工作区'); save.setObjectName('secondary'); save.clicked.connect(self.save); top.addWidget(save); layout.addLayout(top)
-        # 状态行只放两个短胶囊并固定高度：state 的完整长文案保留在 text()/tooltip 中，
-        # 但不允许它撑高整行（否则宽窗口下会出现大片空白、把主工作区压扁）。
+        # 单行状态条：三个短胶囊同排固定高，完整说明保留在 tooltip，长文案不撑高状态区。
         status_row=QHBoxLayout(); status_row.setSpacing(SPACE_SM)
         self.dispatch_state=QLabel('工作台：未启动'); self.dispatch_state.setObjectName('stateChip'); self.dispatch_state.setFixedHeight(26); status_row.addWidget(self.dispatch_state)
-        self.state=QLabel('等待观察'); self.state.setObjectName('stateChip'); self.state.setToolTip('等待观察'); self.state.setFixedHeight(26); status_row.addWidget(self.state,1); layout.addLayout(status_row)
-        # 门禁说明独占整行、全宽：长 reason 不会在窄列里竖排换行。
-        self.dispatch_readiness=QLabel('本地启停：等待方案  ｜  游戏门禁：等待有效观察')
-        self.dispatch_readiness.setObjectName('dispatchReadiness'); self.dispatch_readiness.setWordWrap(True); self.dispatch_readiness.setMinimumHeight(30)
-        layout.addWidget(self.dispatch_readiness)
+        self.state=QLabel('等待观察'); self.state.setObjectName('stateChip'); self.state.setToolTip('等待观察'); self.state.setFixedHeight(26); status_row.addWidget(self.state)
+        self.dispatch_readiness=QLabel('等待方案'); self.dispatch_readiness.setObjectName('dispatchReadiness'); self.dispatch_readiness.setFixedHeight(26); status_row.addWidget(self.dispatch_readiness)
+        status_row.addStretch(1); layout.addLayout(status_row)
         self.pending_lock_banner=QWidget(); self.pending_lock_banner.setObjectName('pendingLockBanner')
         self.pending_lock_banner.setStyleSheet('QWidget#pendingLockBanner { border: 1px solid #c79b3b; background: #fff5d9; }')
         lock_layout=QHBoxLayout(self.pending_lock_banner); lock_layout.setContentsMargins(8,5,8,5)
@@ -1409,7 +1414,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.pending_lock_banner.hide(); layout.addWidget(self.pending_lock_banner)
         split=QSplitter(); self.split=split; layout.addWidget(split,1); self.setCentralWidget(base)
         left=QWidget(); lv=QVBoxLayout(left); lv.addWidget(QLabel('浏览职业')); self.class_box=QComboBox(); self.class_box.addItem('自动','自动'); self.class_box.addItem('全部','全部')
-        for key in CLASSES.values(): self.class_box.addItem(key,key)
+        for key in CLASSES.values(): self.class_box.addItem(class_label(key),key)
         self.class_box.currentIndexChanged.connect(self.change_class); lv.addWidget(self.class_box)
         lv.addWidget(QLabel('方案')); self.plan_model=QStandardItemModel(self); self.plan_tree=QTreeView(); self.plan_tree.setModel(self.plan_model); self.plan_tree.setHeaderHidden(True); self.plan_tree.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         # 方案树是平铺列表（所有方案都挂在根下、无子层级）：取消默认 20px 缩进与展开箭头占位，
@@ -1438,23 +1443,26 @@ class Workbench(ProjectTransferActions,QMainWindow):
         for sequence,callback in (('Ctrl+D',self.copy_row),('Delete',self.delete_row)):
             shortcut=QShortcut(QKeySequence(sequence),self.rows); shortcut.setContext(Qt.ShortcutContext.WidgetShortcut); shortcut.activated.connect(callback); self.shortcuts.append(shortcut)
         def _justified_bar(label,specs):
-            """两端对齐工具条：标签固定宽，按钮按文字宽度比例拉伸填满整行，行尾不留白。
+            """两端对齐工具条：标签固定宽，按钮拉伸填满整行，行尾不留白。
 
             显示文案精简，完整语义进 tooltip（危险按钮仍用红色描边）；
-            stretch 取文字像素宽，长按钮分到更多宽度、短按钮更窄，首末贴边。
+            stretch = 固定基线 + 文字像素宽：基线稀释长短文案的宽度差，
+            同一行按钮宽度更和谐（长按钮略宽、短按钮不显局促），首末贴边。
             """
             bar=QHBoxLayout(); bar.setSpacing(SPACE_XS); bar.setContentsMargins(0,0,0,0)
             if label:
                 tag=QLabel(label); tag.setObjectName('muted'); tag.setFixedWidth(34)
                 tag.setAlignment(Qt.AlignmentFlag.AlignVCenter); bar.addWidget(tag)
             metrics=self.fontMetrics()
+            base_weight=140
             for display,full,callback,style in specs:
                 button=QPushButton(display); button.clicked.connect(callback)
                 button.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed)
+                button.setMinimumWidth(button.minimumSizeHint().width())
                 button.setToolTip(full)
                 button.setProperty('zone','middle')
                 if style: button.setObjectName(style)
-                bar.addWidget(button,max(1,metrics.horizontalAdvance(display)))
+                bar.addWidget(button,base_weight+max(1,metrics.horizontalAdvance(display)))
             return bar
         # 方案 / 技能各一行：文案精简，完整语义进 tooltip。
         mv.addLayout(_justified_bar('方案',(
@@ -1619,11 +1627,11 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.settings.setValue(f'view/{token}/scene',scene)
         self.settings.sync()
     def _identity_summary(self):
-        live='未知' if self.current_class is None else self.current_class
-        historical='无' if self.historical_class is None else self.historical_class
+        live='未知' if self.current_class is None else class_label(self.current_class)
+        historical='无' if self.historical_class is None else class_label(self.historical_class)
         browsing=('自动跟随 '+live if self.browse=='自动' and self.current_class else
                   '显示历史职业 '+historical+'（实时身份未知）' if self.browse=='自动' and self.historical_class else
-                  '自动（实时身份未知）' if self.browse=='自动' else str(self.browse))
+                  '自动（实时身份未知）' if self.browse=='自动' else class_label(self.browse))
         character='未提供'  # Format 10 当前不包含角色身份令牌。
         draft='未保存' if self.workspace.dirty else '已保存'
         return f' · 角色身份 {character} · 实时职业 {live} · 历史职业 {historical} · 浏览 {browsing} · 草稿 {draft}'
@@ -3527,7 +3535,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
     def start_observation(self):
         if self.observer is None: return
         self.observer.start(); self.observation_status='CONNECTING'; self.observation_reason='等待 Format 10 观察'
-        self.observe_action.setText('停止 Format 10 观察'); self.state.setText('等待 Format 10 观察'); self.sync_hud()
+        self.observe_action.setText('停止 Format 10 观察'); self._set_state_text('等待观察'); self.sync_hud()
     def stop_observation(self):
         if self.observer is None: return
         self.stop_maintenance('AP 观察停止')
@@ -3541,7 +3549,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         while not self.observer.events.empty():
             try: self.observer.events.get_nowait()
             except queue.Empty: break
-        self.observe_action.setText('启动 Format 10 观察'); self.state.setText('观察已停止'+self._identity_summary())
+        self.observe_action.setText('启动 Format 10 观察'); self._set_state_text('观察已停止'+self._identity_summary())
         self.observation_status='DISCONNECTED'; self.observation_reason='观察已停止'; self.sync_hud()
         if self.browse=='自动' and previous_live: self.refresh_plans(preserve=False)
         self.update_strategy_preview()
@@ -5196,11 +5204,29 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if isinstance(configured,dict): visit(configured.get('rows'))
         self._internal_cd_watchlist_cache[class_token]=frozenset(tracked)
         return tracked
+    def _set_compact_status(self,label,brief,full,limit):
+        """单行状态胶囊：显示精简文案，超宽省略，完整信息保留在 tooltip。"""
+        label.setToolTip(full)
+        shown=self.fontMetrics().elidedText(brief,Qt.TextElideMode.ElideRight,limit)
+        if shown!=label.text(): label.setText(shown)
+
+    @staticmethod
+    def _brief_state_text(text):
+        """观察状态精简：状态码 + 首段原因，身份等长明细留在 tooltip。"""
+        parts=[p.strip() for p in str(text).split(' · ') if p.strip()]
+        brief=parts[0] if parts else '等待'
+        if len(parts)>1:
+            reason=parts[1].split('；')[0].strip()
+            if (reason and reason not in brief
+                    and not reason.startswith(('角色身份','实时职业','历史职业','浏览','草稿'))):
+                brief+=' · '+reason
+        return brief
+
     def _set_state_text(self,text):
         """状态文本脏检查：内容不变不重复 setText/setToolTip，避免每帧无谓重绘。"""
         if text==getattr(self,'_last_state_text',None):return
         self._last_state_text=text
-        self.state.setText(text); self.state.setToolTip(text)
+        self._set_compact_status(self.state,self._brief_state_text(text),text,300)
 
     def _update_observation_issue(self,status,reason):
         """观察失效分层记账：等待／短暂失效不入库；持续失效与堆栈故障才记 WARNING/ERROR。

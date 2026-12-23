@@ -2,6 +2,16 @@
 from pathlib import Path
 
 CLASSES={1:'WARRIOR',2:'PALADIN',3:'HUNTER',4:'ROGUE',5:'PRIEST',6:'DEATHKNIGHT',7:'SHAMAN',8:'MAGE',9:'WARLOCK',10:'MONK',11:'DRUID',12:'DEMONHUNTER',13:'EVOKER'}
+CLASS_LABELS={'WARRIOR':'战士','PALADIN':'圣骑士','HUNTER':'猎人','ROGUE':'潜行者','PRIEST':'牧师',
+              'DEATHKNIGHT':'死亡骑士','SHAMAN':'萨满祭司','MAGE':'法师','WARLOCK':'术士',
+              'MONK':'武僧','DRUID':'德鲁伊','DEMONHUNTER':'恶魔猎手','EVOKER':'唤魔师'}
+
+def class_label(token):
+    """UI 显示用中文职业名；未知或特殊值原样返回，不影响存储 token。"""
+    if isinstance(token,str):
+        if token.endswith(':base'): token=token[:-5]
+        return CLASS_LABELS.get(token,token)
+    return token
 
 def public_class(status, fields):
     value=fields.get('职业') if status in ('VALID','OBSERVING') and isinstance(fields,dict) else None
