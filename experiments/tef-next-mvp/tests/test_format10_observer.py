@@ -387,13 +387,13 @@ def test_arcane_unknown_quality_keeps_existing_window_null_semantics():
 def test_arcane_diagnostic_code_and_native_button_count_are_decoded_from_public_bytes():
     """零基 2231 的奥冲诊断码与零基 2232 的原生按钮数在观察字段中可读。"""
     payload=bytearray(CELLS); payload[18:28]=bytes((8,60,1,0,0,0,255,255,0,161))
-    payload[2231]=8  # NO_400574
+    payload[2231]=8  # NO_400573
     payload[2232]=10  # 已创建 10 个原生阈值按钮
     obs=Format10Observer()
     obs.read(encode_frame(payload,1,1,1,mode=1,size=1),1,1)
     _,_,fields=obs.read(encode_frame(payload,1,2,1,mode=1,size=1),1,1.1)
     assert fields['奥冲观察']['诊断码']==8
-    assert fields['奥冲观察']['诊断']=='NO_400574'
+    assert fields['奥冲观察']['诊断']=='NO_400573'
     assert fields['奥冲观察']['按钮数']==10
     payload[2231]=0
     _,_,fields=obs.read(encode_frame(payload,1,3,1,mode=1,size=1),1,1.2)

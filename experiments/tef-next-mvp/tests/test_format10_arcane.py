@@ -48,7 +48,7 @@ def test_arcane_cdm_threshold_bars_use_linked_aura_applications():
      function issecretvalue() return false end; function InCombatLockdown() return false end
      C_AddOns={LoadAddOn=function() return true end}; AuraContainerSortMethod={ExpirationOnly=1}; AuraContainerSortDirection={Reverse=1}
      Enum={StatusBarFillStyle={StandardNoRangeFill=1}}
-     C_CooldownViewer={GetCooldownViewerCooldownInfo=function() return {spellID=400574} end}
+     C_CooldownViewer={GetCooldownViewerCooldownInfo=function() return {spellID=400573} end}
      BuffIconCooldownViewer={GetChildren=function() return {cooldownID=123,auraDataCached={applications=2}} end}
      function object() local f={}; function f:SetAllPoints() end; function f:EnableMouse() end; function f:Show() end; function f:Hide() end
       function f:ClearAllPoints() end; function f:SetPoint() end; function f:SetSize() end; function f:SetColorTexture() end
@@ -79,7 +79,7 @@ def _runtime(children_lua, fail_loads=0):
      end}
      AuraContainerSortMethod={ExpirationOnly=1}; AuraContainerSortDirection={Reverse=1}
      Enum={StatusBarFillStyle={StandardNoRangeFill=1}}
-     C_CooldownViewer={GetCooldownViewerCooldownInfo=function() return {spellID=400574} end}
+     C_CooldownViewer={GetCooldownViewerCooldownInfo=function() return {spellID=400573} end}
      function object() local f={}; function f:SetAllPoints() end; function f:EnableMouse() end; function f:Show() end; function f:Hide() end
       function f:ClearAllPoints() end; function f:SetPoint() end; function f:SetSize() end; function f:SetColorTexture() end
       function f:SetUnit() end; function f:SetEnabled() end; function f:UpdateAllAuras() end; function f:SetStatusBarTexture() end
@@ -113,7 +113,7 @@ def test_prepare_failure_retries_out_of_combat_instead_of_locking_forever():
     assert lua.globals().hits>=4
 
 
-def test_multiple_400574_children_pick_readable_applications():
+def test_multiple_400573_children_pick_readable_applications():
     lua=_runtime('{cooldownID=123}, {cooldownID=124,auraDataCached={applications=3}}')
     lua.execute('lab.Format10Arcane.layout(object(),3,true); lab.Format10Arcane.update(0.05)')
     assert lua.globals().hits==4
@@ -129,7 +129,7 @@ def test_unreadable_applications_reports_error_and_keeps_cells_unknown():
     assert lua.globals().diag==9
 
 
-def test_empty_aura_cache_does_not_shadow_readable_400574_child():
+def test_empty_aura_cache_does_not_shadow_readable_400573_child():
     lua=_runtime('{cooldownID=123,auraDataCached={}}, {cooldownID=124,auraDataCached={applications=3}}')
     lua.execute('lab.Format10Arcane.layout(object(),3,true); lab.Format10Arcane.update(0.05)')
     assert lua.globals().hits==4
@@ -144,11 +144,39 @@ def test_child_without_aura_cache_is_rejected_cleanly():
     assert lua.globals().diag==12
 
 
-def test_missing_400574_reports_error():
+def test_missing_400573_reports_error():
     lua=_runtime('{}')
     lua.execute('lab.Format10Arcane.layout(object(),3,true); lab.Format10Arcane.update(0.05)')
     assert lua.globals().hits==0
-    assert lua.eval('lab.Format10Arcane.last_error')=='NO_400574'
+    assert lua.eval('lab.Format10Arcane.last_error')=='NO_400573'
+
+
+def test_legacy_400574_cdm_child_still_accepted():
+    """历史客户端 CDM 目录 spellID=400574 仍可作为兜底身份被接受。"""
+    lua = lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute('''
+     lab={}; hits=0
+     function issecretvalue() return false end; function InCombatLockdown() return false end
+     C_AddOns={LoadAddOn=function() return true end}
+     AuraContainerSortMethod={ExpirationOnly=1}; AuraContainerSortDirection={Reverse=1}
+     Enum={StatusBarFillStyle={StandardNoRangeFill=1}}
+     C_CooldownViewer={GetCooldownViewerCooldownInfo=function() return {spellID=400574} end}
+     BuffIconCooldownViewer={GetChildren=function() return {cooldownID=123,auraDataCached={applications=4}} end}
+     function object() local f={}; function f:SetAllPoints() end; function f:EnableMouse() end; function f:Show() end; function f:Hide() end
+      function f:ClearAllPoints() end; function f:SetPoint() end; function f:SetSize() end; function f:SetColorTexture() end
+      function f:SetUnit() end; function f:SetEnabled() end; function f:UpdateAllAuras() end; function f:SetStatusBarTexture() end
+      function f:SetAuraSlotEnabled() end
+      function f:SetStatusBarColor() end; function f:SetMinMaxValues() end; function f:SetFillStyle() end
+      function f:SetValue(v) self.value=v; hits=hits+1 end; function f:SetApplicationBar() end
+      function f:GetIcon() return nil end; function f:CreateTexture() return object() end
+      function f:AddAuraSlot(n,filter,opts) opts.initializeFrame(object()) end; return f end
+     function CreateFrame() return object() end
+    ''')
+    source = Path(__file__).resolve().parents[1] / 'format10_lab' / 'Format10Arcane.lua'
+    lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)', source.read_text(encoding='utf-8'))
+    lua.execute('lab.Format10Arcane.layout(object(),3,true); lab.Format10Arcane.update(0.05)')
+    assert lua.globals().hits == 4
+    assert lua.eval('lab.Format10Arcane.last_error') is None
 
 
 def test_diagnostic_code_publishes_latest_channel_failure():
@@ -157,7 +185,7 @@ def test_diagnostic_code_publishes_latest_channel_failure():
     lua.execute('lab.Format10Arcane.layout(object(),3,true); lab.Format10Arcane.update(0.05); local p={}; lab.Format10Arcane.write(p); diag=p[2232]')
     assert lua.globals().diag==3  # PREPARE_NO_CONTAINER
     lua.execute('combat=false; for i=1,40 do lab.Format10Arcane.update(0.05) end; local p={}; lab.Format10Arcane.write(p); diag=p[2232]')
-    assert lua.globals().diag==8  # NO_400574
+    assert lua.globals().diag==8  # NO_400573
     lua.execute('BuffIconCooldownViewer={GetChildren=function() return {cooldownID=123,auraDataCached={applications=2}} end}; lab.Format10Arcane.update(0.25); local p={}; lab.Format10Arcane.write(p); diag=p[2232]')
     assert lua.globals().diag==0  # OK
 

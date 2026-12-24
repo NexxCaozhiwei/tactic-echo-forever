@@ -1,5 +1,13 @@
 # TEF Next／TEK Next 当前状态
 
+## 2026-12-24 奥冲 CDM 身份变化定位（400574→400573）与原链路恢复验证
+
+按 `VERIFIED_AURA_PIPELINE.md` 复刻 CDM 四格链路到临时插件：初版按历史 `400574` 匹配报 `NO_400574(scanned=22)`；`/tefdye list` 显示奥冲 CDM 条目为 `cdmID=199342 spellID=400573`，即客户端 CDM 目录身份由 400574 变为 400573（与光环 ID 一致）。切到 400573 后，4 层奥冲下四格全部亮绿，状态 `400573 applications=SECRET secret=true|OK`，Secret 值原样交 `StatusBar:SetValue` 由原生控件染色。12-22 起退化根因确认为 CDM 身份变化，已更新 `Format10Arcane.lua`（CDM 匹配 400573 并兼容历史 400574，诊断码 8 改为 `NO_400573`）、`format10_observer.py` 与测试，部署游戏端并重建单文件工作台；待游戏内 `/reload` 后做奥冲条件派发实机复测，本次修改不自动授予派发资格。详见[实测报告](奥冲四组四层原生染色对照实测_2026-12-24.md)。
+
+## 2026-12-24 奥冲四组×四层原生染色对照实测（原生路线判定不可用）
+
+临时人工观察插件 `arcane_dye_probe`（不接 TEK QT、不写 Format 10 payload）对 `400573`／`400574` × `HELPFUL`／`HARMFUL` 四组、每组 1～4 层同轮染色，并以 `400589 HELPFUL` 作阳性对照。4 层奥冲在身时 `/tefdye` 为 `ready=true buttons=20 error=nil`，`/tefdye aura` 为 `400573:PRESENT applications=4 secret=false`、`400574:NIL`、`400589:PRESENT applications=0 secret=false`，`/tefdye scan 400500 400700` 仅命中 400573 与 400589。面板前四行按钮全不渲染，仅阳性对照行显示 4 格且未亮绿条。判定：原生 `AuraContainer.includeSpellIDs` 对 400573 两向过滤均不匹配，原生 C 染色对奥冲不可用；当前客户端公开光环 API 可读出层数 4，跨场景稳定性待验证，不得据此直接接入派发或放宽 NULL 语义。报告见[奥冲四组四层原生染色对照实测](奥冲四组四层原生染色对照实测_2026-12-24.md)。
+
 ## 2026-12-23 奥冲层数原生染色交接（已提交同步，下一步四组对照待实施）
 
 路线 1（原生 C 染色）已部署 `HELPFUL 400573`（1777–1781）与 `HARMFUL 400573`（1782–1786）同轮对照，按钮数=10。实机结论：原生染色机制在战斗中正常（同会话 `400589 HELPFUL` 163 帧中 85 帧 True、`12536 HELPFUL` 10 帧 True），但 `400573` 两组十格战斗内 227 帧全 False，公开 API 全 `16 PUB_NIL`，CDM 四格全 `None`；四次战斗→脱战切换首帧 CDM 稳定解出 4 层，证明战斗中确有层数。已排除像素解码、槽位启用与 HELPFUL／HARMFUL 方向；未排除 `AuraContainer` 的 `includeSpellIDs` 认 `400574` 而非 `400573`（历史上 400574 绑容器时未补启用，不构成有效对照）。下一步做 `400573`／`400574` × `HELPFUL`／`HARMFUL` 四组同轮对照；若全灭则回 CDM 400574 条目本身或按 `UNKNOWN` 处理，不放宽 NULL 语义。游戏端 SHA-256 `401d41b8...`／`d3aa5c0c...`，固定路径 EXE `2676d9bd...`（`build_info.json` commit 仍为构建时 HEAD `daba6e9`）。交接文档、证据表、回退与边界见[奥冲层数原生染色交接](奥冲层数原生染色交接_2026-12-23.md)。

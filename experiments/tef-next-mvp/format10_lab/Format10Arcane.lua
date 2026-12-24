@@ -2,7 +2,7 @@ local _,lab=...
 local M={}; lab.Format10Arcane=M; _G.TEF10_ARCANE=M -- 游戏内排障句柄：/run print(TEF10_ARCANE.last_error)
 M.last_error=nil
 local ERRORS={OK=0,NO_HOST=1,PREPARE_NO_LOADER=2,PREPARE_NO_CONTAINER=3,PREPARE_NO_REFRESH=4,
- PREPARE_OTHER=5,NO_VIEWER=6,NO_CHILDREN=7,NO_400574=8,UNKNOWN_APPLICATIONS=9,WAIT_RETRY=10,
+ PREPARE_OTHER=5,NO_VIEWER=6,NO_CHILDREN=7,NO_400573=8,UNKNOWN_APPLICATIONS=9,WAIT_RETRY=10,
  SETVALUE_FAILED=11,NO_AURA_CACHE=12,FORBIDDEN_AURA_CACHE=13,CACHE_NOT_ACCESSIBLE=14,OTHER=15,
  PUB_NIL=16,PUB_ERR=17,PUB_APPLICATIONS_UNKNOWN=18,PUB_SETVALUE_FAILED=19}
 M.error_code=ERRORS.NO_HOST
@@ -114,7 +114,7 @@ function M.update(dt)
   if secret or type(value)=="number" then return value end
   return nil
  end
- -- 1) 优先直接查询玩家光环：CDM 中 400574 图标不显示时，不再依赖 auraDataCached 缓存。
+ -- 1) 优先直接查询玩家光环：CDM 条目身份变化时，不再依赖 auraDataCached 缓存。
  local auraGet=C_UnitAuras and C_UnitAuras.GetPlayerAuraBySpellID
  if type(auraGet)=="function" then
   pub_attempted=true
@@ -150,14 +150,16 @@ function M.update(dt)
    local ok,children=pcall(function() return {viewer:GetChildren()} end)
    if not ok then reason='NO_CHILDREN'
    else
-    -- 多个 400574 子项时只接受 applications 真正可读的那一项。
+    -- 2026-12-24 实机确认当前客户端 CDM 目录 spellID 为 400573（cdmID 199342），
+    -- 历史客户端为 400574；两者均接受，匹配后只取 applications 可读的子项。
     for i=1,math.min(#children,200) do
      local child=children[i]; local got,id=pcall(function() return child.cooldownID end); id=got and public(id,"number")
      if id then
       local good,raw=pcall(getInfo,id); local info=good and public(raw,"table")
       if info then
        local success,spell=pcall(function() return info.spellID end)
-       if success and public(spell,"number")==400574 then
+       local sid=success and public(spell,"number") or nil
+       if sid==400573 or sid==400574 then
         local got_cache,cache=pcall(function() return child.auraDataCached end)
         if not got_cache then
          if not reason then reason='CACHE_NOT_ACCESSIBLE'; detail='AURA_CACHE:'..tostring(cache) end
@@ -185,7 +187,7 @@ function M.update(dt)
   reason=pub_reason or reason
  end
  if value==nil then
-  local key=reason or 'NO_400574'
+  local key=reason or 'NO_400573'
   M.last_error=key
   M.last_detail=detail
   M.error_code=ERRORS[key] or ERRORS.OTHER
