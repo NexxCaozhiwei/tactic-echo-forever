@@ -8,7 +8,7 @@ np = pytest.importorskip("numpy", reason="WGC像素测试依赖独立构建环�
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tek_next"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tek_lab"))
 from wgc_matrix_capture import WgcCaptureError, WgcFrameTimeout, WgcMatrixCapture
-from layout import MATRIX_X, MATRIX_Y, FORMAT10_CELL
+from layout import FORMAT10_X, FORMAT10_Y, FORMAT10_CELL
 
 
 class FakeControl:
@@ -107,7 +107,7 @@ def test_format10_observer_passes_wgc_window_frames_to_the_existing_decoder(monk
     observer.stop_event = StopAfterOneFrame()
     observer.run_format10()
     assert capture.target_hwnd == 77
-    assert capture.called[0][0] == (MATRIX_X, MATRIX_Y, MATRIX_X + 160*FORMAT10_CELL, MATRIX_Y + 16*FORMAT10_CELL)
+    assert capture.called[0][0] == (FORMAT10_X, FORMAT10_Y, FORMAT10_X + 160*FORMAT10_CELL, FORMAT10_Y + 16*FORMAT10_CELL)
     assert capture.closed
     target=next(values for event,values in observer.log.events if event=='capture_target')
     assert target['target']['hwnd']==77 and target['target']['pid']==88

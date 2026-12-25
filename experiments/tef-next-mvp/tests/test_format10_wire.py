@@ -3,15 +3,15 @@ from pathlib import Path
 import pytest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tek_lab'))
 from format10_wire import CELLS, WIDTH, HEIGHT, VISUAL_INDICES, PUBLIC_INDICES, encode_frame, decode_frame
-from format10_palette import base_color
+from format10_palette import base_color, VISUAL
 
 def test_frame_roundtrip_and_vision_not_public():
     payload=bytes(i%256 for i in range(CELLS))
-    img=encode_frame(payload,123,456,7,visual={167:(72,182,85)},size=1)
+    img=encode_frame(payload,123,456,7,visual={167:VISUAL['matched']},size=1)
     frame=decode_frame(img,1)
     assert (frame.session,frame.sequence,frame.revision,frame.mode)==(123,456,7,1)
     assert frame.public[200]==payload[200] and frame.public[167]==0
-    assert dict(frame.visual)[167]==(72,182,85)
+    assert dict(frame.visual)[167]==VISUAL['matched']
     assert len(PUBLIC_INDICES)+len(VISUAL_INDICES)+4==CELLS
 
 def test_public_corruption_and_wrong_geometry_fail_closed():

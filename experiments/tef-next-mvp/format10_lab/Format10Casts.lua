@@ -1,7 +1,8 @@
 local _,lab=...
 local M={}; lab.Format10Casts=M
 local host,cells,bars,size=nil,{},{},0
-local palette={unknown={121,147,119},yes={72,182,85},no={188,204,76},channel={68,125,91}}
+local V=lab.Format10Codec.VISUAL
+local palette={unknown=V.unknown,yes=V.matched,no=V.unmatched,channel=V.channel}
 local thresholds={0.1,0.2,0.3,0.5,1,1.5,2,2.5,3,4,4.0001}
 local eventState,eventInterrupt,eventTime,targetKind,targetSince=nil,nil,nil,nil,nil
 local function pos(item,index)
@@ -32,7 +33,7 @@ function M.layout(parent,cell,live)
    for n=1,group[2] do
     local index=group[1]+n-1
     local ok,b=pcall(function()
-     local bar=CreateFrame("StatusBar",nil,host); bar:SetStatusBarTexture("Interface/Buttons/WHITE8X8"); bar:SetStatusBarColor(72/255,182/255,85/255,1)
+     local bar=CreateFrame("StatusBar",nil,host); bar:SetStatusBarTexture("Interface/Buttons/WHITE8X8"); bar:SetStatusBarColor(V.matched[1]/255,V.matched[2]/255,V.matched[3]/255,1)
      local t=group[3] and thresholds[n] or n*0.2
      bar:SetMinMaxValues(math.max(0,t-0.01),t+0.01); bar:Hide(); return bar
     end)
@@ -92,7 +93,7 @@ function M.update()
    local info={pcall(fn,"target")}; local value=info[effective==1 and 9 or 8]
    if info[1] then pcall(function()
     local secret=issecretvalue(value); if type(secret)~="boolean" or (not secret and type(value)~="boolean") then error("INTERRUPT_UNKNOWN") end
-    local c=C_CurveUtil.EvaluateColorFromBoolean(value,CreateColor(188/255,204/255,76/255,1),CreateColor(72/255,182/255,85/255,1)); cells[1602]:SetColorTexture(c:GetRGBA())
+    local c=C_CurveUtil.EvaluateColorFromBoolean(value,CreateColor(V.unmatched[1]/255,V.unmatched[2]/255,V.unmatched[3]/255,1),CreateColor(V.matched[1]/255,V.matched[2]/255,V.matched[3]/255,1)); cells[1602]:SetColorTexture(c:GetRGBA())
    end) end
   end
   local good,t=pcall(GetTime); local now=good and safe(t,"number")

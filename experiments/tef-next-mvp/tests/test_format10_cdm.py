@@ -1,3 +1,4 @@
+from format10_lua_env import ensure_codec
 from pathlib import Path
 import sys
 import pytest
@@ -37,6 +38,7 @@ def test_character_configuration_and_public_cdm_identity():
     ''')
     root=Path(__file__).resolve().parents[1]/'format10_lab'
     for name in ('Config.lua','ObservationValidator.lua','ProfileManager.lua','ObservationManager.lua','CharacterProfile.lua','ActiveObservationPlan.lua','Format10CDM.lua'):
+        ensure_codec(lua)
         lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',(root/name).read_text(encoding='utf-8'))
     lua.execute('lab.Format10CDM.layout(object(),3,true); lab.Format10CDM.command("add 0 123 10157"); payload={}; lab.Format10CDM.write(payload,0.05)')
     p=lua.globals().payload
@@ -87,6 +89,7 @@ def test_independent_cdm_uses_decoder_palette_and_colors_hidden_secret_child(gam
     ''')
     root=Path(__file__).resolve().parents[1]/'format10_lab'
     for name in ('Config.lua','ObservationValidator.lua','ProfileManager.lua','ObservationManager.lua','CharacterProfile.lua','ActiveObservationPlan.lua','Format10CDM.lua'):
+        ensure_codec(lua)
         lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',(root/name).read_text(encoding='utf-8'))
     lua.execute('''
       lab.Format10CDM.layout(object(),3,true)
@@ -143,6 +146,7 @@ def cdm_catalog_runtime():
       }
     ''')
     source=Path(__file__).resolve().parents[1]/'format10_lab'/'CDMCatalog.lua'
+    ensure_codec(lua)
     lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',source.read_text(encoding='utf-8'))
     return lua
 

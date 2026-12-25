@@ -1,6 +1,10 @@
+from format10_lua_env import ensure_codec
 from pathlib import Path
+import sys
 import pytest
 lupa=pytest.importorskip('lupa.lua51')
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tek_lab'))
+from format10_palette import VISUAL
 
 def test_action_visuals_and_public_readiness_are_distinct():
     lua=lupa.LuaRuntime(unpack_returned_tuples=True)
@@ -18,16 +22,17 @@ def test_action_visuals_and_public_readiness_are_distinct():
       function CreateFrame() return object() end
     ''')
     source=Path(__file__).resolve().parents[1]/'format10_lab'/'Format10Actions.lua'
+    ensure_codec(lua)
     lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',source.read_text(encoding='utf-8'))
     lua.execute('lab.Format10Actions.layout(object(),3,true); lab.Format10Actions.update(0.05); local p={}; lab.Format10Actions.write(p); written=p[2127]; marker=p[2223]; version=p[2224]; available=p[2225]')
     colors=lua.globals().textures
-    assert round(colors[1]['color'][1]*255)==72
-    assert round(colors[2]['color'][1]*255)==72 and round(colors[3]['color'][1]*255)==72
-    assert round(colors[4]['color'][1]*255)==188
+    assert round(colors[1]['color'][1]*255)==VISUAL['matched'][0]
+    assert round(colors[2]['color'][1]*255)==VISUAL['matched'][0] and round(colors[3]['color'][1]*255)==VISUAL['matched'][0]
+    assert round(colors[4]['color'][1]*255)==VISUAL['unmatched'][0]
     assert lua.globals().written==101
     assert (lua.globals().marker,lua.globals().version,lua.globals().available)==(217,1,1)
     lua.execute('lab.Format10Actions.resetTarget()')
-    assert round(colors[4]['color'][1]*255)==121
+    assert round(colors[4]['color'][1]*255)==VISUAL['unknown'][0]
     lua.execute('for i=1,3 do lab.Format10Actions.update(0.2) end; local q={}; lab.Format10Actions.write(q); stale=q[2127]')
     assert lua.globals().stale==0
 
@@ -55,6 +60,7 @@ def test_auto_attack_v2_encodes_shoot_and_auto_shot_states():
       function CreateFrame() return object() end
     ''')
     source=Path(__file__).resolve().parents[1]/'format10_lab'/'Format10Actions.lua'
+    ensure_codec(lua)
     lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',source.read_text(encoding='utf-8'))
     lua.execute('lab.Format10Actions.layout(object(),3,true); lab.Format10Actions.update(0.05); local p={}; lab.Format10Actions.write(p); marker=p[2226]; version=p[2227]; attack=p[2228]; shoot=p[2229]; autoshot=p[2230]')
     g=lua.globals()

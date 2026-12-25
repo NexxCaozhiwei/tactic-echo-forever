@@ -1,3 +1,4 @@
+from format10_lua_env import ensure_codec
 from pathlib import Path
 import pytest
 lupa=pytest.importorskip('lupa.lua51')
@@ -19,6 +20,7 @@ def test_casts_use_declared_slots_and_clear_on_target_change():
      function CreateFrame() return object() end
     ''')
     source=Path(__file__).resolve().parents[1]/'format10_lab'/'Format10Casts.lua'
+    ensure_codec(lua)
     lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',source.read_text(encoding='utf-8'))
     lua.execute('lab.Format10Casts.layout(object(),3,true); lab.Format10Casts.update(); lab.Format10Casts.event("PLAYER_TARGET_CHANGED")')
     assert lua.globals().count==90

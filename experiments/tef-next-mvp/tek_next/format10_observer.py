@@ -1,7 +1,7 @@
 """Format 10 只读字段识别；不能授权输入。"""
 from format10_wire import decode_frame
 from format10_freshness import FrameFreshness
-from format10_palette import VISUAL, CDM_VISUAL, GAMMAS, display_color, TOLERANCE, base_color
+from format10_palette import VISUAL, CDM_VISUAL, GAMMAS, display_color, TOLERANCE, RESOURCE_BANDS
 from environment_state import EnvironmentState
 
 # 零基 2231（Lua 一基 2232）：Format10Arcane 通道失败原因公开码。
@@ -37,8 +37,10 @@ def time_range(visual,start,thresholds):
     return (thresholds[count-1] if count else 0, thresholds[count] if count<len(thresholds) else None)
 
 def resource_band(pixel,count):
+    colors=RESOURCE_BANDS.get(count)
+    if colors is None: return None
     matches={i for i in range(count) for gamma in GAMMAS
-             if max(abs(a-b) for a,b in zip(pixel,display_color(base_color(i*16),gamma)))<=TOLERANCE}
+             if max(abs(a-b) for a,b in zip(pixel,display_color(colors[i],gamma)))<=TOLERANCE}
     return next(iter(matches)) if len(matches)==1 else None
 
 def runtime_controls(payload):

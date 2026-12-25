@@ -385,7 +385,7 @@ local function refreshWorkspacePage(force)
   lines[#lines+1]=""
   lines[#lines+1]="观察配置："..profileCounts()
   lines[#lines+1]="数据来源：Format10PublicState.collect()；接口失败、受限值及未知均保持“未知”。"
-  lines[#lines+1]="运行许可、AP信号和门禁可在本设置窗口的“运行”页管理；游戏内 HUD 提供快速启停。"
+  lines[#lines+1]="运行许可、AP信号和门禁可在本设置窗口的“运行”页管理；AP 信号框 Ctrl+左键启停、Ctrl+右键打开本设置窗口。"
  elseif activePage=="basic" then
   local alive,combat,moving=stateBoolean(values,3),stateBoolean(values,4),stateBoolean(values,5)
   local targetExists,hostile,targetAlive=stateBoolean(values,6),stateBoolean(values,7),stateBoolean(values,8)
@@ -408,7 +408,7 @@ local function refreshWorkspacePage(force)
   lines[#lines+1]="未知编码为 255；未配置、接口不可用或受限值均保持未知。"
  elseif activePage=="controls" then
   lines={
-   "下方统一设置运行许可、AP信号、模式、门禁和快捷键。游戏内 HUD 提供快速启停。",
+   "下方统一设置运行许可、AP信号、模式、门禁和快捷键。AP 信号框 Ctrl+左键启停、Ctrl+右键打开本设置页。",
    "门禁放行不代表 AP 有效、策略满足或按键已发送；TEK 仍会执行自己的保护复核。",
   }
  elseif activePage=="assets" then

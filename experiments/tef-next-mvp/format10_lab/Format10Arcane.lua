@@ -1,4 +1,5 @@
 local _,lab=...
+local V=lab.Format10Codec.VISUAL
 local M={}; lab.Format10Arcane=M; _G.TEF10_ARCANE=M -- 游戏内排障句柄：/run print(TEF10_ARCANE.last_error)
 M.last_error=nil
 local ERRORS={OK=0,NO_HOST=1,PREPARE_NO_LOADER=2,PREPARE_NO_CONTAINER=3,PREPARE_NO_REFRESH=4,
@@ -13,7 +14,7 @@ local function position(item,index)
  item:ClearAllPoints(); item:SetPoint("TOPLEFT",host,"TOPLEFT",(index%160)*cell,-math.floor(index/160)*cell); item:SetSize(cell,cell)
 end
 local function paint(t,value)
- local c=value==true and {72,182,85} or value==false and {188,204,76} or {121,147,119}
+ local c=value==true and V.matched or value==false and V.unmatched or V.unknown
  t:SetColorTexture(c[1]/255,c[2]/255,c[3]/255,1)
 end
 local function public(v,kind)
@@ -62,11 +63,11 @@ local function prepare()
      buttons[index]=button; button:EnableMouse(false); position(button,1776+index)
      local icon=button:GetIcon(); if icon then icon:Hide() end
      local t=button:CreateTexture(nil,"OVERLAY"); t:SetAllPoints(button)
-     if threshold==0 then t:SetColorTexture(72/255,182/255,85/255,1)
+     if threshold==0 then t:SetColorTexture(V.matched[1]/255,V.matched[2]/255,V.matched[3]/255,1)
      else
-      t:SetColorTexture(188/255,204/255,76/255,1)
+      t:SetColorTexture(V.unmatched[1]/255,V.unmatched[2]/255,V.unmatched[3]/255,1)
       local bar=CreateFrame("StatusBar",nil,button); bar:SetAllPoints(button); bar:SetStatusBarTexture("Interface/Buttons/WHITE8X8")
-      bar:SetStatusBarColor(72/255,182/255,85/255,1); bar:SetFillStyle(Enum.StatusBarFillStyle.StandardNoRangeFill)
+      bar:SetStatusBarColor(V.matched[1]/255,V.matched[2]/255,V.matched[3]/255,1); bar:SetFillStyle(Enum.StatusBarFillStyle.StandardNoRangeFill)
       button:SetApplicationBar(bar,{minApplications=threshold,maxApplications=threshold})
      end
     end})
@@ -79,7 +80,7 @@ local function prepare()
   end
   for i=1,4 do
    local b=CreateFrame("StatusBar",nil,host); position(b,1786+i); b:SetStatusBarTexture("Interface/Buttons/WHITE8X8")
-   b:SetStatusBarColor(72/255,182/255,85/255,1); b:SetMinMaxValues(i-1,i); b:Hide(); bars[i]=b
+   b:SetStatusBarColor(V.matched[1]/255,V.matched[2]/255,V.matched[3]/255,1); b:SetMinMaxValues(i-1,i); b:Hide(); bars[i]=b
   end
  end)
  if success then

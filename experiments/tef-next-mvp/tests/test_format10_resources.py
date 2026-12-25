@@ -1,3 +1,4 @@
+from format10_lua_env import ensure_codec
 from pathlib import Path
 import pytest
 lupa=pytest.importorskip('lupa.lua51')
@@ -20,8 +21,9 @@ def test_resources_render_percent_and_clear_missing_target():
      function CreateFrame() return object() end
     ''')
     source=Path(__file__).resolve().parents[1]/'format10_lab'/'Format10Resources.lua'
+    ensure_codec(lua)
     lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',source.read_text(encoding='utf-8'))
     lua.execute('lab.Format10Resources.layout(object(),3,true); lab.Format10Resources.update(0.2)')
     assert lua.globals().textures[4]['color'][1]==pytest.approx(0.2)
     lua.execute('target=false; lab.Format10Resources.resetTarget(); lab.Format10Resources.update(0.2)')
-    assert lua.globals().textures[4]['color'][1]==pytest.approx(121/255)
+    assert lua.globals().textures[4]['color'][1]==pytest.approx(128/255)

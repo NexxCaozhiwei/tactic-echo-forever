@@ -1,15 +1,17 @@
 local _,lab=...
 local M={}; lab.Format10Resources=M
+local V=lab.Format10Codec.VISUAL
+local BANDS=lab.Format10Codec.RESOURCE_BANDS
 local host,textures,cell=nil,{},0
 local indices={1771,1772,1773,1791}
 local five,ten=nil,nil
-local function color(i)
- local v=i*16
- return (50+12*(v%8))/255,(140+12*(math.floor(v/8)%8))/255,(50+20*math.floor(v/64))/255
+local function color(i,count)
+ local c=BANDS[count][i+1]
+ return c[1]/255,c[2]/255,c[3]/255
 end
 local function curve(count)
  local c=C_CurveUtil.CreateColorCurve(); c:SetType(Enum.LuaCurveType.Step)
- for i=0,count-1 do local r,g,b=color(i); c:AddPoint(i/count,CreateColor(r,g,b,1)) end
+ for i=0,count-1 do local r,g,b=color(i,count); c:AddPoint(i/count,CreateColor(r,g,b,1)) end
  return c
 end
 local function public(v,kind)
@@ -29,12 +31,12 @@ function M.layout(parent,size,live)
 end
 local elapsed=1
 function M.resetTarget()
- if textures[4] then textures[4]:SetVertexColor(121/255,147/255,119/255,1) end
+ if textures[4] then textures[4]:SetVertexColor(V.unknown[1]/255,V.unknown[2]/255,V.unknown[3]/255,1) end
  elapsed=1
 end
 function M.update(dt)
  elapsed=elapsed+dt; if elapsed<0.2 then return end; elapsed=0
- for _,t in ipairs(textures) do t:SetVertexColor(121/255,147/255,119/255,1) end
+ for _,t in ipairs(textures) do t:SetVertexColor(V.unknown[1]/255,V.unknown[2]/255,V.unknown[3]/255,1) end
  if not five then local ok,c=pcall(curve,5); if ok then five=c end end
  if not ten then local ok,c=pcall(curve,10); if ok then ten=c end end
  local power

@@ -3,7 +3,8 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tek_lab"))
-from layout import MATRIX_X, MATRIX_Y, MATRIX_CELL, COLOR_X, COLOR_Y, COLOR_CELL, COLOR_COLUMNS, apply_fixed_layout
+from layout import (MATRIX_X, MATRIX_Y, MATRIX_CELL, COLOR_X, COLOR_Y, COLOR_CELL, COLOR_COLUMNS,
+                    FORMAT10_X, FORMAT10_Y, FORMAT10_CELL, apply_fixed_layout)
 from test_pixel_geometry import runtime as geometry_runtime
 from test_runtime import runtime
 
@@ -13,6 +14,11 @@ def test_lua_and_python_share_the_same_fixed_contract():
     assert (layout.matrixX,layout.matrixY,layout.matrixCell)==(MATRIX_X,MATRIX_Y,MATRIX_CELL)
     assert (layout.colorX,layout.colorY,layout.colorCell)==(COLOR_X,COLOR_Y,COLOR_CELL)
     assert layout.colorColumns==COLOR_COLUMNS==11
+
+
+def test_format10_origin_is_top_left_and_independent_of_format9():
+    assert (FORMAT10_X, FORMAT10_Y, FORMAT10_CELL) == (20, 20, 1)
+    assert (MATRIX_X, MATRIX_Y, MATRIX_CELL) == (16, 128, 3)
 
 
 def test_old_desktop_arguments_cannot_override_fixed_layout():

@@ -355,37 +355,27 @@ def test_runtime_controls_buttons_and_inputs_use_cold_backdrop():
     lua.execute('''
       assert(lab.RuntimeControls.initialize(TEF10DB))
       lab.RuntimeControls.buildInline(UIParent)
-      lab.RuntimeControls.ensureHUD()
       -- 1. 运行控制页所有按钮/输入框为 BackdropTemplate 且带冷蓝 backdrop。
-      local btn_count=0; local input_count=0
+      local btn_count=0; local input_count=0; local first_button=nil
       for _,w in ipairs(rc_widgets) do
         if w.template=="BackdropTemplate" then
           assert(w.backdrop and w.backdrop.bgFile=="Interface\\\\Buttons\\\\WHITE8X8",
             "backdrop must be WHITE8X8, not red-gold template")
           assert(w.backdropColor and w.backdropColor[1] < w.backdropColor[3],
             "button/input must be cold blue")
-          if w.kind=="Button" then btn_count=btn_count+1 end
+          if w.kind=="Button" then btn_count=btn_count+1; first_button=first_button or w end
           if w.kind=="EditBox" then input_count=input_count+1 end
         end
       end
       assert(btn_count>=10, "expected >=10 cold buttons, got "..btn_count)
       assert(input_count==4, "expected 4 cold inputs, got "..input_count)
-      -- 2. HUD 精简为【启停】【设置】两按钮，且冷蓝绘制。
-      assert(lab.RuntimeControls.hudToggle.value=="启停")
-      assert(lab.RuntimeControls.hudSettings.value=="设置")
-      assert(lab.RuntimeControls.hudNotice==nil, "HUD notice row must be removed")
-      local w,h=lab.RuntimeControls.hud:GetSize()
-      assert(w==116 and h==58, "HUD must be compact 116x58, got "..w.."x"..h)
-      -- 按钮紧贴文字：各 48px、间距 4px、右边缘 106 距 116 边框留 10px。
-      local tb=lab.RuntimeControls.hudToggle; local sb=lab.RuntimeControls.hudSettings
-      assert(tb.width==48 and sb.width==48, "HUD buttons must be 48px wide, got "..tostring(tb.width).."/"..tostring(sb.width))
-      local gap=sb.point[4]-(tb.point[4]+tb.width)
-      assert(gap==4, "HUD button gap must be 4px, got "..tostring(gap))
-      assert(sb.point[4]+sb.width==106, "rightmost HUD button edge must be 106")
-      assert(lab.RuntimeControls.hudToggle.backdropColor[1] < lab.RuntimeControls.hudToggle.backdropColor[3])
+      -- 2. 原独立启停/设置 HUD 已取消，入口并入 AP 信号框。
+      assert(lab.RuntimeControls.hud==nil)
+      assert(lab.RuntimeControls.ensureHUD==nil)
+      assert(lab.RuntimeControls.startFromHUD and lab.RuntimeControls.stopFromHUD)
       -- 3. 复用共享主题色：按钮常规色等于 ObservationPanel.UI.button。
       local ui=lab.ObservationPanel.UI
-      assert(math.abs(lab.RuntimeControls.hudToggle.backdropColor[1]-ui.button[1])<0.001,
+      assert(math.abs(first_button.backdropColor[1]-ui.button[1])<0.001,
         "must reuse shared UITheme.button color")
     ''')
 

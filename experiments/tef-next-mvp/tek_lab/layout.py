@@ -2,8 +2,9 @@
 MATRIX_X, MATRIX_Y, MATRIX_CELL = 16, 128, 3
 COLOR_X, COLOR_Y, COLOR_CELL = 16, 140, 3
 COLOR_COLUMNS = 11
-# Format 10 独立观察帧格宽：与格式4/格式9的 MATRIX_CELL 解耦，避免互相牵连。
+# Format 10 独立观察帧格宽与左上角坐标：与格式4/格式9的 MATRIX_CELL 解耦，避免互相牵连。
 FORMAT10_CELL = 1
+FORMAT10_X, FORMAT10_Y = 20, 20
 
 
 def apply_fixed_layout(args):

@@ -69,6 +69,8 @@ def test_pulse_pixels_keycap_and_preview_are_display_only(hud,mode):
     during=hud.grab().toImage();assert during!=baseline
     assert hud.visual_style()['color']==COLORS['ordinary'] and hud.visual_style()['offset']==2
     p=QPainter();short,rect=hud.keycap(p);assert short=='C-MwU' and rect.width()<=40
+    assert hud.keycap_font().pointSize()==hud.KEYCAP_FONT_SIZE==11 and rect.height()==hud.KEYCAP_HEIGHT
+    assert hud.KEYCAP_SHADOW_OFFSET==2 and hud.KEYCAP_SHADOW_ALPHA==235
     assert 'CTRL+MOUSEWHEELUP' in hud.toolTip() and hud.binding=='CTRL+MOUSEWHEELUP'
     hud.set_visual_options(glow=False);assert hud.visual_style()['color'] is None and hud.visual_style()['offset']==2
     hud.set_visual_options(glow=True,press=False);assert hud.visual_style()['color'] and hud.visual_style()['offset']==0

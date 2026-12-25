@@ -1,4 +1,5 @@
 local _,lab=...
+local V=lab.Format10Codec.VISUAL
 local M={}; lab.Format10Actions=M
 local host,textures,cell=nil,{},0
 local lastRevision,group=nil,0
@@ -6,7 +7,7 @@ local states,ages={},{}
 for i=1,96 do states[i]={usable=0,power=0,range=0,cooldown=0}; ages[i]=math.huge end
 
 local function paint(t,kind)
- local c=kind==true and {72,182,85} or kind==false and {188,204,76} or {121,147,119}
+ local c=kind==true and V.matched or kind==false and V.unmatched or V.unknown
  t:SetVertexColor(c[1]/255,c[2]/255,c[3]/255,1)
 end
 local function public(v,kind)
@@ -103,7 +104,8 @@ function M.update(dt)
     -- 受限布尔只传入客户端原生颜色API，不在Lua中比较或序列化。
     pcall(function()
      local color=C_CurveUtil.EvaluateColorFromBoolean(state.nativeCooldownActive,
-      CreateColor(188/255,204/255,76/255,1),CreateColor(72/255,182/255,85/255,1))
+      CreateColor(V.unmatched[1]/255,V.unmatched[2]/255,V.unmatched[3]/255,1),
+      CreateColor(V.matched[1]/255,V.matched[2]/255,V.matched[3]/255,1))
      textures[base+1]:SetVertexColor(color:GetRGBA())
     end)
    end

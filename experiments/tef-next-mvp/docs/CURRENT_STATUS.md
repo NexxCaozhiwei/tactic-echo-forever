@@ -1,5 +1,9 @@
 # TEF Next／TEK Next 当前状态
 
+## 2026-12-25 Format 10 AP 信号框美化与交互改造
+
+公开字节调色板改为四色相族 256 色、视觉语义色与资源档位色阶改为高对比多色阶，Lua 与 Python 逐值一致且两种 gamma、容差 ±2 下唯一可解码；AP 矩阵原点改为客户区 `(20,20)` 物理像素，桌面采集新增 `FORMAT10_X/Y` 且格式 9 原坐标不变；移除原独立 `TEF10DispatchHUD` 及 `runtime hud` 命令，AP 信号框改为 `Ctrl+左键` 启停（默认开启，外框鲜绿／琥珀／灰三态）、`Ctrl+右键` 进入运行设置，无 Ctrl 或 Secret 状态一律阻断点击以防误触，外框 1 物理像素不覆盖采样区；同时调增 Qt HUD 主技能图标键位提示字号（8→11）与黑色阴影（偏移 1→2、透明度 210→235）。离线 Lua／Python 与部署一致性校验已完成，客户端实际显示与点击尚需游戏内 `/reload` 后实机核对；详见[Format 10 AP 信号框美化与交互改造](FORMAT10_AP_BAR_VISUAL_REDESIGN_2026-12-25.md)。
+
 ## 2026-12-25 连击点实机复验与 0～5 六档区间
 
 用户 `/reload` 后实机复验：新会话 519 帧公开状态中 478 帧出现 `连击点观察`（质量 PUBLIC、职业码 4、数值 0／1／2、最大值 5），2098「刺骨」的 `公开状态未知：comboPoints` 归零，出现 4 次「策略满足，但技能当前不可用」与 4 次输入尝试（`INTERFACE_ACCEPTED_GAME_PENDING`／`WAITING_PUBLIC_RECEIPT`），无精确 `SUCCEEDED` 回执，因此仅确认信号与策略求值通过，不宣称实机施放成功。随后按用户要求把 `comboPoints` 编辑界面改为 0～5 六个单值档位的连续多选（`band_selection.py`、`band_range_picker.py`、条件弹窗与内联编辑器），选择结果写回既有 `min`/`max`；求值仍兼容 0～10 旧配置，超出 0～5 的旧阈值不擅自高亮或改写。详见[Format 10 条件信号接入说明](FORMAT10_CONDITION_SIGNALS_2026-12-25.md)。

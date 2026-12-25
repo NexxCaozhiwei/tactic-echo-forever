@@ -1,3 +1,4 @@
+from format10_lua_env import ensure_codec
 from pathlib import Path
 import pytest
 lupa=pytest.importorskip('lupa.lua51')
@@ -61,6 +62,7 @@ def test_arcane_cdm_threshold_bars_use_linked_aura_applications():
      function CreateFrame() return object() end
     ''')
     source=Path(__file__).resolve().parents[1]/'format10_lab'/'Format10Arcane.lua'
+    ensure_codec(lua)
     lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',source.read_text(encoding='utf-8'))
     lua.execute('lab.Format10Arcane.layout(object(),3,true); lab.Format10Arcane.update(0.05)')
     assert lua.globals().hits==4
@@ -92,6 +94,7 @@ def _runtime(children_lua, fail_loads=0):
     '''.replace('FAIL_LOADS',str(fail_loads)))
     lua.execute('BuffIconCooldownViewer={GetChildren=function() return '+children_lua+' end}')
     source=Path(__file__).resolve().parents[1]/'format10_lab'/'Format10Arcane.lua'
+    ensure_codec(lua)
     lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',source.read_text(encoding='utf-8'))
     return lua
 
@@ -173,6 +176,7 @@ def test_legacy_400574_cdm_child_still_accepted():
      function CreateFrame() return object() end
     ''')
     source = Path(__file__).resolve().parents[1] / 'format10_lab' / 'Format10Arcane.lua'
+    ensure_codec(lua)
     lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)', source.read_text(encoding='utf-8'))
     lua.execute('lab.Format10Arcane.layout(object(),3,true); lab.Format10Arcane.update(0.05)')
     assert lua.globals().hits == 4
@@ -217,6 +221,7 @@ def test_native_aura_containers_compare_helpful_and_harmful_400573():
      end
     ''')
     source=Path(__file__).resolve().parents[1]/'format10_lab'/'Format10Arcane.lua'
+    ensure_codec(lua)
     lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',source.read_text(encoding='utf-8'))
     lua.execute('lab.Format10Arcane.layout(object(),3,true); lab.Format10Arcane.update(0.05); local p={}; lab.Format10Arcane.write(p); button_count=p[2233]')
     assert [lua.eval(f'slots[{i}].filter') for i in range(1,11)]==['HELPFUL']*5+['HARMFUL']*5

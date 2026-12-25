@@ -228,12 +228,12 @@ def test_cdm_visual_reason_and_disabled_state_must_be_consistent():
     assert state=='INVALID' and fields is None and '状态、原因和启用字段冲突' in reason
 
 def test_environment_and_resource_visual_are_observation_only():
-    from format10_palette import base_color
+    from format10_palette import RESOURCE_BANDS
     payload=bytearray(CELLS); payload[18:28]=bytes((8,60,1,0,0,0,255,255,0,161))
     for i in range(15): payload[32+2*i:34+2*i]=(4095).to_bytes(2,'big')
     payload[32:34]=(2).to_bytes(2,'big'); payload[62]=226
     obs=Format10Observer(); obs.read(encode_frame(payload,1,1,1,mode=1,size=1),1,1)
-    state,_,fields=obs.read(encode_frame(payload,1,2,1,mode=1,size=1,visual={1791:base_color(48)}),1,1.1)
+    state,_,fields=obs.read(encode_frame(payload,1,2,1,mode=1,size=1,visual={1791:RESOURCE_BANDS[10][3]}),1,1.1)
     assert state=='OBSERVING' and '可攻击' in fields['环境观察']
     assert fields['生命和资源观察']['目标生命']['区间']==(30,40)
     assert fields['生命和资源观察']['自身生命']['区间'] is None
@@ -250,11 +250,12 @@ def test_cast_time_thresholds_reject_ambiguous_or_inconsistent_colors():
     assert time_range(pixels,1603,tuple((i+1)*0.2 for i in range(30))) is None
 
 def test_resource_palette_is_unique_under_supported_display_models():
-    from format10_palette import base_color, display_color
+    from format10_palette import RESOURCE_BANDS, display_color
     from format10_observer import resource_band
-    for index in range(10):
-        for gamma in (1.0,1.2):
-            assert resource_band(display_color(base_color(index*16),gamma),10)==index
+    for count in (5,10):
+        for index in range(count):
+            for gamma in (1.0,1.2):
+                assert resource_band(display_color(RESOURCE_BANDS[count][index],gamma),count)==index
 
 def test_fragmented_action_names_are_bound_to_identity():
     payload=bytearray(CELLS); payload[18:28]=bytes((8,60,1,0,0,0,255,255,0,161))

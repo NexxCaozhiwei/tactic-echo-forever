@@ -2,7 +2,17 @@
 local _,lab=...
 local frame=CreateFrame("Frame",nil,UIParent)
 frame:SetFrameStrata("TOOLTIP"); frame:EnableMouse(false); frame:Hide()
-local cells,previous={},{}
+local cells,previous,borderTextures={},{},{}
+local BORDER_COLORS={open={0,1,0.25,1},waiting={1,0.65,0,1},closed={0.45,0.45,0.45,1}}
+local borderState=nil
+local function paintBorder()
+ local rc=lab.RuntimeControls; local s=rc and rc.state
+ local name=not s and "closed" or (s.intent and s.gate==1 and "open") or (s.intent and s.gate==2 and "waiting") or "closed"
+ if name==borderState then return end
+ borderState=name
+ local c=BORDER_COLORS[name]
+ for _,t in ipairs(borderTextures) do t:SetColorTexture(c[1],c[2],c[3],c[4]) end
+end
 local session=math.random(1,2147483647)
 local sequence,elapsed,lifecycleTime=0,0,0
 local function actions(payload)
@@ -71,6 +81,14 @@ local function legacyLoaded()
  if not checked or secret~=false or type(value)~="boolean" then return nil end
  return value
 end
+-- 仅当 Ctrl 状态为公开确定的 true 时才认定修饰键生效；未知、Secret 或接口缺失一律阻断点击，防止误触。
+local function ctrlConfirmed()
+ if type(IsControlKeyDown)~="function" or type(issecretvalue)~="function" then return false end
+ local ok,value=pcall(IsControlKeyDown)
+ if not ok then return false end
+ local checked,secret=pcall(issecretvalue,value)
+ return checked and secret==false and value==true
+end
 local function stop(message)
  frame:Hide(); frame:SetScript("OnUpdate",nil)
  if lab.Performance and lab.Performance.active then lab.Performance.stop() end
@@ -83,11 +101,35 @@ end
 local function start(mode)
  if legacyLoaded()~=false then stop("旧实验插件仍加载或状态未知；请先关闭旧实验插件并重载。") return end
  local cell=uiUnitsForPixels(1)
- local originX=uiUnitsForPixels(16)
- local originY=uiUnitsForPixels(128)
- if not cell or not originX or not originY then stop("无法确认像素缩放。") return end
+ local originX=uiUnitsForPixels(20)
+ local originY=uiUnitsForPixels(20)
+ local border=uiUnitsForPixels(1)
+ if not cell or not originX or not originY or not border then stop("无法确认像素缩放。") return end
  frame:ClearAllPoints(); frame:SetPoint("TOPLEFT",UIParent,"TOPLEFT",originX,-originY)
  frame:SetSize(160*cell,16*cell)
+ frame:EnableMouse(true)
+ local edges={
+  {"BOTTOMLEFT","TOPLEFT",0,border,160*cell,border},
+  {"TOPLEFT","BOTTOMLEFT",0,-border,160*cell,border},
+  {"TOPRIGHT","TOPLEFT",-border,0,border,16*cell},
+  {"TOPLEFT","TOPRIGHT",border,0,border,16*cell},
+ }
+ for i,e in ipairs(edges) do
+  local t=borderTextures[i]
+  if not t then t=frame:CreateTexture(nil,"BORDER"); borderTextures[i]=t end
+  t:ClearAllPoints(); t:SetPoint(e[1],frame,e[2],e[3],e[4]); t:SetSize(e[5],e[6])
+ end
+ borderState=nil; paintBorder()
+ frame:SetScript("OnMouseDown",function(_,button)
+  if not ctrlConfirmed() then return end
+  local rc=lab.RuntimeControls; if not rc then return end
+  if button=="LeftButton" then
+   local snap=rc.snapshot and rc.snapshot()
+   if snap and snap.intent then rc.stopFromHUD() else rc.startFromHUD() end
+  elseif button=="RightButton" then
+   rc.openPanel()
+  end
+ end)
  for i=0,2559 do
   local t=cells[i+1] or frame:CreateTexture(nil,"ARTWORK"); cells[i+1]=t
   t:ClearAllPoints(); t:SetPoint("TOPLEFT",frame,"TOPLEFT",(i%160)*cell,-math.floor(i/160)*cell); t:SetSize(cell,cell)
@@ -150,17 +192,16 @@ local function start(mode)
     changed=changed+1
    end
   end
+  paintBorder()
   if performance then performance.frameEnd(frameStarted,changed) end
  end)
- frame:Show(); print(mode==0 and "TEF Format 10：模拟帧已显示，不包含真实状态或输入。" or "TEF Format 10：公开状态观察帧已启动；派发由桌面端运行模式决定。")
+ frame:Show(); print(mode==0 and "TEF Format 10：模拟帧已显示，不包含真实状态或输入。" or "TEF Format 10：公开状态观察帧已启动（Ctrl+左键启停、Ctrl+右键运行设置）；派发由桌面端运行模式决定。")
 end
 SLASH_TEFFORMAT10PROBE1="/tef10probe"
 SlashCmdList.TEFFORMAT10PROBE=function(message)
  if message=="start" then start(0) elseif message=="live" then start(1) elseif message=="stop" then stop("已关闭。")
  elseif message=="settings" and lab.ObservationPanel then lab.ObservationPanel.open("overview")
  elseif message=="runtime" and lab.RuntimeControls then lab.RuntimeControls.openPanel()
- elseif message:match("^runtime%s") and lab.RuntimeControls and lab.RuntimeControls.hudCommand then
-  lab.RuntimeControls.hudCommand(message:match("^runtime%s+hud%s*(.*)$") or "")
  elseif (message=="obsui" or message=="observations") and lab.ObservationPanel then lab.ObservationPanel.open("aura")
  elseif message=="cdmui" and lab.ObservationPanel then lab.ObservationPanel.open("cdm")
  elseif message:match("^cdm%s") and lab.Format10CDM then lab.Format10CDM.command(message:match("^cdm%s+(.+)$") or "")
@@ -173,7 +214,7 @@ SlashCmdList.TEFFORMAT10PROBE=function(message)
   lab.Performance.command(message:match("^perf%s+(.+)$") or "")
  elseif message:match("^aura%s") and lab.Format10CDM then lab.Format10CDM.auraCommand(message:match("^aura%s+(.+)$") or "")
  elseif message:match("^control%s") and lab.RuntimeControls then lab.RuntimeControls.command(message:match("^control%s+(.+)$") or "")
- else print("TEF Format 10：/tef10probe start、live、stop、settings、obsui、cdmui、runtime（运行设置）、runtime hud show|hide|toggle|lock|unlock|reset、cdm list、aura list、aura retry、spellbook status、perf start|stop|status 或 control status。") end
+ else print("TEF Format 10：AP 条 Ctrl+左键启停、Ctrl+右键运行设置。命令：/tef10probe start、live、stop、settings、obsui、cdmui、runtime（运行设置）、cdm list、aura list、aura retry、spellbook status、perf start|stop|status 或 control status。") end
 end
 frame:RegisterEvent("PLAYER_LOGIN")
 for _,event in ipairs({"PLAYER_TARGET_CHANGED","PLAYER_LEAVING_WORLD","PLAYER_ENTERING_WORLD","PLAYER_REGEN_ENABLED","UNIT_SPELLCAST_SENT","UNIT_SPELLCAST_START","UNIT_SPELLCAST_STOP","UNIT_SPELLCAST_SUCCEEDED","UNIT_SPELLCAST_FAILED","UNIT_SPELLCAST_FAILED_QUIET","UNIT_SPELLCAST_INTERRUPTED","UNIT_SPELLCAST_CHANNEL_START","UNIT_SPELLCAST_CHANNEL_STOP","UNIT_SPELLCAST_INTERRUPTIBLE","UNIT_SPELLCAST_NOT_INTERRUPTIBLE","ACTIONBAR_SLOT_CHANGED","ACTIONBAR_PAGE_CHANGED","SPELLS_CHANGED","UPDATE_BINDINGS","UPDATE_OVERRIDE_ACTIONBAR","UPDATE_BONUS_ACTIONBAR","UPDATE_SHAPESHIFT_FORM","UPDATE_MACROS","PLAYER_EQUIPMENT_CHANGED","BAG_UPDATE_DELAYED","ITEM_DATA_LOAD_RESULT","GET_ITEM_INFO_RECEIVED"}) do pcall(frame.RegisterEvent,frame,event) end

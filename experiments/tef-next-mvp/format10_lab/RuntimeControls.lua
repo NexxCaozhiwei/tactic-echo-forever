@@ -156,12 +156,10 @@ function M.initialize(db)
  M.db=db
  applyDefaultGate()
  db.dispatchControl=M.state
- M.hudPrefs=M.cleanHUDPrefs and M.cleanHUDPrefs(db.dispatchHUD) or nil
- if not M.hudPrefs then M.hudPrefs={version=2,visible=true,locked=false,point="BOTTOMRIGHT",relativePoint="BOTTOMRIGHT",x=-24,y=24} end
- db.dispatchHUD=M.hudPrefs
+ -- 启停与运行设置已并入 AP 信号框：Ctrl+左键启停、Ctrl+右键打开本设置页；不再创建独立 HUD。
+ -- 历史 db.dispatchHUD 字段保留不改写，兼容旧存档。
  M.pendingKeys=true
  M.validateSemiKey()
- if M.ensureHUD then M.ensureHUD() end
  if M.refreshPanel then M.refreshPanel() end
  return true
 end
@@ -421,59 +419,6 @@ local function uiInput(parent,x,y,w,size)
  item:SetScript("OnEditFocusLost",function(self) uiInputPaint(self,false) end)
  return item
 end
-local function hudAnchors()
- return {TOP="TOP",TOPLEFT="TOPLEFT",TOPRIGHT="TOPRIGHT",LEFT="LEFT",CENTER="CENTER",RIGHT="RIGHT",BOTTOM="BOTTOM",BOTTOMLEFT="BOTTOMLEFT",BOTTOMRIGHT="BOTTOMRIGHT"}
-end
-function M.cleanHUDPrefs(raw)
- raw=public(raw,"table")
- local p={version=2,visible=true,locked=false,point="BOTTOMRIGHT",relativePoint="BOTTOMRIGHT",x=-24,y=24}
- if not raw then return p end
- local value=public(raw.visible,"boolean"); if value~=nil then p.visible=value end
- local version=public(raw.version,"number")
- if version and version>=2 then
-  value=public(raw.locked,"boolean"); if value~=nil then p.locked=value end
- else
-  -- 旧版 HUD 默认锁定过位置；迁移一次，避免升级后用户无法拖动。
-  p.locked=false
- end
- local anchors=hudAnchors()
- value=public(raw.point,"string"); if anchors[value] then p.point=value end
- value=public(raw.relativePoint,"string"); if anchors[value] then p.relativePoint=value end
- value=public(raw.x,"number"); if value and value==value and value>-10000 and value<10000 then p.x=value end
- value=public(raw.y,"number"); if value and value==value and value>-10000 and value<10000 then p.y=value end
- return p
-end
-local function persistHUD()
- if not M.db or not M.hudPrefs then return false end
- M.db.dispatchHUD=M.hudPrefs
- return true
-end
-function M.setHUDVisible(visible)
- visible=public(visible,"boolean")
- if visible==nil then return false,"HUD显示设置无效" end
- if not M.hudPrefs then M.hudPrefs=M.cleanHUDPrefs(nil) end
- M.hudPrefs.visible=visible; persistHUD()
- if M.ensureHUD then M.ensureHUD() end
- if M.hud then if visible then M.hud:Show() else M.hud:Hide() end end
- if M.refreshPanel then M.refreshPanel(visible and "游戏内启停 HUD 已显示" or "游戏内启停 HUD 已隐藏") end
- return true
-end
-function M.setHUDLocked(locked)
- locked=public(locked,"boolean")
- if locked==nil then return false,"HUD锁定设置无效" end
- if not M.hudPrefs then M.hudPrefs=M.cleanHUDPrefs(nil) end
- M.hudPrefs.locked=locked; persistHUD()
- if M.refreshHUD then M.refreshHUD() end
- if M.refreshPanel then M.refreshPanel(locked and "HUD位置已锁定" or "HUD可拖动；拖至目标位置后重新锁定") end
- return true
-end
-function M.resetHUDPosition()
- if not M.hud or not M.hudPrefs then return false,"HUD尚未创建" end
- M.hudPrefs.point="BOTTOMRIGHT"; M.hudPrefs.relativePoint="BOTTOMRIGHT"; M.hudPrefs.x=-24; M.hudPrefs.y=24
- M.hud:ClearAllPoints(); M.hud:SetPoint("BOTTOMRIGHT",UIParent,"BOTTOMRIGHT",-24,24); persistHUD()
- if M.refreshHUD then M.refreshHUD() end
- return true
-end
 function M.startFromHUD()
  local ok,reason=M.openGate()
  if M.refreshPanel then M.refreshPanel(ok and M.openGateMessage() or reason) end
@@ -484,86 +429,6 @@ function M.stopFromHUD()
  local ok,reason=M.set("intent",false)
  if M.refreshPanel then M.refreshPanel(ok and "运行意图已撤销，门禁已关闭" or reason) end
  return ok,reason
-end
-function M.ensureHUD()
- if M.hud or type(CreateFrame)~="function" or not UIParent then return M.hud end
- if not M.hudPrefs then M.hudPrefs=M.cleanHUDPrefs(nil) end
- local hud=CreateFrame("Frame","TEF10DispatchHUD",UIParent)
- -- HUD 尺寸持续精简：360×152 → 300×150 → 240×104 → 176×72 → 116×58。
- -- 仅保留【启停】【设置】两按钮，按钮各 48px 宽紧贴文字；状态行精简为短码；位置、门禁、派发路径不变。
- local HUD_W,HUD_H=116,58
- M.hud=hud; hud:SetSize(HUD_W,HUD_H); hud:SetFrameStrata("HIGH"); hud:SetMovable(true); hud:EnableMouse(true); hud:SetClampedToScreen(true)
- hud:SetPoint(M.hudPrefs.point or "BOTTOMRIGHT",UIParent,M.hudPrefs.relativePoint or "BOTTOMRIGHT",M.hudPrefs.x or -24,M.hudPrefs.y or 24)
- local background=hud:CreateTexture(nil,"BACKGROUND")
- if background and type(background.SetAllPoints)=="function" and type(background.SetColorTexture)=="function" then
-  background:SetAllPoints(hud); background:SetColorTexture(0.025,0.055,0.085,0.94)
- end
- if type(hud.CreateTexture)=="function" then
-  for _,edge in ipairs({
-   {"TOPLEFT","TOPLEFT",0,0,HUD_W,2},{"BOTTOMLEFT","BOTTOMLEFT",0,0,HUD_W,2},
-   {"TOPLEFT","TOPLEFT",0,0,2,HUD_H},{"TOPRIGHT","TOPRIGHT",0,0,2,HUD_H},
-  }) do
-   local texture=hud:CreateTexture(nil,"BORDER")
-   if texture and type(texture.SetSize)=="function" and type(texture.SetPoint)=="function" and type(texture.SetColorTexture)=="function" then
-    texture:SetSize(edge[5],edge[6]); texture:SetPoint(edge[1],hud,edge[2],edge[3],edge[4]); texture:SetColorTexture(0.22,0.31,0.4,0.98)
-   end
-  end
- end
- local function hudLabel(text,x,y,width)
-  local item=label(hud,text,x,y,width)
-  if type(item.SetTextColor)=="function" then item:SetTextColor(0.94,0.96,0.99,1) end
-  return item
- end
- -- 紧凑布局：标题 y=-4 / 状态 y=-18 / 按钮 y=-32；状态行用 3 字短码避免窄 HUD 溢出。
- -- 完整口径仍在设置页；"状态不代表已派发"的语义由短码（放行中/待战斗/闭门中/已停止等）保留。
- M.hudTitle=hudLabel("派发控制",6,-4,HUD_W-12); setFontSize(M.hudTitle,11)
- M.hudState=hudLabel("状态未知",6,-18,HUD_W-12); setFontSize(M.hudState,11)
- local function hudButton(text,x,width,callback)
-  return uiButton(hud,text,x,-32,width,callback,11,20)
- end
- -- 启停：单一按钮按当前状态切换。运行中（有意图）→ 停止；否则 → 开门启动。
- -- 两按钮各 48px，间距 4px；右边缘 106，距 116 宽边框留 10px，不再有大片空隙。
- M.hudToggle=hudButton("启停",6,48,function()
-  local snap=M.snapshot and M.snapshot()
-  if snap and snap.intent then M.stopFromHUD() else M.startFromHUD() end
- end)
- M.hudSettings=hudButton("设置",58,48,function() M.openPanel() end)
- -- 兼容别名：既有测试与外部引用 hudStart/hudStop 指向同一启停按钮。
- M.hudStart=M.hudToggle; M.hudStop=M.hudToggle
- local dragHandle=CreateFrame("Frame",nil,hud)
- M.hudDragHandle=dragHandle
- dragHandle:SetSize(HUD_W,18); dragHandle:SetPoint("TOPLEFT",hud,"TOPLEFT",0,0); dragHandle:EnableMouse(true); dragHandle:RegisterForDrag("LeftButton")
- dragHandle:SetScript("OnDragStart",function()
-  if M.hudPrefs and not M.hudPrefs.locked then hud:StartMoving() end
- end)
- dragHandle:SetScript("OnDragStop",function()
-  hud:StopMovingOrSizing()
-  if not M.hudPrefs then return end
-  local point,_,relativePoint,x,y
-  if type(hud.GetPoint)=="function" then point,_,relativePoint,x,y=hud:GetPoint(1) end
-  local clean=M.cleanHUDPrefs({point=point,relativePoint=relativePoint,x=x,y=y})
-  M.hudPrefs.point=clean.point; M.hudPrefs.relativePoint=clean.relativePoint; M.hudPrefs.x=clean.x; M.hudPrefs.y=clean.y
-  persistHUD(); M.refreshHUD()
- end)
- if M.hudPrefs.visible then hud:Show() else hud:Hide() end
- M.refreshHUD()
- return hud
-end
-function M.refreshHUD(message)
- if not M.state or not M.hud then return end
- local s=M.state
- local stateText
- -- 3 字短码，不用「X：YYYY」长句式；完整口径仍在设置页。
- if not s.permission then stateText="无许可"
- elseif not s.signal then stateText="无信号"
- elseif s.mode=="stop" then stateText="模式停"
- elseif not s.intent then stateText="已停止"
- elseif s.gate==1 then stateText="放行中"
- elseif s.gate==2 then stateText="待战斗"
- else stateText="闭门中" end
- M.hudState:SetText(stateText)
- local lockText=M.hudPrefs and M.hudPrefs.locked and " · 已锁" or ""
- if M.hudTitle then M.hudTitle:SetText("派发控制"..lockText) end
 end
 function M.buildInline(parent)
  if not parent or not M.state then return nil end
@@ -631,16 +496,7 @@ function M.buildInline(parent)
  M.panelSemiSave=button("保存",112,-276,68,function() local ok,reason=M.setSemiKey(semiEdit:GetText()); M.refreshPanel(ok and reason or "未更改："..tostring(reason)) end)
  M.panelSemiClear=button("清除",188,-276,68,function() local ok,reason=M.setSemiKey(""); M.refreshPanel(ok and reason or "未更改："..tostring(reason)) end)
  label(root,"按下触发一次；抬起后250毫秒宽限，不覆盖游戏绑定。",272,-280,420)
- M.panelHUDCheck=checkbox("显示游戏内启停 HUD","hudVisible",0,-316)
- -- HUD显示设置不进入运行控制协议，也不改变派发意图或门禁。
- M.panelHUDCheck:SetScript("OnClick",function(self)
-  local ok,reason=M.setHUDVisible(self:GetChecked()==true); M.refreshPanel(ok and "HUD显示设置已保存" or reason)
- end)
- M.panelHUDLock=button("锁定 HUD 位置",280,-316,128,function()
-  local locked=not (M.hudPrefs and M.hudPrefs.locked)
-  local ok,reason=M.setHUDLocked(locked); M.refreshPanel(ok and (locked and "HUD位置已锁定" or "HUD可拖动") or reason)
- end)
- button("恢复默认 HUD 位置",416,-316,176,function() local ok,reason=M.resetHUDPosition(); M.refreshPanel(ok and "HUD已移至右下角默认位置" or reason) end)
+ label(root,"启停与设置已并入 AP 信号框：Ctrl+左键切换启停，Ctrl+右键打开本设置页（防误触）；外框鲜绿为已放行，琥珀为等待战斗，灰色为门禁关闭。",0,-316,700)
  M.panelMessage=label(root,"",0,-354,700)
  label(root,"状态只表明游戏端意图与门禁；实际派发仍需有效AP、新鲜数据、前台及输入保护复核。",0,-388,700)
  M.refreshPanel(); return root
@@ -653,8 +509,7 @@ end
 function M.refreshPanel(message)
  if M.state then
   for key,check in pairs(M.panelChecks or {}) do
-   local value=key=="hudVisible" and M.hudPrefs and M.hudPrefs.visible or M.state[key]==true
-   check:SetChecked(value==true)
+   check:SetChecked(M.state[key]==true)
   end
   for name,edit in pairs(M.panelKeys or {}) do
    if type(edit.HasFocus)~="function" or not edit:HasFocus() then edit:SetText(M.state[keyFields[name]] or "") end
@@ -671,9 +526,7 @@ function M.refreshPanel(message)
    " · 半自动 "..(M.state.semiKey~="" and M.state.semiKey or "未设置").."（"..semiStatus.."） · "..
    (M.keyStatus or (M.pendingKeys and "快捷键待应用" or "快捷键已应用"))) end
   if M.panelMessage then M.panelMessage:SetText(message or "") end
-  if M.panelHUDLock then M.panelHUDLock:SetText(M.hudPrefs and M.hudPrefs.locked and "解锁 HUD 位置" or "锁定 HUD 位置") end
  end
- if M.hud then M.refreshHUD(message) end
 end
 function M.update()
  local s=M.state
@@ -764,20 +617,6 @@ function M.command(args)
   local ok,reason=M.closeGate(); print("TEF Format 10："..(ok and "派发门禁已关闭，运行意图保留。" or reason)); return
  end
  print("TEF Format 10：control status|permission on/off|signal on/off|mode auto/manual/stop/semi|autostart on/off|intent on/off/toggle|gate open/close|bind intent/open/close 按键|unbind intent/open/close|semi 按键")
-end
-function M.hudCommand(args)
- local action=tostring(args or ""):match("^%s*(%S*)") or ""
- if action=="show" then local ok,reason=M.setHUDVisible(true); print("TEF Format 10："..(ok and "游戏内启停 HUD 已显示。" or reason)); return ok,reason end
- if action=="hide" then local ok,reason=M.setHUDVisible(false); print("TEF Format 10："..(ok and "游戏内启停 HUD 已隐藏。" or reason)); return ok,reason end
- if action=="toggle" then local visible=not (M.hudPrefs and M.hudPrefs.visible); local ok,reason=M.setHUDVisible(visible); print("TEF Format 10："..(ok and (visible and "游戏内启停 HUD 已显示。" or "游戏内启停 HUD 已隐藏。") or reason)); return ok,reason end
- if action=="lock" or action=="unlock" then
-  local locked=action=="lock"; local ok,reason=M.setHUDLocked(locked)
-  print("TEF Format 10："..(ok and (locked and "HUD位置已锁定。" or "HUD已解锁，可拖动顶部标题移动。") or reason)); return ok,reason
- end
- if action=="reset" then local ok,reason=M.resetHUDPosition(); print("TEF Format 10："..(ok and "HUD已恢复右下角默认位置。" or reason)); return ok,reason end
- local visible=M.hudPrefs and M.hudPrefs.visible
- local locked=M.hudPrefs and M.hudPrefs.locked
- print("TEF Format 10：启停 HUD "..(visible and "显示" or "隐藏").." · 位置"..(locked and "已锁定" or "可拖动").."。命令：runtime hud show|hide|toggle|lock|unlock|reset")
 end
 for _,pair in ipairs({{"TEF10_TOGGLE_INTENT","intent"},{"TEF10_OPEN_GATE","open"},{"TEF10_CLOSE_GATE","close"}}) do
  _G["BINDING_NAME_"..pair[1]]=pair[2]=="intent" and "TEF Next：切换派发意图" or pair[2]=="open" and "TEF Next：打开派发门禁" or "TEF Next：关闭派发门禁"

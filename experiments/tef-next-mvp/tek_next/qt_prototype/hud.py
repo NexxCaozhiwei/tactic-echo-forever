@@ -14,6 +14,10 @@ class ObservationHud(QWidget):
     COMPACT_SIZE=(156,60)
     SIZES={'standard':STANDARD_SIZE,'mini':COMPACT_SIZE,'minimal':(44,44)}
     MARGIN=4
+    KEYCAP_FONT_SIZE=11
+    KEYCAP_HEIGHT=20
+    KEYCAP_SHADOW_OFFSET=2
+    KEYCAP_SHADOW_ALPHA=235
     def __init__(self,clock=time.monotonic):
         super().__init__(None,Qt.WindowType.Tool|Qt.WindowType.FramelessWindowHint|Qt.WindowType.WindowStaysOnTopHint|Qt.WindowType.WindowDoesNotAcceptFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground);self.setMouseTracking(True)
@@ -172,12 +176,14 @@ class ObservationHud(QWidget):
             p.setPen(QPen(QColor(255,200,80,160),6,Qt.PenStyle.SolidLine,Qt.PenCapStyle.RoundCap));p.drawPoint(hp)
             p.setPen(QPen(QColor(255,250,230,255),2.6,Qt.PenStyle.SolidLine,Qt.PenCapStyle.RoundCap));p.drawPoint(hp)
             p.restore()
+    def keycap_font(self):
+        font=QFont('Microsoft YaHei UI',self.KEYCAP_FONT_SIZE);font.setBold(True);return font
     def keycap(self,p):
         short=format_hud_binding(self.binding)
         if not self.show_binding or not short:return None
-        r=self.primary_rect();font=QFont('Microsoft YaHei UI',8);font.setBold(True);p.setFont(font)
-        width=min(r.width()-(14 if self.display_mode=='minimal' else 4),max(18,p.fontMetrics().horizontalAdvance(short)+8))
-        return short,QRectF(r.left()+2,r.y()+2,width,16)
+        r=self.primary_rect();p.setFont(self.keycap_font())
+        width=min(r.width()-(14 if self.display_mode=='minimal' else 4),max(20,p.fontMetrics().horizontalAdvance(short)+10))
+        return short,QRectF(r.left()+2,r.y()+2,width,self.KEYCAP_HEIGHT)
     def paintEvent(self,event):
         started=time.perf_counter();p=QPainter(self);p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.scale(self.scale,self.scale);p.translate(self.MARGIN,self.MARGIN)
@@ -206,9 +212,11 @@ class ObservationHud(QWidget):
             metrics=p.fontMetrics();factor=min(1.,(rect.width()-4)/max(1,metrics.horizontalAdvance(text)))
             p.save()
             p.translate(rect.center().x(),rect.center().y()+style['offset']);p.scale(factor,1)
-            text_rect=QRectF(-rect.width()/factor/2,-8,rect.width()/factor,16)
-            shadow=QColor('#000000');shadow.setAlpha(210)
-            p.setPen(shadow);p.drawText(text_rect.adjusted(1,1,1,1),Qt.AlignmentFlag.AlignCenter,text)
+            text_rect=QRectF(-rect.width()/factor/2,-self.KEYCAP_HEIGHT/2,rect.width()/factor,self.KEYCAP_HEIGHT)
+            shadow=QColor('#000000');shadow.setAlpha(self.KEYCAP_SHADOW_ALPHA)
+            p.setPen(shadow)
+            p.drawText(text_rect.adjusted(self.KEYCAP_SHADOW_OFFSET,self.KEYCAP_SHADOW_OFFSET,self.KEYCAP_SHADOW_OFFSET,self.KEYCAP_SHADOW_OFFSET),Qt.AlignmentFlag.AlignCenter,text)
+            p.drawText(text_rect.adjusted(1,1,1,1),Qt.AlignmentFlag.AlignCenter,text)
             p.setPen(QColor('#eef8ff'));p.drawText(text_rect,Qt.AlignmentFlag.AlignCenter,text)
             p.restore()
         # 本地三档状态点：红=停止不派发、蓝=待命进战派发、绿=派发中。

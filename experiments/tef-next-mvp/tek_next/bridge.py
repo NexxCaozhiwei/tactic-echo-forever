@@ -6,7 +6,7 @@ import queue
 import threading
 import time
 from asset_manifest import _Parser, MAX_BYTES
-from layout import MATRIX_X, MATRIX_Y, MATRIX_CELL, FORMAT10_CELL
+from layout import MATRIX_X, MATRIX_Y, MATRIX_CELL, FORMAT10_CELL, FORMAT10_X, FORMAT10_Y
 from protocol import decode
 from state_store import StateStore
 from configured_observations import ConfiguredObservations, IndependentVisuals, attach_native
@@ -200,7 +200,7 @@ class Observer:
                         if backend=='wgc':
                             if capture.target_hwnd!=window['hwnd']:
                                 capture.set_target(window['hwnd']); reader.reset()
-                        x=rect[0]+MATRIX_X; y=rect[1]+MATRIX_Y; s=FORMAT10_CELL
+                        x=rect[0]+FORMAT10_X; y=rect[1]+FORMAT10_Y; s=FORMAT10_CELL
                         if x+160*s>rect[2] or y+16*s>rect[3]: raise ValueError('游戏客户区小于 Format 10 矩阵')
                         bounds=(x,y,x+160*s,y+16*s)
                         capture_started=time.perf_counter()

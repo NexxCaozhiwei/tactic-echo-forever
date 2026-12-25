@@ -4,7 +4,8 @@ local M={}; lab.Format10CDM=M
 local N={}; lab.Native=N
 local host,cells,cell=nil,{},0
 local latest,revision,elapsed=nil,0,1
-local unknown={121/255,147/255,119/255}
+local V=lab.Format10Codec.VISUAL
+local unknown={V.unknown[1]/255,V.unknown[2]/255,V.unknown[3]/255}
 local function position(t,i)
  local offset=1216+16*(i-1)+15
  t:ClearAllPoints(); t:SetPoint("TOPLEFT",host,"TOPLEFT",(offset%160)*cell,-math.floor(offset/160)*cell); t:SetSize(cell,cell)

@@ -1,4 +1,5 @@
 local _,lab=...
+local V=lab.Format10Codec.VISUAL
 -- 原生光环容器只负责游戏端染色和观察帧；桌面策略须另行验证身份、来源、质量、新鲜度并显式授权。
 local defaults={
  {10157,"HELPFUL"},{10220,"HELPFUL"},{22783,"HELPFUL"},
@@ -63,7 +64,7 @@ local function ensureBase(index)
  local base=bases[index]
  if not base then
   base=host:CreateTexture(nil,"BACKGROUND"); bases[index]=base
-  base:SetColorTexture(188/255,204/255,76/255,1)
+  base:SetColorTexture(V.unmatched[1]/255,V.unmatched[2]/255,V.unmatched[3]/255,1)
  end
  position(base,index); base:Show()
 end
@@ -81,9 +82,9 @@ local function paintOverlay(index,row)
  if not texture then return end
  if thresholdMode(row) then
   -- 阈值未达到时使用未匹配底色，原生应用数条负责显示达到阈值的部分。
-  texture:SetColorTexture(188/255,204/255,76/255,1)
+  texture:SetColorTexture(V.unmatched[1]/255,V.unmatched[2]/255,V.unmatched[3]/255,1)
  else
-  texture:SetColorTexture(72/255,182/255,85/255,1)
+  texture:SetColorTexture(V.matched[1]/255,V.matched[2]/255,V.matched[3]/255,1)
  end
 end
 local function configureApplicationBar(index,button,row)
@@ -93,7 +94,7 @@ local function configureApplicationBar(index,button,row)
  if not bar then
   bar=CreateFrame("StatusBar",nil,button); bar:SetAllPoints(button)
   bar:SetStatusBarTexture("Interface/Buttons/WHITE8X8")
-  bar:SetStatusBarColor(72/255,182/255,85/255,1)
+  bar:SetStatusBarColor(V.matched[1]/255,V.matched[2]/255,V.matched[3]/255,1)
   bar:SetFillStyle(Enum.StatusBarFillStyle.StandardNoRangeFill)
   bars[index]=bar
  end
