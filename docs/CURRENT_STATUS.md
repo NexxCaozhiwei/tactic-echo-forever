@@ -1,5 +1,23 @@
 # Tactic Echo Forever 3.0.0 当前状态
 
+## 2026-12-25 战斗中移动信号修复与无控制台源码启动器图标缓存对齐
+
+两项迁移遗留问题修复：① 游戏端 `PublicState.lua` 的移动字段优先取公开布尔 `IsPlayerMoving()`，仅在接口缺失或非公开时回退 `GetUnitSpeed("player")`；此前战斗中 `GetUnitSpeed` 被 secret 化导致 `移动` 恒为 255（20922「奉献」站定条件不派发的根因），脱战才出现 0/1。② 无控制台源码启动器 `qt_workbench_launcher.py` 的 `REPO` 由 `parents[3]` 修正为 `parents[1]`（迁移后少一级目录，日志与 `PYTHONPATH` 曾落到 `G:\`）；`qt_prototype/assets.py` 源码分支共享图标缓存的 repository 由 `parents[4]` 修正为 `parents[2]`，使源码启动与 EXE 一样复用 `local-data/resource-cache`（71619 Build 344→600 条映射、165→189 个 PNG），解决无控制台启动获取图标不全。新增 `tests/test_format10_probe.py` 战斗公开布尔用例与 `tests/test_source_launcher_icon_cache.py` 3 项路径／缓存契约测试；定向回归 58 passed，`tests` 全量 `2522 passed, 3 skipped, 1 failed`（唯一失败为 HEAD 既有基线 `test_cast_tail_handoff_preheats_then_fires_at_wake`），`pythonw.exe --smoke-test` 退出码 0。已部署游戏端 `PublicState.lua`（SHA-256 `eaafae5f…`）至 `E:\World of Warcraft\_forever_\Interface\AddOns\Tactic Echo Forever`，`verify_format10_deployment.py` 校验 TOC 35 项缺失与不一致均为「无」；游戏内仍需 `/reload` 后实机复验站定派发。
+
+## 2026-12-25 使用策略规则组间改为 OR
+
+按用户选择的「全局统一改成 OR」方案，把「使用策略」多个规则组之间由 AND 改为 OR；组内条件仍为 AND，跳过策略仍为 OR 且优先，跳过状态未知时不授权。`evaluate_row`（`tactic_echo_console/maintenance_preview.py`）新增对称三态 `_or`（True 优先、无 True 时有 None → None、全 False → False），空使用策略集仍视为允许；优先级派发、列表循环、技能组父策略、维护诊断与只读预览均统一走 `evaluate_row`，一处生效。同步更新 6 处界面文案（`workbench.py` 三处、`inspector.py`、`main_window.py`、`editors.py`）。
+
+这是相对原版 2.5.0 的主动语义偏离，会**放宽所有已保存 APL 行**的使用策略门禁（例如智慧／愤怒圣印的两条规则现为 OR，挂智慧圣印且法力回到 70–100 即可切愤怒）。`tests/test_original_strategy_differential.py` 的多组 use 差分用例改为逐组合断言手算 OR 三态期望，并保留原版单向下界对照（跳过与原版一致、原版 AND 满足时 OR 必满足）；`tests/test_maintenance_preview.py` 新增组内 AND／组间 OR、空使用策略与跳过未知不授权用例。
+
+验证：定向回归 235 passed；全量回归 `2518 passed, 2 skipped, 2 failed`，其中 `test_predispatch.py::test_cast_tail_handoff_preheats_then_fires_at_wake` 为 HEAD 既有基线失败，`test_qt_workspace.py::test_qt_pause_preserves_group_quota_and_stop_is_not_reset` 为并发时序、单跑通过；`py_compile` 与 `git diff --check` 通过。重建固定路径 EXE（Qt 回归 186 passed、冒烟通过，SHA-256 `081f8fd21359da98500600769a330b46f83f74aa565e81ce847c61ad31d96d72`）并启动控制台 PID 10220 / 31768；本轮仅改桌面端，游戏端插件未改动。已知限制：仍待游戏内 `/reload` 解决 10 档色阶错配，否则 mana 全 `None` 时圣印规则 1 仍为 UNKNOWN；改动未提交、未推送。
+
+## 2026-12-25 HP／MP／职业能量改为 10% 十档
+
+按用户要求把 AP 矩阵中自身生命（1771）、当前资源（1772）、法力（1773）由 20% 五档改为 10% 十档，与目标生命（1791，原已十档）统一；四项仍各占 1 格，未新增格位，也没改动协议、布局或采集坐标。游戏端 `Format10Resources.lua` 改为统一创建 10 点 Step 色阶曲线并交 `UnitHealthPercent`／`UnitPowerPercent` 原生染色；桌面端 `format10_observer.py` 三项解码 `count` 改 10、`strategy_preview.py` 的 `count` 统一 10、`band_selection.py` 中 `health`／`resource`／`mana` 的 `BAND_COUNT` 改 10，Qt 档位控件与条件能力说明同步使用十档。`RESOURCE_BANDS[10]` 沿用既有 Lua／Python 逐值一致色阶（目标生命已在用），来源与质量保持 `NATIVE_VISUAL`／`OBSERVATION_ONLY`，未知仍为未知；旧的 5 档边界（20 的倍数）均为 10 档边界，已保存 `min`/`max` 无需迁移，原选中一档 `[20,39]` 在新界面展开为相邻两档 `[20,29]`、`[30,39]`。
+
+验证：定向回归 59 passed（含 Lua 曲线 10 点断言、观察者 1771／1772／1773 十档解码、条件求值与真实 Qt 十档控件）；全量回归 `2515 passed, 2 skipped`，3 项读条尾窗时序用例在全量并发下失败，单独复跑 2 项通过、1 项为 HEAD 既有基线失败，与本次改动无关；Lua 5.1 语法与 Python 编译检查通过。已部署游戏端 `Format10Resources.lua`（SHA-256 `c8706aa2380e079915b80aa09e6f067d2a4038ec25158c5681f8bea986cda787`），`verify_format10_deployment.py` 校验 TOC 35 项无缺失、无不一致；重建固定路径 EXE（SHA-256 `a1a32f5f6fc4f8096899402ebf4278d84051f5a3687e8ccad542993629cbda49`，Qt 回归 186 passed、冒烟通过）并启动控制台。客户端运行中但尚未 `/reload`，十档实机显示与条件求值待用户重载后验证；色阶更细可能令采样噪声下 UNKNOWN 概率略升，不作精确百分比宣称。
+
 ## 2026-12-25 TEC 键位与资源库三项界面调整
 
 按用户反馈修订桌面程序：① 删除工作台标题中的「独立草稿」后缀与 `editors.py` 说明中的同名词，草稿保存与未保存提示等运行契约不变；② 软件设置-HUD 增加键位字号（6～20 号整数，默认 11）与主图标内 3×3 九方向位置（左上／上中／右上／左中／居中／右中／左下／下中／右下，默认左上，允许与模式按钮重叠不避让），经 `HudController` 保存至 `hud/keycap_font_size`、`hud/keycap_position` 并即时应用；③ 技能与资源库「动作栏技能」分类同时展示动作栏技能与宏，独立「宏」分类仍保留，条目来源标签不变。新增 `tests/test_keycap_settings_and_library.py` 14 项，全量回归 `2515 passed, 4 skipped, 27 warnings`，35 个 Lua 5.1 语法与 278 个 Python 编译检查通过。已重建固定路径 EXE（42,608,773 字节，SHA-256 `52fc1908df890d883d14a4de449f0e1e2cdeb72c9b5b771e375a72134827963a`，`build_info.json` 版本 3.0.0），186 项 Qt 回归与冒烟通过，两个桌面快捷方式仍指向该固定路径；游戏端插件未改动，无需重新部署。实机显示与交互待用户测试。

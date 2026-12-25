@@ -48,7 +48,7 @@ class Inspector(ttk.Frame):
         try: strategies=sequence(row.get('strategies') or {},8)
         except ValueError:
             ttk.Label(self.content,text='策略格式未知，原数据已保留；请使用高级编辑器查看。',wraplength=380).pack(anchor='w'); return
-        for mode,title in (('use','使用策略 · 全部满足才允许'),('skip','跳过策略 · 任一组满足则跳过')):
+        for mode,title in (('use','使用策略 · 任一组满足即可'),('skip','跳过策略 · 任一组满足则跳过')):
             block=ttk.LabelFrame(self.content,text=title,padding=6); block.pack(fill='x',pady=4)
             for key,strategy in strategies.items():
                 if strategy.get('mode')!=mode: continue

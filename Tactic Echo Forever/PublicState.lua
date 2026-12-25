@@ -41,8 +41,15 @@ function M.collect()
  end
  local level,lk=query("UnitLevel","number","player")
  if not lk or not level or level<1 or level>254 or level%1~=0 then level=255 end
- local speed,sk=query("GetUnitSpeed","number","player")
- local moving=255; if sk and speed and speed>=0 then moving=speed>0 and 1 or 0 end
+ -- IsPlayerMoving 在战斗中仍返回公开布尔值；GetUnitSpeed 在战斗中会被 secret 化，
+ -- 只能作为旧客户端或接口缺失时的回退，不能让站定/移动条件长期保持未知。
+ local moving=255
+ local mv,mk=query("IsPlayerMoving","boolean")
+ if mk and mv~=nil then moving=mv and 1 or 0
+ else
+  local speed,sk=query("GetUnitSpeed","number","player")
+  if sk and speed and speed>=0 then moving=speed>0 and 1 or 0 end
+ end
  local exists=boolean("UnitExists","target")
  local hostile,targetAlive=255,255
  if exists==1 then hostile=boolean("UnitCanAttack","player","target"); targetAlive=alive("target") end

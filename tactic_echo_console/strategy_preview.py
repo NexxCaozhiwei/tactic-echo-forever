@@ -68,7 +68,7 @@ def _band_records(fields):
                 and all(type(v) is int and 0 <= v <= 100 for v in bounds)
                 and bounds[0] < bounds[1]):
             result[key] = {'low': bounds[0], 'high': bounds[1],
-                           'count': 10 if label == '目标生命' else 5,
+                           'count': 10,
                            'upper_exclusive': bounds[1] < 100,
                            'source': 'NATIVE_VISUAL', 'quality': 'OBSERVATION_ONLY'}
     return result

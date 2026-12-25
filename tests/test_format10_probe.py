@@ -330,6 +330,37 @@ def test_public_state_uses_only_explicitly_public_values():
     values=lua.eval('lab.Format10PublicState.collect()')
     assert [values[i] for i in range(1,10)]==[255]*9
 
+def test_public_state_moving_uses_plain_boolean_in_combat():
+    """战斗中 GetUnitSpeed 变为 secret，但 IsPlayerMoving 仍是公开布尔值。"""
+    lua=lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute('''
+      lab={}; secret=false; speed_secret=false; moving_value=false
+      function issecretvalue(v)
+        if type(v)=="number" and speed_secret then return true end
+        return secret
+      end
+      function UnitClass() return "圣骑士","PALADIN" end
+      function UnitLevel() return 60 end
+      function UnitIsDeadOrGhost(unit) return false end
+      function UnitAffectingCombat(unit) return true end
+      function IsPlayerMoving() return moving_value end
+      function GetUnitSpeed(unit) return 7 end
+      function UnitExists(unit) return false end
+      function UnitCastingInfo(unit) return nil end
+      function UnitChannelInfo(unit) return nil end
+    ''')
+    source=Path(__file__).resolve().parents[1]/'Tactic Echo Forever'/'PublicState.lua'
+    ensure_codec(lua)
+    lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',source.read_text(encoding='utf-8'))
+    lua.execute('speed_secret=true; moving_value=false')
+    assert lua.eval('lab.Format10PublicState.collect()')[5]==0
+    lua.execute('moving_value=true')
+    assert lua.eval('lab.Format10PublicState.collect()')[5]==1
+    lua.execute('secret=true')
+    assert lua.eval('lab.Format10PublicState.collect()')[5]==255
+    lua.execute('secret=false; IsPlayerMoving=nil; speed_secret=false; GetUnitSpeed=function() return 0 end')
+    assert lua.eval('lab.Format10PublicState.collect()')[5]==0
+
 def test_runtime_controls_are_character_scoped_and_encode_explicit_defaults():
     lua=lupa.LuaRuntime(unpack_returned_tuples=True)
     lua.execute('''lab={}; function issecretvalue(v) return false end; function GetBindingAction() return "" end

@@ -116,7 +116,7 @@ class RowEditor:
         self.cd=_entry(base,'人工内置CD（秒）',_seconds(row))
         self.strategies=copy.deepcopy(row.get('strategies') or {})
         container=ttk.Frame(self.tabs); self.tabs.add(container,text='使用／跳过策略'); page=_scroll(container)
-        ttk.Label(page,text='满足时：所有使用条件均满足才允许使用。除非：该策略的条件全部满足时跳过。',wraplength=590).pack(anchor='w',pady=(0,6))
+        ttk.Label(page,text='满足时：任一使用策略组满足即允许使用（组内条件全部满足）。除非：任一跳过策略组的条件全部满足时跳过。',wraplength=590).pack(anchor='w',pady=(0,6))
         self.strategy_list=tk.Listbox(page,height=5,exportselection=False); self.strategy_list.pack(fill='x'); self.strategy_list.bind('<<ListboxSelect>>',self.show_conditions)
         bar=ttk.Frame(page); bar.pack(fill='x'); ttk.Button(bar,text='＋ 满足时',command=lambda:self.add_strategy('use')).pack(side='left'); ttk.Button(bar,text='＋ 除非',command=lambda:self.add_strategy('skip')).pack(side='left'); ttk.Button(bar,text='删除策略',command=self.delete_strategy).pack(side='left')
         ttk.Label(page,text='所选策略的条件（全部满足）').pack(anchor='w',pady=(8,0))

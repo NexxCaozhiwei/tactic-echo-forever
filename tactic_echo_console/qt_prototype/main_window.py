@@ -79,7 +79,7 @@ class MainWindow(QMainWindow):
     def _right(self):
         box=panel(); v=QVBoxLayout(box); v.setContentsMargins(14,12,14,12)
         v.addWidget(label('策略属性','section')); v.addWidget(label('奥术冲击  ·  ID 1239700','muted')); v.addSpacing(10)
-        for title,detail in (('基本属性','启用状态      使用次数      人工内置 CD'),('使用策略','全部使用条件满足时，允许使用'),('跳过策略','任一跳过策略满足时，跳过该条目'),('目标与触发','目标方式      触发方式      使用额度'),('高级设置','技能组属性与低频选项')):
+        for title,detail in (('基本属性','启用状态      使用次数      人工内置 CD'),('使用策略','任一使用策略组满足时，允许使用'),('跳过策略','任一跳过策略满足时，跳过该条目'),('目标与触发','目标方式      触发方式      使用额度'),('高级设置','技能组属性与低频选项')):
             card=panel(); lay=QVBoxLayout(card); lay.setContentsMargins(10,8,10,8); lay.addWidget(label(title,'section')); description=label(detail,'muted'); description.setWordWrap(True); lay.addWidget(description); v.addWidget(card)
         v.addStretch(); v.addWidget(label('属性面板为静态示例，编辑功能将在后续阶段迁移。','muted')); self.splitter.addWidget(box)
 

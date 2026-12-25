@@ -8,7 +8,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 from PySide6.QtCore import Qt, QTimer, QSortFilterProxyModel, QSettings, QUrl
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QFontMetrics, QKeySequence, QShortcut, QStandardItem, QStandardItemModel
+from PySide6.QtGui import QAction, QBrush, QColor, QDesktopServices, QFont, QFontMetrics, QKeySequence, QShortcut, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QFormLayout,
     QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton, QSpinBox, QSplitter, QDialog, QDialogButtonBox,
     QTreeView, QVBoxLayout, QWidget, QDoubleSpinBox, QInputDialog, QPlainTextEdit, QDockWidget, QScrollArea, QToolButton, QProgressDialog, QFileDialog, QFrame, QSizePolicy)
@@ -22,7 +22,7 @@ from .inline_condition import InlineCondition
 from .assets import AssetService
 from .performance import RuntimePerformance
 from workspace_context import CLASSES, CLASS_LABELS, class_label, class_plans, public_class
-from .theme import STYLE, SPACE_XS, SPACE_SM, SPACE_MD, SPACE_LG, PRIMARY_DARK, TEXT_SUB, TEXT_MUTED
+from .theme import STYLE, SPACE_XS, SPACE_SM, SPACE_MD, SPACE_LG, PRIMARY_DARK, TEXT_SUB, TEXT_MUTED, DANGER, DANGER_LIGHT
 from .workspace import Workspace
 from .app_settings import AppSettingsStore
 from .software_settings import SoftwareSettingsDialog
@@ -1521,7 +1521,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.advanced_notice.setWordWrap(True); self.advanced_notice.setObjectName('muted'); diagnostic_layout.addWidget(self.advanced_notice)
         self.lifecycle_notice=QLabel('运行生命周期诊断：等待输入保护状态')
         self.lifecycle_notice.setWordWrap(True); self.lifecycle_notice.setObjectName('muted'); diagnostic_layout.addWidget(self.lifecycle_notice)
-        self.strategy=QLabel('所有“使用”策略组都必须满足；任一“跳过”策略组满足时就跳过该技能。组内条件全部满足才算该组满足。'); self.strategy.setWordWrap(True); diagnostic_layout.addWidget(self.strategy)
+        self.strategy=QLabel('任一“使用”策略组满足即允许；跳过状态未知时不授权，任一“跳过”策略组满足时就跳过该技能。组内条件仍须全部满足。'); self.strategy.setWordWrap(True); diagnostic_layout.addWidget(self.strategy)
         self.qualification_diagnostic=QLabel('默认技能资格：请选择技能'); self.qualification_diagnostic.setWordWrap(True); diagnostic_layout.addWidget(self.qualification_diagnostic)
         self.strategy_preview=QLabel('策略条件预览：等待公开观察'); self.strategy_preview.setWordWrap(True); diagnostic_layout.addWidget(self.strategy_preview)
         self.diagnostic_area.setVisible(False)
@@ -1530,7 +1530,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         structure_card=QFrame(); structure_card.setObjectName('panel')
         structure_layout=QVBoxLayout(structure_card); structure_layout.setContentsMargins(10,8,10,8); structure_layout.setSpacing(4)
         strategy_title=QLabel('策略条件列表'); strategy_title.setObjectName('section'); structure_layout.addWidget(strategy_title)
-        self.strategy_hint=QLabel('所有“使用”组均需满足，组内条件全部满足才生效；选中条件在下方编辑。'); self.strategy_hint.setObjectName('muted'); self.strategy_hint.setWordWrap(True); structure_layout.addWidget(self.strategy_hint)
+        self.strategy_hint=QLabel('任一“使用”组满足即生效，组内条件全部满足才算该组满足；选中条件在下方编辑。'); self.strategy_hint.setObjectName('muted'); self.strategy_hint.setWordWrap(True); structure_layout.addWidget(self.strategy_hint)
         self.strategy_empty=QLabel('该技能未添加策略条件。使用下方「使用 / 跳过 / 添加」新建。'); self.strategy_empty.setObjectName('formPlaceholder'); self.strategy_empty.setWordWrap(True); structure_layout.addWidget(self.strategy_empty)
         self.strategy_model=QStandardItemModel(self); self.strategy_tree=QTreeView(); self.strategy_tree.setModel(self.strategy_model); self.strategy_tree.setHeaderHidden(True); self.strategy_tree.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers); self.strategy_tree.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed); structure_layout.addWidget(self.strategy_tree)
         rv.addWidget(structure_card)
@@ -1989,7 +1989,13 @@ class Workbench(ProjectTransferActions,QMainWindow):
         else:
             name=str(self._display_skill_name(row))
         label=str(name)+' / '+str(sid or '—')
-        items=[QStandardItem(label),QStandardItem(binding or '—'),QStandardItem('启用' if row.get('enabled',True) else '停用'),QStandardItem(str(len(row.get('strategies') or {}))+' 组')]
+        enabled=bool(row.get('enabled',True))
+        items=[QStandardItem(label),QStandardItem(binding or '—'),QStandardItem('启用' if enabled else '停用'),QStandardItem(str(len(row.get('strategies') or {}))+' 组')]
+        if not enabled:
+            # 停用条目在状态列用主危险色加粗 + 浅红底显著标记，避免与启用项混淆。
+            items[2].setForeground(QColor(DANGER))
+            items[2].setBackground(QBrush(QColor(DANGER_LIGHT)))
+            state_font=items[2].font(); state_font.setBold(True); items[2].setFont(state_font)
         if is_group or is_step:
             font=items[0].font(); font.setBold(is_group); items[0].setFont(font)
             items[0].setForeground(QColor(PRIMARY_DARK if is_group else TEXT_SUB))
@@ -2215,7 +2221,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if not isinstance(group,dict): self.strategy_model.appendRow(QStandardItem('未知策略，已保留')); continue
             mode=group.get('mode')
             if mode not in roots:
-                title='使用策略（所有组均需满足）' if mode=='use' else '跳过策略（任一组满足即跳过）' if mode=='skip' else '未知策略'
+                title='使用策略（任一组满足即可）' if mode=='use' else '跳过策略（任一组满足即跳过）' if mode=='skip' else '未知策略'
                 roots[mode]=QStandardItem(title); self.strategy_model.appendRow(roots[mode])
             parent=QStandardItem('规则 '+str(si)+' · 本组条件全部满足'); parent.setData((si,),Qt.ItemDataRole.UserRole); roots[mode].appendRow(parent)
             for ci,c in (group.get('conditions') or {}).items() if isinstance(group.get('conditions') or {},dict) else ():

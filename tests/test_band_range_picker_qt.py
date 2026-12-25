@@ -74,16 +74,16 @@ def test_inline_condition_band_picker_syncs_min_max_without_loop(qt_app):
     condition = {'kind': 'mana', 'min': 0, 'max': 39}
     editor = InlineCondition(condition, lambda c: committed.append(c), mode='priority')
     assert editor.band_picker.isVisibleTo(editor)
-    assert editor.band_picker.count == 5
-    assert editor.band_picker.selected() == [0, 1]
+    assert editor.band_picker.count == 10
+    assert editor.band_picker.selected() == [0, 1, 2, 3]
     assert editor.minimum.text() == '0' and editor.maximum.text() == '39'
 
     editor.band_picker.buttons[4].click()
     assert editor.band_picker.selected() == [0, 1, 2, 3, 4]
-    assert editor.minimum.text() == '0' and editor.maximum.text() == '100'
+    assert editor.minimum.text() == '0' and editor.maximum.text() == '49'
     committed.clear()
     editor.apply()
-    assert committed == [{'kind': 'mana', 'min': 0, 'max': 100}]
+    assert committed == [{'kind': 'mana', 'min': 0, 'max': 49}]
 
     # 清空选择不应被 textChanged 反向同步重新全选
     editor.band_picker.set_selection([], emit=True)

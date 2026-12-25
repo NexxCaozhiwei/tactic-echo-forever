@@ -238,6 +238,20 @@ def test_environment_and_resource_visual_are_observation_only():
     assert fields['生命和资源观察']['目标生命']['区间']==(30,40)
     assert fields['生命和资源观察']['自身生命']['区间'] is None
 
+def test_self_health_resource_and_mana_decode_ten_percent_bands():
+    from format10_palette import RESOURCE_BANDS
+    payload=bytearray(CELLS); payload[18:28]=bytes((8,60,1,0,0,0,255,255,0,161))
+    visual={1771:RESOURCE_BANDS[10][6],1772:RESOURCE_BANDS[10][4],
+            1773:RESOURCE_BANDS[10][1],1791:RESOURCE_BANDS[10][9]}
+    obs=Format10Observer(); obs.read(encode_frame(payload,1,1,1,mode=1,size=1),1,1)
+    state,_,fields=obs.read(encode_frame(payload,1,2,1,mode=1,size=1,visual=visual),1,1.1)
+    assert state=='OBSERVING'
+    assert fields['生命和资源观察']['自身生命']['区间']==(60,70)
+    assert fields['生命和资源观察']['当前资源']['区间']==(40,50)
+    assert fields['生命和资源观察']['法力']['区间']==(10,20)
+    assert fields['生命和资源观察']['目标生命']['区间']==(90,100)
+    assert all(item['质量']=='OBSERVATION_ONLY' for item in fields['生命和资源观察'].values())
+
 def test_cast_time_thresholds_reject_ambiguous_or_inconsistent_colors():
     from format10_palette import VISUAL
     from format10_observer import time_range

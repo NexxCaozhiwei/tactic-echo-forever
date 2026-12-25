@@ -124,6 +124,29 @@ def test_group_rows_show_hierarchy_without_indent(app, tmp_path):
     w.workspace.saved = __import__('copy').deepcopy(w.workspace.data); w.close()
 
 
+def test_disabled_skill_status_is_highlighted_red(app, tmp_path):
+    """停用技能与停用步骤在状态列以危险红字加粗、浅红底显著标记。"""
+    import copy
+    w = Workbench(tmp_path, observe=False)
+    w.browse = '全部'
+    w.workspace.data = {'classProfiles': {'MAGE:base': {'single': {
+        1: {'spellID': 116, 'enabled': True},
+        2: {'spellID': 133, 'enabled': False},
+        3: {'spellID': 5143, 'enabled': True, 'group': {'name': '爆发组', 'rounds': 1, 'steps': {
+            1: {'spellID': 133, 'enabled': False}}}}}}}}
+    w.workspace.saved = copy.deepcopy(w.workspace.data)
+    w.refresh_plans(); w.plan_tree.setCurrentIndex(w.plan_model.index(0, 0))
+    enabled_state = w.row_model.item(0, 2)
+    disabled_state = w.row_model.item(1, 2)
+    step_state = w.row_model.item(2, 0).child(0, 2)
+    assert enabled_state.text() == '启用' and disabled_state.text() == '停用'
+    assert disabled_state.foreground().color().name() == theme.DANGER
+    assert disabled_state.background().color().name() == theme.DANGER_LIGHT
+    assert disabled_state.font().bold() is True
+    assert step_state.text() == '停用' and step_state.foreground().color().name() == theme.DANGER
+    w.workspace.saved = copy.deepcopy(w.workspace.data); w.close()
+
+
 def test_status_row_stays_compact_with_long_live_text(app, tmp_path):
     """三段状态合并为单行固定高；长观察文案精简显示，完整信息保留在 tooltip。"""
     w = Workbench(tmp_path, observe=False)

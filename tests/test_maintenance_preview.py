@@ -103,3 +103,38 @@ def test_legacy_cdm_condition_can_resolve_unlinked_exact_cooldown_id():
     action={'spellID':1240047,'strategies':{1:{'mode':'use','conditions':{1:{
         'kind':'cdmBuff','value':True,'spellID':400647}}}}}
     assert evaluate_row(action,state)[0] is True
+
+def _group(mode,*conditions):
+    return {'mode':mode,'conditions':{i+1:c for i,c in enumerate(conditions)}}
+
+def test_use_strategy_groups_combine_or_while_group_conditions_stay_and():
+    combat={'kind':'combat','value':True}
+    r={'spellID':10157,'strategies':{
+        1:_group('use',combat,{'kind':'moving','value':True}),
+        2:_group('use',combat,{'kind':'cdmBuff','value':False,'spellID':10157}),
+        3:_group('use',combat,{'kind':'cdmBuff','value':True,'spellID':10157}),
+    }}
+    # 规则1 因 moving=False 失败，规则2 失败，规则3 成功 → 组间 OR 通过。
+    assert evaluate_row(r,{'combat':True,'moving':False,'cdm_buff':{10157:True}})==(True,'策略满足；仍需资格、优先级与运行门禁')
+    # 没有确定 True、存在 UNKNOWN 时保持未知，不得当成满足或拒绝。
+    assert evaluate_row(r,{'combat':True,'moving':False,'cdm_buff':{}})[0] is None
+    # 全部确定为 False 才拒绝；无 True 而有 UNKNOWN 时保持未知。
+    both={'spellID':10157,'strategies':{
+        1:_group('use',combat,{'kind':'moving','value':True}),
+        2:_group('use',combat,{'kind':'cdmBuff','value':False,'spellID':10157}),
+    }}
+    assert evaluate_row(both,{'combat':True,'moving':True,'cdm_buff':{10157:True}})[0] is True
+    assert evaluate_row(both,{'combat':True,'moving':True,'cdm_buff':{}})[0] is True
+    assert evaluate_row(both,{'combat':True,'moving':False,'cdm_buff':{}})[0] is None
+    assert evaluate_row(both,{'combat':True,'moving':False,'cdm_buff':{10157:True}})==(False,'使用策略未满足')
+    assert evaluate_row({'spellID':10157},{'combat':True})[0] is True
+
+def test_skip_unknown_still_blocks_when_use_or_is_true_and_skip_stays_or():
+    r={'spellID':10157,'strategies':{
+        1:_group('use',{'kind':'combat','value':True}),
+        2:_group('skip',{'kind':'cdmBuff','value':True,'spellID':10157}),
+        3:_group('skip',{'kind':'moving','value':True}),
+    }}
+    assert evaluate_row(r,{'combat':True,'cdm_buff':{10157:False},'moving':False})[0] is True
+    assert evaluate_row(r,{'combat':True,'cdm_buff':{10157:False},'moving':True})==(False,'跳过策略满足')
+    assert evaluate_row(r,{'combat':True,'cdm_buff':{},'moving':False})[0] is None

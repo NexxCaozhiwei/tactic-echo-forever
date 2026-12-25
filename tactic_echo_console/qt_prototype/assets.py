@@ -80,7 +80,7 @@ class AssetService(QObject):
         self._manifest_loads=0;self._queued_sync_tool=None;self._sync_active=False
         self.base_cache=Path(root)/'resource-cache'
         if Path(root).name=='TEKNextQtWorkspace':
-            repository=next((p.parent for p in Path(sys.executable).parents if p.name=='dist'),None) if getattr(sys,'frozen',False) else Path(__file__).resolve().parents[4]
+            repository=next((p.parent for p in Path(sys.executable).parents if p.name=='dist'),None) if getattr(sys,'frozen',False) else Path(__file__).resolve().parents[2]
             if repository and (repository/'experiments').is_dir():
                 shared=repository/'local-data/resource-cache'
                 if not shared.exists() and self.base_cache.exists(): shutil.copytree(self.base_cache,shared)

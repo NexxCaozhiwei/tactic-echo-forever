@@ -8,7 +8,7 @@ import traceback
 from pathlib import Path
 
 ENTRY = Path(__file__).resolve().with_name('qt_workbench.py')
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[1]
 LOG = REPO / 'build' / 'tek-next-qt-launcher.log'
 MODULES = ('PySide6', 'windows_capture', 'cv2', 'numpy', 'PIL')
 

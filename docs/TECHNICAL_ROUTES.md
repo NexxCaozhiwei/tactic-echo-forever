@@ -1,5 +1,17 @@
 # TEF Next 实验技术路线汇总
 
+## 2026-12-25 战斗中移动信号与源码启动器图标缓存对齐
+
+Format 10 公开状态移动位改用战斗中仍公开的 `IsPlayerMoving()` 布尔值，`GetUnitSpeed` 降级为回退，修复站定条件在战斗中长期 UNKNOWN；同时修正 3.0.0 迁移遗留的两处 `Path.parents` 层级（`qt_workbench_launcher.py` 的 `REPO`、`assets.py` 的源码共享缓存仓库根），使无控制台源码启动与 EXE 共用同一套完整图标缓存与仓库内日志路径。详见[当前状态](CURRENT_STATUS.md)。
+
+## 2026-12-25 使用策略规则组间由 AND 改为 OR
+
+用户选择全局 OR（而非每行可配置）：`evaluate_row` 的使用策略组间改为三态 OR，组内条件仍为 AND，跳过策略仍 OR 优先且未知不授权；全部派发与预览路径共用该入口。相对原版 2.5.0 主动偏离，已同步差分测试契约与界面文案，风险是放宽所有已保存 APL 行的使用门禁。验证、产物指纹与实机边界见[当前状态](CURRENT_STATUS.md)。
+
+## 2026-12-25 HP／MP／职业能量十档化（10% 分档）
+
+把 Format 10 自身生命（1771）、当前资源（1772）、法力（1773）由五档改为十档，与目标生命（1791）统一；仍各占 1 格，零新增格位。复用既有 `RESOURCE_BANDS[10]` 与 Step 色阶曲线，全链路改动集中在 `Format10Resources.lua`、`format10_observer.py`、`strategy_preview.py` 与 `band_selection.py`，保持 `NATIVE_VISUAL`／`OBSERVATION_ONLY` 来源质量与保守三态求值，旧配置无需迁移。验证、部署指纹与实机未测边界见[当前状态](CURRENT_STATUS.md)及[策略条件能力注册表](CONDITION_CAPABILITY_REGISTRY.md)。
+
 ## 2026-12-25 窗口模式 WGC 扩展帧尺寸修复与无控制台源码启动器
 
 窗口模式 `1557×973` 下 TEK Qt 无法识别 AP：WGC 实际帧尺寸恒等于 `DwmGetWindowAttribute(DWMWA_EXTENDED_FRAME_BOUNDS)` 的 `1559×1012`（含标题栏与边框），既不等于客户区 `1557×973` 也不等于 `GetWindowRect` 尺寸，原采集器仅接受前两者导致每轮 `WgcCaptureError`。`bridge.game_window()` 现记录 `extended_frame_bounds`，`WgcMatrixCapture.capture()` 接受 `extended_bounds` 并据此计算客户区在帧内偏移；质量日志改为记录异常类型与详情。窗口尺寸改变导致 DWM 扩展帧与 Win32 客户区不同步时仍会失效，需在游戏内重新应用分辨率并 `/reload`。另新增无控制台源码启动器 `启动TEK-Next-Qt工作台_无控制台.vbs` 与 `qt_workbench_launcher.py`，双击零黑框、依赖自检与异常落盘 `build/tek-next-qt-launcher.log`，原带控制台 bat 保留调试用途；详见[Qt 工作台稳定源码启动器](QT_SOURCE_LAUNCHER.md)。窗口模式实机 `1557×973` 已验证识别正常。

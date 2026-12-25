@@ -16,7 +16,9 @@ def test_band_bounds_and_labels_are_half_open_except_last_band():
     assert band_bounds(9, 10) == (90, 100)
     assert band_label(1, 5) == '20–40'
     assert band_label(9, 10) == '90–100'
-    assert bands_for_kind('mana') == 5
+    assert bands_for_kind('health') == 10
+    assert bands_for_kind('resource') == 10
+    assert bands_for_kind('mana') == 10
     assert bands_for_kind('targetHealth') == 10
     assert bands_for_kind('distance') is None
     assert band_bounds(5, 5) is None
@@ -31,7 +33,9 @@ def test_contiguous_selection_maps_to_min_max_and_rejects_legacy_non_aligned():
     assert bounds_from_selection([0, 2], 5) is None
     assert bounds_from_selection([5], 5) is None
     assert selection_from_bounds(0, 39, 5) == [0, 1]
+    assert selection_from_bounds(0, 39, 10) == [0, 1, 2, 3]
     assert selection_from_bounds(80, 100, 5) == [4]
+    assert selection_from_bounds(80, 100, 10) == [8, 9]
     assert selection_from_bounds(40, 100, 5) == [2, 3, 4]
     assert selection_from_bounds(0, 50, 5) == []
     assert selection_from_bounds(1, 39, 5) == []
@@ -114,12 +118,12 @@ def test_preview_hysteresis_thresholds_never_return_unknown_on_any_band():
     }
     low = {'kind': 'mana', 'min': 0, 'max': 39}
     high = {'kind': 'mana', 'min': 80, 'max': 100}
-    for index in range(5):
-        lo, hi = band_bounds(index, 5)
+    for index in range(10):
+        lo, hi = band_bounds(index, 10)
         fields['生命和资源观察'] = {'法力': {'区间': (lo, hi + (1 if hi < 100 else 0)),
                                            '来源': 'NATIVE_VISUAL', '质量': 'OBSERVATION_ONLY'}}
-        expected_low = index < 2
-        expected_high = index == 4
+        expected_low = index < 4
+        expected_high = index >= 8
         assert preview_row({'strategies': {1: {'mode': 'use', 'conditions': {1: low}}}},
                            fields, 10.1, mode='priority')[0] is expected_low
         assert preview_row({'strategies': {1: {'mode': 'use', 'conditions': {1: high}}}},

@@ -2,6 +2,8 @@
 
 更新时间：2026-12-25
 
+> 当前口径：自身生命、当前资源、法力已由 5 档（20%）统一改为 10 档（10%），与目标生命一致；本文下方历史条目中涉及「5 档」的描述保留当时记录语义，以本条与[当前状态](CURRENT_STATUS.md)为准。格位不变（1771／1772／1773／1791 各 1 格），来源与质量仍为 `NATIVE_VISUAL`／`OBSERVATION_ONLY`，旧配置 `min`/`max` 无需迁移。
+
 ## 2026-12-25 潜行者连击点接入 AP
 
 依据原版 1.1.11／1.1.12 技术文档，在独立实验 Format 10 协议中新增连击点公开观察页，并把 `comboPoints` 从 `UNSUPPORTED` 升级为 `PUBLIC`：
@@ -104,9 +106,9 @@
 | `targetDead` | `value` | 全职业 | Format 10 公开环境页 1：存活／死亡状态 | `PUBLIC` | 全部模式；仅读取公开状态，不由目标类型推断 |
 | `enemies` | `min`、`max` | 全职业 | Format 10 公开可见敌人数页（精确计数或公开区间） | `PUBLIC` | 全部模式；保守三态：观察区间完全在条件区间内为真、完全在外为假、交叉为未知；公开状态缺失或区间非法为未知 |
 | `nearbyEnemies` | `min`、`max`、`radius` | 全职业 | Format 10 公开半径计数页 | `LIMITED` | 支持 5、10、20、25、30、35 码。新建 UI 不提供 40 码；旧 40 码值保留，求值说明缺少公开观察页并返回未知 |
-| `health` | `min`、`max` | 全职业 | Format 10 `生命和资源观察` 自身生命 5 档（`NATIVE_VISUAL`／`OBSERVATION_ONLY`） | `LIMITED` | 仅 `priority`／`list` 消费；普通公开预览与增益维护不消费并返回未知；区间按保守三态比较，来源质量不改标 |
-| `resource` | `min`、`max` | 全职业 | Format 10 `生命和资源观察` 当前资源 5 档（`NATIVE_VISUAL`／`OBSERVATION_ONLY`） | `LIMITED` | 同 `health`；仅 `priority`／`list` 消费 |
-| `mana` | `min`、`max` | 全职业 | Format 10 `生命和资源观察` 法力 5 档（`NATIVE_VISUAL`／`OBSERVATION_ONLY`） | `LIMITED` | 同 `health`；仅 `priority`／`list` 消费 |
+| `health` | `min`、`max` | 全职业 | Format 10 `生命和资源观察` 自身生命 10 档（`NATIVE_VISUAL`／`OBSERVATION_ONLY`） | `LIMITED` | 仅 `priority`／`list` 消费；普通公开预览与增益维护不消费并返回未知；区间按保守三态比较，来源质量不改标 |
+| `resource` | `min`、`max` | 全职业 | Format 10 `生命和资源观察` 当前资源 10 档（`NATIVE_VISUAL`／`OBSERVATION_ONLY`） | `LIMITED` | 同 `health`；仅 `priority`／`list` 消费 |
+| `mana` | `min`、`max` | 全职业 | Format 10 `生命和资源观察` 法力 10 档（`NATIVE_VISUAL`／`OBSERVATION_ONLY`） | `LIMITED` | 同 `health`；仅 `priority`／`list` 消费 |
 | `targetHealth` | `min`、`max` | 全职业 | Format 10 `生命和资源观察` 目标生命 10 档（`NATIVE_VISUAL`／`OBSERVATION_ONLY`） | `LIMITED` | 同 `health`；仅 `priority`／`list` 消费 |
 | `targetCasting` | `value` | 全职业 | Format 10 `施法观察` 目标状态（`NATIVE_VISUAL`／`OBSERVATION_ONLY`） | `LIMITED` | 仅 `priority`／`list` 消费；目标状态为施法或引导为真、空闲为假、其他为未知 |
 | `targetInterruptible` | `value` | 全职业 | Format 10 `施法观察` 目标可打断（`NATIVE_VISUAL`／`OBSERVATION_ONLY`） | `LIMITED` | 仅 `priority`／`list` 消费；只接受明确布尔值 |

@@ -6,7 +6,7 @@ local V=lab.Format10Codec.VISUAL
 local BANDS=lab.Format10Codec.RESOURCE_BANDS
 local host,textures,cell=nil,{},0
 local indices={1771,1772,1773,1791}
-local five,ten=nil,nil
+local curve10=nil
 local function color(i,count)
  local c=BANDS[count][i+1]
  return c[1]/255,c[2]/255,c[3]/255
@@ -33,13 +33,12 @@ end
 function M.update(dt)
  elapsed=elapsed+dt; if elapsed<0.2 then return end; elapsed=0
  for _,t in ipairs(textures) do t:SetVertexColor(V.unknown[1]/255,V.unknown[2]/255,V.unknown[3]/255,1) end
- if not five then local ok,c=pcall(curve,5); if ok then five=c end end
- if not ten then local ok,c=pcall(curve,10); if ok then ten=c end end
+ if not curve10 then local ok,c=pcall(curve,10); if ok then curve10=c end end
  local power
  if type(UnitPowerType)=="function" then local ok,v=pcall(UnitPowerType,"player"); if ok then power=codec.public(v,"number") end end
  for i,t in ipairs(textures) do
   local fn=(i==1 or i==4) and UnitHealthPercent or UnitPowerPercent
-  local c=i==4 and ten or five
+  local c=curve10
   local target=i==4 and "target" or "player"
   local exists=true
   if i==4 then local ok,v=pcall(UnitExists,"target"); exists=ok and codec.public(v,"boolean")==true end

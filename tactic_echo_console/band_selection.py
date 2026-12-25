@@ -1,15 +1,15 @@
 """生命／资源／法力／目标生命／连击点档位的连续多选与 min/max 双向映射。
 
 Format 10 阶梯曲线把每个百分比归入且有且仅归入一个档位：count 个等分中
-第 i 档覆盖 [i*100//count, (i+1)*100//count)，末档包含 100。例如 5 档时
-实际值 40 只属于第 3 档 [40,59]，不属于 [20,39]。
+第 i 档覆盖 [i*100//count, (i+1)*100//count)，末档包含 100。例如 10 档时
+实际值 40 只属于第 4 档 [40,49]，不属于 [30,39]。
 连击点使用 6 个整数单值档位（0～5），第 i 档即 [i, i]。
 
 本模块只处理纯数值映射，不含 Qt 依赖；既供 Qt 区间选择控件使用，也供
 求值器核对档位上界是否包含 100。
 """
 
-BAND_COUNT = {'health': 5, 'resource': 5, 'mana': 5, 'targetHealth': 10, 'comboPoints': 6}
+BAND_COUNT = {'health': 10, 'resource': 10, 'mana': 10, 'targetHealth': 10, 'comboPoints': 6}
 VALID_COUNTS = (5, 6, 10)
 
 

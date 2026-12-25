@@ -141,6 +141,10 @@ def _and(values):
     if False in values: return False
     return None if None in values else True
 
+def _or(values):
+    if True in values: return True
+    return None if None in values else False
+
 def _interval_in_range(low,high,minimum,maximum):
     """有界区间与条件阈值的三态比较；完全在内为真、完全在外为假、交叉为未知。"""
     if (any(type(v) not in (int,float) or not math.isfinite(v) for v in (low,high))
@@ -527,13 +531,16 @@ def evaluate_row(row,state):
     if passed_unknown:
         notes.append('技能资格条件未知按约束放行：'+', '.join(sorted(passed_unknown)))
     suffix='；'+'；'.join(notes) if notes else ''
+    # 跳过策略任一组满足即拒绝；跳过状态未知时不授权。
+    # 使用策略组间为 OR（组内仍为 AND）：任一组确定满足即通过，
+    # 全部确定为 False 才拒绝，存在 UNKNOWN 且无 True 时保持未知。
+    unknown_reason=next((reason for reason in reasons
+                         if not reason.startswith(('CDM 来源 ','光环来源 ','档位来源 ','施法来源 ','连击点来源 '))),'策略状态未知')
     if True in skip: return False,'跳过策略满足'+suffix
-    if False in use: return False,'使用策略未满足'+suffix
-    if None in skip or None in use:
-        unknown_reason=next((reason for reason in reasons
-                             if not reason.startswith(('CDM 来源 ','光环来源 ','档位来源 ','施法来源 ','连击点来源 '))),'策略状态未知')
-        return None,unknown_reason+suffix
-    return True,'策略满足；仍需资格、优先级与运行门禁'+suffix
+    if None in skip: return None,unknown_reason+suffix
+    if not use or _or(use) is True: return True,'策略满足；仍需资格、优先级与运行门禁'+suffix
+    if None in use: return None,unknown_reason+suffix
+    return False,'使用策略未满足'+suffix
 
 def preview(rows,state,enabled):
     if enabled is not True: return {'status':'DISABLED' if enabled is False else 'UNKNOWN','reason':'维护未启用或状态未知','rows':[]}

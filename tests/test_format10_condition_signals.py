@@ -41,8 +41,8 @@ def _band(index, count):
 
 
 def _bands_input():
-    return {'自身生命': _band(3, 5), '当前资源': _band(2, 5),
-            '法力': _band(1, 5), '目标生命': _band(8, 10)}
+    return {'自身生命': _band(6, 10), '当前资源': _band(4, 10),
+            '法力': _band(1, 10), '目标生命': _band(8, 10)}
 
 
 def _cast_input(**overrides):
@@ -75,13 +75,13 @@ def test_resource_band_conditions_use_conservative_interval_semantics():
     fields['生命和资源观察'] = _bands_input()
     state = public_state(fields, 10.1, mode='priority')
     assert state['allow_native_bands'] is True
-    assert state['bands']['health'] == {'low': 60, 'high': 80, 'count': 5, 'upper_exclusive': True,
+    assert state['bands']['health'] == {'low': 60, 'high': 70, 'count': 10, 'upper_exclusive': True,
                                         'source': 'NATIVE_VISUAL', 'quality': 'OBSERVATION_ONLY'}
     assert public_state(fields, 10.1, mode='maintenance')['allow_native_bands'] is False
 
     result, reason = preview_row(_row({'kind': 'health', 'min': 60, 'max': 85}), fields, 10.1, mode='priority')
     assert result is True and '档位来源 NATIVE_VISUAL／OBSERVATION_ONLY' in reason
-    result, reason = preview_row(_row({'kind': 'health', 'min': 50, 'max': 70}), fields, 10.1, mode='priority')
+    result, reason = preview_row(_row({'kind': 'health', 'min': 65, 'max': 85}), fields, 10.1, mode='priority')
     assert result is None and '公开状态未知' in reason
     assert preview_row(_row({'kind': 'health', 'min': 81, 'max': 100}), fields, 10.1, mode='priority')[0] is False
     result, reason = preview_row(_row({'kind': 'health', 'min': 60, 'max': 85}), fields, 10.1, mode='public')
@@ -94,7 +94,7 @@ def test_resource_band_conditions_use_conservative_interval_semantics():
     result, reason = preview_row(_row({'kind': 'mana', 'min': 0, 'max': 100}), fields, 10.1, mode='priority')
     assert result is None and '公开状态未知：mana' in reason
     # 同一状态在优先级入口也可消费
-    fields['生命和资源观察']['法力'] = _band(1, 5)
+    fields['生命和资源观察']['法力'] = _band(1, 10)
     priority = preview_priority({1: _row({'kind': 'targetHealth', 'min': 80, 'max': 100})}, fields, 10.1)
     assert priority['status'] == 'CANDIDATE' and priority['candidate']['index'] == 1
 

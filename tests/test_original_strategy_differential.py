@@ -70,7 +70,12 @@ def test_strategy_combination_matches_original(mode,combat,moving,original):
 
 
 @pytest.mark.parametrize('values',itertools.product((True,False,None),repeat=4))
-def test_multiple_use_and_skip_groups_match_original_and_unknown_semantics(values,original):
+def test_multiple_use_groups_or_and_skip_stays_original_unknown_semantics(values,original):
+    """TEFN 主动偏离原版 2.5.0：使用策略组间由 AND 改为 OR。
+
+    组内条件仍为 AND，跳过策略仍为 OR 且优先，未知资格放行约束不变。
+    仍调用原版 Lua 作单向下界对照：跳过与原版一致、原版 AND 满足时 OR 必满足。
+    """
     lua,custom=original
     custom.ConditionView=lua.eval('function() return "synthetic" end')
     combat,moving,usable,in_range=values
@@ -86,11 +91,14 @@ def test_multiple_use_and_skip_groups_match_original_and_unknown_semantics(value
     python_state={'combat':combat,'moving':moving,'usable':{10157:usable},
                   'power_ok':{10157:True},'in_range':{10157:in_range}}
     actual=evaluate_row(row,python_state)[0]
-    if original_result is None and actual is True and (usable is None or in_range is None):
-        # TEFN 明确沿用用户约束：可用性／单位范围未知不否决；原版未知仍保持未知。
-        assert actual is True
-    else:
-        assert actual is original_result
+    # 独立于 evaluate_row 的 OR 语义期望：组内 AND、组间 OR、跳过优先且未知不授权。
+    group1=False if False in (combat,moving) else None if None in (combat,moving) else True
+    group2=False if usable is False else True  # usable UNKNOWN 按约束放行
+    skip=True if in_range is True else False   # range UNKNOWN 按约束放行
+    expected=False if skip is True else True if True in (group1,group2) else None if None in (group1,group2) else False
+    assert actual is expected
+    if in_range is True: assert original_result is False
+    if original_result is True: assert actual is True
 
 @pytest.mark.parametrize('kind',['range','learned','succeeded'])
 @pytest.mark.parametrize('value',[True,False,None])

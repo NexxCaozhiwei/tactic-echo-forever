@@ -382,7 +382,7 @@ class Format10Observer:
             fields['配置观察质量']='VALID'
             fields['配置观察诊断']={'revision':p[30],'total':16,'reason':'Format 10 CDM 公开分页'}
         bands={}
-        for name,index,count in (('自身生命',1771,5),('当前资源',1772,5),('法力',1773,5),('目标生命',1791,10)):
+        for name,index,count in (('自身生命',1771,10),('当前资源',1772,10),('法力',1773,10),('目标生命',1791,10)):
             value=resource_band(visual[index],count)
             bands[name]={'区间':None if value is None else (value*100//count,(value+1)*100//count),
                          '来源':'NATIVE_VISUAL','质量':'OBSERVATION_ONLY' if value is not None else 'UNKNOWN'}
