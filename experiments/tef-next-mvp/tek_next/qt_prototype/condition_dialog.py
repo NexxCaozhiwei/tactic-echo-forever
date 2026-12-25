@@ -88,13 +88,17 @@ class ConditionDialog(QDialog):
         for text,value in (('敌对','enemy'),('友方','friendly'),('自身','self'),('无目标','none'),('中立','neutral')): self.target.addItem(text,value)
         self.control=QComboBox()
         for text,value in (('任意','any'),('昏迷','stun'),('恐惧','fear'),('迷惑','confuse')): self.control.addItem(text,value)
+        self.classification=QComboBox()
+        for value,label in CONDITION_CAPABILITIES['targetClassification']['values']: self.classification.addItem(label,value)
+        self.creature_type=QComboBox()
+        for value,label in CONDITION_CAPABILITIES['targetCreatureType']['values']: self.creature_type.addItem(label,value)
         for name,widget in (('条件类型',self.kind),('说明',self.description),('状态',self.value),('HP／MP 区间（连续多选）',self.band_picker),('最小值',self.minimum),('最大值',self.maximum),('范围',self.radius)): form.addRow(name,widget)
         self.band_label=form.labelForField(self.band_picker)
         form.addRow('观察 SpellID（非派发技能）',self.identity)
         self.identity_label=form.labelForField(self.identity)
         form.addRow('TEFN 观察依赖',self.dependency)
         form.addRow('选择当前 CDM 项',self.cdm_choice)
-        for name,widget in (('CDM 冷却 ID（内部）',self.cooldown_id),('CDM 分类（内部）',self.cdm_category),('目标类型',self.target),('失控类型',self.control)): form.addRow(name,widget)
+        for name,widget in (('CDM 冷却 ID（内部）',self.cooldown_id),('CDM 分类（内部）',self.cdm_category),('目标类型',self.target),('失控类型',self.control),('目标分类',self.classification),('目标生物类型',self.creature_type)): form.addRow(name,widget)
         buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel); buttons.accepted.connect(self.accept_checked); buttons.rejected.connect(self.reject); form.addRow(buttons)
         self.kind.currentIndexChanged.connect(self.update_fields)
         self.cdm_choice.activated.connect(self.select_cdm_entry)
@@ -108,7 +112,7 @@ class ConditionDialog(QDialog):
             for key,widget in (('min',self.minimum),('max',self.maximum),('cooldownID',self.cooldown_id)):
                 if condition.get(key) is not None: widget.setText(str(condition[key]))
             if input_spell is not None: self.identity.setText(str(input_spell))
-            for key,widget in (('value',self.value),('target',self.target),('control',self.control),('radius',self.radius),('cdmCategory',self.cdm_category)):
+            for key,widget in (('value',self.value),('target',self.target),('control',self.control),('radius',self.radius),('cdmCategory',self.cdm_category),('classification',self.classification),('creatureType',self.creature_type)):
                 if condition.get(key) is not None:
                     i=widget.findData(condition[key]); widget.setCurrentIndex(i if i>=0 else -1)
             for i in range(1,self.cdm_choice.count()):
@@ -178,14 +182,16 @@ class ConditionDialog(QDialog):
         if label: label.setText('CDM 提示框里的 SpellID' if is_cdm else '观察 SpellID（非派发技能）')
         # auraPresence 采用双模：不填层数时为存在性（状态下拉），填层数时为范围判断。
         # 因此状态下拉与 min/max 同时显示，由保存逻辑按是否填写层数择一。
-        value_visible=kind is not None and (kind not in NUMERIC or kind=='auraPresence') and kind!='targetType'
+        value_visible=kind is not None and (kind not in NUMERIC or kind=='auraPresence') and kind not in ('targetType','targetClassification','targetCreatureType')
         band_count=bands_for_kind(kind)
         if band_count:
             if self.band_picker.count != band_count: self.band_picker.rebuild(band_count)
             self.band_picker.set_bounds(self._read_numeric(self.minimum),self._read_numeric(self.maximum))
         self.band_picker.setVisible(band_count is not None)
-        if self.band_label: self.band_label.setVisible(band_count is not None)
-        for widget,visible in ((self.value,value_visible),(self.minimum,kind in NUMERIC),(self.maximum,kind in NUMERIC),(self.radius,kind=='nearbyEnemies'),(self.identity,identity_visible),(self.cdm_choice,is_cdm),(self.cooldown_id,False),(self.cdm_category,False),(self.target,kind=='targetType'),(self.control,kind=='lossOfControl')):
+        if self.band_label:
+            self.band_label.setText('连击点区间（0～5 连续多选）' if band_count == 6 else 'HP／MP 区间（连续多选）')
+            self.band_label.setVisible(band_count is not None)
+        for widget,visible in ((self.value,value_visible),(self.minimum,kind in NUMERIC),(self.maximum,kind in NUMERIC),(self.radius,kind=='nearbyEnemies'),(self.identity,identity_visible),(self.cdm_choice,is_cdm),(self.cooldown_id,False),(self.cdm_category,False),(self.target,kind=='targetType'),(self.control,kind=='lossOfControl'),(self.classification,kind=='targetClassification'),(self.creature_type,kind=='targetCreatureType')):
             widget.setVisible(visible); form.labelForField(widget).setVisible(visible)
         self.dependency.setVisible(is_cdm); form.labelForField(self.dependency).setVisible(is_cdm)
     def update_cdm_dependency(self):
@@ -229,6 +235,8 @@ class ConditionDialog(QDialog):
                     # 未填层数则退回存在性语义，沿用状态下拉的值。
                     result['value']=self.value.currentData()
             elif kind=='targetType': result['target']=self.target.currentData()
+            elif kind=='targetClassification': result['classification']=self.classification.currentData()
+            elif kind=='targetCreatureType': result['creatureType']=self.creature_type.currentData()
             else:
                 result['value']=self.value.currentData()
                 if kind=='lossOfControl': result['control']=self.control.currentData()
@@ -268,7 +276,7 @@ class ConditionDialog(QDialog):
             validate_editor_identity(result,self.parent_spell_id,self.original)
             clean_condition(result)
             if self.original:
-                extra=set(self.original)-set(result)-{'value','min','max','spellID','cdmSpellID','cooldownID','cdmCategory','target','radius','control'}
+                extra=set(self.original)-set(result)-{'value','min','max','spellID','cdmSpellID','cooldownID','cdmCategory','target','radius','control','classification','creatureType'}
                 if extra: raise ValueError('条件包含旧版或未知字段，请在原工作台编辑。')
             self.result_condition=result; self.accept()
         except (ValueError,TypeError) as exc: QMessageBox.warning(self,'条件无效',str(exc))

@@ -131,6 +131,10 @@ local function start(mode)
     measured("停止宏与读条序列化",lab.Format10Lifecycle.write,payload)
    end
    if lab.Format10AutoAttack then measured("自动攻击图标序列化",lab.Format10AutoAttack.write,payload) end
+   if lab.Format10ComboPoints then
+    measured("连击点公开状态采集",lab.Format10ComboPoints.update)
+    measured("连击点公开状态序列化",lab.Format10ComboPoints.write,payload)
+   end
    if lab.Format10ActionIcons then measured("动作图标序列化",lab.Format10ActionIcons.write,payload) end
    if lab.RuntimeControls then measured("运行控制序列化",lab.RuntimeControls.write,payload) end
   end

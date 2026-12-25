@@ -5,17 +5,19 @@ import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog
 from editors import KINDS, LABELS, NUMERIC, condition_text, _seconds
 from plan_model import sequence, set_fields, set_behavior, set_internal_cd, replace_strategies
+from condition_capabilities import CONDITION_CAPABILITIES
 
 CATEGORIES = {
     '技能状态': ('usable','range','cooldown','learned','succeeded'),
     '自身状态': ('moving','combat','lossOfControl','health','resource','mana'),
-    '目标与环境': ('distance','enemies','nearbyEnemies','targetType','targetHealth',
-                   'targetCasting','targetInterruptible','targetCastDuration','targetCastRemaining'),
+    '目标与环境': ('distance','enemies','nearbyEnemies','targetType','targetClassification','targetCreatureType',
+                   'targetIsPlayer','targetDead','targetHealth','targetCasting','targetInterruptible',
+                   'targetCastDuration','targetCastRemaining'),
     '光环状态': ('auraPresence',),
     'CDM状态': ('cdmCooldown','cdmBuff'),
     '职业专属': ('comboPoints','arcaneBlastStacks'),
 }
-BOOLEAN_LABELS = {'usable':('可用','不可用'),'range':('范围内','范围外'),'moving':('移动中','站定'),'combat':('战斗中','脱战'),'cooldown':('冷却中','可用'),'auraPresence':('存在','不存在'),'cdmCooldown':('活动','非活动'),'cdmBuff':('存在','不存在'),'learned':('已学','未学'),'succeeded':('已成功','未成功'),'lossOfControl':('存在','不存在'),'targetCasting':('施法／引导中','空闲'),'targetInterruptible':('可打断','不可打断')}
+BOOLEAN_LABELS = {'usable':('可用','不可用'),'range':('范围内','范围外'),'moving':('移动中','站定'),'combat':('战斗中','脱战'),'cooldown':('冷却中','可用'),'auraPresence':('存在','不存在'),'cdmCooldown':('活动','非活动'),'cdmBuff':('存在','不存在'),'learned':('已学','未学'),'succeeded':('已成功','未成功'),'lossOfControl':('存在','不存在'),'targetCasting':('施法／引导中','空闲'),'targetInterruptible':('可打断','不可打断'),'targetIsPlayer':('玩家','非玩家'),'targetDead':('已死亡','存活')}
 
 class Inspector(ttk.Frame):
     def __init__(self, parent, commit):
@@ -91,6 +93,12 @@ class Inspector(ttk.Frame):
                 self.number(panel,si,ci,c,field,label,2000 if kind=='distance' else 10 if kind=='comboPoints' else 4 if kind=='arcaneBlastStacks' else 40,kind!='distance')
             if kind=='nearbyEnemies': self.choice(panel,si,ci,c,'radius','范围', {f'{n} 码':n for n in (5,10,20,25,30,35,40)})
         elif kind=='targetType': self.choice(panel,si,ci,c,'target','目标',{'敌对':'enemy','友方':'friendly','自身':'self','无目标':'none','中立':'neutral'})
+        elif kind=='targetClassification':
+            self.choice(panel,si,ci,c,'classification','目标分类',
+                        {label:value for value,label in CONDITION_CAPABILITIES[kind]['values']})
+        elif kind=='targetCreatureType':
+            self.choice(panel,si,ci,c,'creatureType','目标生物类型',
+                        {label:value for value,label in CONDITION_CAPABILITIES[kind]['values']})
         else:
             yes,no=BOOLEAN_LABELS.get(kind,('是','否')); self.choice(panel,si,ci,c,'value','状态',{yes:True,no:False},True)
             if kind=='lossOfControl': self.choice(panel,si,ci,c,'control','类型',{'任意':'any','昏迷':'stun','恐惧':'fear','迷惑':'confuse'})
@@ -137,6 +145,8 @@ class Inspector(ttk.Frame):
             kind=visible[selection[0]][1]; c={'kind':kind}
             if kind in NUMERIC: c['min']=0; c.update({'radius':10} if kind=='nearbyEnemies' else {})
             elif kind=='targetType': c['target']='enemy'
+            elif kind=='targetClassification': c['classification']='normal'
+            elif kind=='targetCreatureType': c['creatureType']='beast'
             else: c['value']=True; c.update({'control':'any'} if kind=='lossOfControl' else {})
             try:
                 strategies=copy.deepcopy(self.row.get('strategies') or {}); sequence(strategies,8)

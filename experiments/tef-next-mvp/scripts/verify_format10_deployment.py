@@ -1,8 +1,9 @@
 """校验 TEF_Format10_Probe 游戏端部署与源码清单的一致性（只读）。
 
-TOC 声明的每一个文件都必须在游戏端存在且内容哈希一致；否则退出码非 0，
-并逐项列出缺失或不一致的文件。用于防止新增/重命名 Lua 后只部署部分文件，
-导致 Probe 引用到不存在的模块、标记页永不写入矩阵的静默失效。
+游戏端 TOC 必须与源码 TOC 内容一致，且 TOC 声明的每一个文件都必须在游戏端
+存在且内容哈希一致；否则退出码非 0，并逐项列出缺失或不一致的文件。
+用于防止新增/重命名 Lua 后只部署部分文件或漏部署 TOC，导致新模块根本不被
+客户端加载、标记页永不写入矩阵的静默失效。
 
 用法：
     py scripts/verify_format10_deployment.py [--game-root 路径] [--source 路径]
@@ -64,6 +65,12 @@ def verify(source, addon):
     declared = toc_files(toc)
     missing = []
     mismatch = []
+    deployed_toc = target / TOC_NAME
+    if not deployed_toc.is_file():
+        missing.append(TOC_NAME)
+    elif sha256(deployed_toc) != sha256(toc):
+        # 游戏端 TOC 落后时，即使新模块文件已复制到位，客户端也不会加载它们。
+        mismatch.append(TOC_NAME + '（游戏端 TOC 与源码不一致，新增模块未被声明）')
     for name in declared:
         base = Path(name).name
         src = source / base

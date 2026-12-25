@@ -4,15 +4,19 @@ import math
 import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog
 from plan_model import CONDITION_KINDS, sequence, set_fields, set_behavior, set_internal_cd, set_legacy, replace_group, replace_strategies
+from condition_capabilities import CONDITION_CAPABILITIES
 
-KINDS={'usable':'技能可用性','range':'技能范围','distance':'目标距离','moving':'移动状态','enemies':'可见敌人数','nearbyEnemies':'范围内敌人数','auraPresence':'光环存在状态','cdmCooldown':'CDM冷却','cdmBuff':'CDM增益','cooldown':'技能冷却','combat':'战斗状态','targetType':'目标类型','learned':'已学技能','succeeded':'成功记录','lossOfControl':'自身失控','comboPoints':'连击点','arcaneBlastStacks':'奥冲层数','health':'自身生命档位','resource':'当前资源档位','mana':'法力档位','targetHealth':'目标生命档位','targetCasting':'目标施法状态','targetInterruptible':'目标可打断','targetCastDuration':'目标施法总时长','targetCastRemaining':'目标施法剩余时长'}
+KINDS={'usable':'技能可用性','range':'技能范围','distance':'目标距离','moving':'移动状态','enemies':'可见敌人数','nearbyEnemies':'范围内敌人数','auraPresence':'光环存在状态','cdmCooldown':'CDM冷却','cdmBuff':'CDM增益','cooldown':'技能冷却','combat':'战斗状态','targetType':'目标类型','targetClassification':'目标分类','targetCreatureType':'目标生物类型','targetIsPlayer':'目标是否玩家','targetDead':'目标死亡状态','learned':'已学技能','succeeded':'成功记录','lossOfControl':'自身失控','comboPoints':'连击点','arcaneBlastStacks':'奥冲层数','health':'自身生命档位','resource':'当前资源档位','mana':'法力档位','targetHealth':'目标生命档位','targetCasting':'目标施法状态','targetInterruptible':'目标可打断','targetCastDuration':'目标施法总时长','targetCastRemaining':'目标施法剩余时长'}
 NUMERIC={'distance','enemies','nearbyEnemies','comboPoints','arcaneBlastStacks','health','resource','mana','targetHealth','targetCastDuration','targetCastRemaining'}
+BOOL_LABELS={'usable':('可用','不可用'),'range':('范围内','范围外'),'moving':('移动中','站定'),'combat':('战斗中','脱战'),'cooldown':('冷却中','可用'),'auraPresence':('存在','不存在'),'cdmCooldown':('活动','非活动'),'cdmBuff':('存在','不存在'),'learned':('已学','未学'),'succeeded':('已成功','未成功'),'lossOfControl':('存在','不存在'),'targetCasting':('施法／引导中','空闲'),'targetInterruptible':('可打断','不可打断'),'targetIsPlayer':('玩家','非玩家'),'targetDead':('已死亡','存活')}
 LABELS={'auto':'自动','self':'自身','friendly':'友方','enemy':'敌对','neutral':'中立','ground':'地面','none':'无目标',
         'always':'每轮','target':'每目标一次','combat':'每战斗一次','continuous':'持续推荐','edge':'条件重触发',
         'entry':'本条目','spell':'同技能共享','resume':'恢复原位置','exit':'结束原技能组',
         'next':'继续下一项','stop':'停止','true':'是','false':'否',
         'any':'不限','yes':'移动中','no':'站定','active':'活动','inactive':'非活动','buff':'增益','cooldown':'冷却',
         'lt':'<','le':'≤','eq':'=','ne':'≠','ge':'≥','gt':'>','stun':'昏迷','fear':'恐惧','confuse':'迷惑'}
+for _detail_kind in ('targetClassification','targetCreatureType'):
+    LABELS.update(dict(CONDITION_CAPABILITIES[_detail_kind]['values']))
 
 class Choice:
     def __init__(self,var,labels): self.var=var; self.labels=labels; self.reverse={v:k for k,v in labels.items()}
@@ -41,9 +45,10 @@ def condition_text(c):
         detail=f'{c.get("min", "不限")} ～ {c.get("max", "不限")}'
         if kind=='nearbyEnemies': detail+=f'，{c.get("radius", "?")} 码内'
     elif kind=='targetType': detail=LABELS.get(c.get('target'),c.get('target','未知'))
+    elif kind=='targetClassification': detail=LABELS.get(c.get('classification'),c.get('classification','未知'))
+    elif kind=='targetCreatureType': detail=LABELS.get(c.get('creatureType'),c.get('creatureType','未知'))
     else:
-        labels={'usable':('可用','不可用'),'range':('范围内','范围外'),'moving':('移动中','站定'),'combat':('战斗中','脱战'),'cooldown':('冷却中','可用'),'auraPresence':('存在','不存在'),'cdmCooldown':('活动','非活动'),'cdmBuff':('存在','不存在'),'learned':('已学','未学'),'succeeded':('已成功','未成功'),'lossOfControl':('存在','不存在'),'targetCasting':('施法／引导中','空闲'),'targetInterruptible':('可打断','不可打断')}
-        detail=labels.get(kind,('是','否'))[0 if c.get('value',True) else 1]
+        detail=BOOL_LABELS.get(kind,('是','否'))[0 if c.get('value',True) else 1]
         if kind=='lossOfControl': detail=LABELS.get(c.get('control','any'),'任意')+' · '+detail
         if kind in ('auraPresence','cdmCooldown','cdmBuff','learned','succeeded'): detail+=f' · ID {c.get("spellID") or "本技能"}'
     return f'{name}：{detail}'
@@ -122,6 +127,8 @@ class RowEditor:
         self.minimum=_entry(fields,'下限',''); self.maximum=_entry(fields,'上限',''); self.spell=_entry(fields,'观察技能 ID',''); self.radius=_entry(fields,'范围（码）','')
         self.target_kind=_select(fields,'目标类型',('enemy','friendly','self','none','neutral'),'enemy')
         self.control=_select(fields,'失控类型',('any','stun','fear','confuse'),'any')
+        self.classification=_select(fields,'目标分类',tuple(dict(CONDITION_CAPABILITIES['targetClassification']['values'])),'normal')
+        self.creature_type=_select(fields,'目标生物类型',tuple(dict(CONDITION_CAPABILITIES['targetCreatureType']['values'])),'beast')
         self.kind.var.trace_add('write',lambda *_:self.update_condition_fields())
         self.update_condition_fields()
         buttons=ttk.Frame(page); buttons.pack(fill='x'); ttk.Button(buttons,text='新增条件',command=lambda:self.save_condition(False)).pack(side='left'); ttk.Button(buttons,text='修改所选条件',command=lambda:self.save_condition(True)).pack(side='left'); ttk.Button(buttons,text='删除条件',command=self.delete_condition).pack(side='left')
@@ -180,17 +187,19 @@ class RowEditor:
         self.kind.set(kind); self.value.set('true' if c.get('value',True) else 'false')
         self.minimum.set(str(c.get('min',''))); self.maximum.set(str(c.get('max',''))); self.spell.set(str(c.get('spellID',''))); self.radius.set(str(c.get('radius','')))
         self.target_kind.set(c.get('target','enemy')); self.control.set(c.get('control','any'))
+        self.classification.set(c.get('classification','normal')); self.creature_type.set(c.get('creatureType','beast'))
 
     def update_condition_fields(self):
         kind=self.kind.get()
-        for widget in (self.value,self.minimum,self.maximum,self.spell,self.radius,self.target_kind,self.control): widget.line.pack_forget()
+        for widget in (self.value,self.minimum,self.maximum,self.spell,self.radius,self.target_kind,self.control,self.classification,self.creature_type): widget.line.pack_forget()
         if kind in NUMERIC:
             self.minimum.line.pack(fill='x',pady=2); self.maximum.line.pack(fill='x',pady=2)
             if kind=='nearbyEnemies': self.radius.line.pack(fill='x',pady=2)
         elif kind=='targetType': self.target_kind.line.pack(fill='x',pady=2)
+        elif kind=='targetClassification': self.classification.line.pack(fill='x',pady=2)
+        elif kind=='targetCreatureType': self.creature_type.line.pack(fill='x',pady=2)
         else:
-            labels={'usable':('可用','不可用'),'range':('范围内','范围外'),'moving':('移动中','站定'),'combat':('战斗中','脱战'),'cooldown':('冷却中','可用'),'auraPresence':('存在','不存在'),'cdmCooldown':('活动','非活动'),'cdmBuff':('存在','不存在'),'learned':('已学','未学'),'succeeded':('已成功','未成功'),'lossOfControl':('存在','不存在'),'targetCasting':('施法／引导中','空闲'),'targetInterruptible':('可打断','不可打断')}
-            current=self.value.get(); yes,no=labels.get(kind,('是','否'))
+            current=self.value.get(); yes,no=BOOL_LABELS.get(kind,('是','否'))
             self.value.labels={'true':yes,'false':no}; self.value.reverse={yes:'true',no:'false'}; self.value.box.configure(values=(yes,no)); self.value.set(current if current in ('true','false') else 'true'); self.value.line.pack(fill='x',pady=2)
             if kind in ('auraPresence','cdmCooldown','cdmBuff','learned','succeeded'): self.spell.line.pack(fill='x',pady=2)
             if kind=='lossOfControl': self.control.line.pack(fill='x',pady=2)
@@ -208,7 +217,7 @@ class RowEditor:
             kind=self.kind.get()
             if kind not in KINDS: raise ValueError('条件类型无效')
             c=copy.deepcopy(old)
-            for field in ('kind','value','min','max','spellID','radius','target','control','op','threshold'): c.pop(field,None)
+            for field in ('kind','value','min','max','spellID','radius','target','control','op','threshold','classification','creatureType'): c.pop(field,None)
             c['kind']=kind
             if kind in NUMERIC:
                 for field,var in (('min',self.minimum),('max',self.maximum)):
@@ -224,6 +233,8 @@ class RowEditor:
                     if radius not in (5,10,20,25,30,35,40): raise ValueError('请选择有效范围')
                     c['radius']=radius
             elif kind=='targetType': c['target']=self.target_kind.get()
+            elif kind=='targetClassification': c['classification']=self.classification.get()
+            elif kind=='targetCreatureType': c['creatureType']=self.creature_type.get()
             else: c['value']=self.value.get()=='true'
             if kind=='lossOfControl': c['control']=self.control.get()
             if kind in ('auraPresence','cdmCooldown','cdmBuff','learned','succeeded') and self.spell.get().strip():

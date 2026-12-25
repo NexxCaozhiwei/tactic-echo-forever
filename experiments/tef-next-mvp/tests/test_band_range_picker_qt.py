@@ -45,6 +45,30 @@ def test_picker_click_transitions_with_real_qt_buttons(qt_app):
     picker.close()
 
 
+def test_picker_six_combo_point_bands_with_real_qt_buttons(qt_app):
+    picker = BandRangePicker(6)
+    emitted = []
+    picker.selection_changed.connect(lambda lo, hi: emitted.append((lo, hi)))
+
+    def click(index):
+        emitted.clear()
+        picker.buttons[index].click()
+        return emitted
+
+    assert [b.text() for b in picker.buttons] == ['0', '1', '2', '3', '4', '5']
+    assert click(2) == [(2, 2)]
+    assert picker.selected() == [2] and '连击点 2～2' in picker.caption.text()
+    assert click(5) == [(2, 5)]
+    assert picker.selected() == [2, 3, 4, 5]
+    assert click(2) == [(3, 5)]
+    assert click(5) == [(3, 4)]
+    assert click(3) == [(4, 4)]
+    assert picker.selected() == [4]
+    assert click(4) == [(None, None)]
+    assert picker.selected() == [] and '未选档位' in picker.caption.text()
+    picker.close()
+
+
 def test_inline_condition_band_picker_syncs_min_max_without_loop(qt_app):
     committed = []
     condition = {'kind': 'mana', 'min': 0, 'max': 39}

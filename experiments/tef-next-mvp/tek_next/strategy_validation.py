@@ -4,7 +4,7 @@ import copy
 from condition_capabilities import CONDITION_CAPABILITIES, supported_kinds
 
 KINDS=set(supported_kinds())
-FIELDS={'kind','value','min','max','spellID','cdmSpellID','cooldownID','cdmCategory','op','threshold','target','radius','control'}
+FIELDS={'kind','value','min','max','spellID','cdmSpellID','cooldownID','cdmCategory','op','threshold','target','radius','control','classification','creatureType'}
 RANGES={kind:item['limits'] for kind,item in CONDITION_CAPABILITIES.items() if item['limits'] is not None}
 
 def _number(v): return type(v) in (int,float) and math.isfinite(v)
@@ -39,6 +39,11 @@ def clean_condition(raw):
         # AP 虽能报告 neutral，原版普通 APL 不允许将它保存为条件参数。
         if raw.get('target') not in ('enemy','friendly','self','none'): raise ValueError('目标类型无效')
         out['target']=raw['target']
+    elif kind in ('targetClassification','targetCreatureType'):
+        field='classification' if kind=='targetClassification' else 'creatureType'
+        allowed=dict(CONDITION_CAPABILITIES[kind]['values'] or ())
+        if raw.get(field) not in allowed: raise ValueError('目标详情条件值无效')
+        out[field]=raw[field]
     elif kind=='auraPresence' and (raw.get('min') is not None or raw.get('max') is not None):
         # 光环层数范围：旧配置只有 value+spellID 仍走下面的存在性分支。
         # min/max 与 threshold 同源，AP 阈值上限为 255。

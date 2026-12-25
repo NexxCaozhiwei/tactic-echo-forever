@@ -1,14 +1,16 @@
-"""生命／资源／法力／目标生命档位的连续多选与 min/max 双向映射。
+"""生命／资源／法力／目标生命／连击点档位的连续多选与 min/max 双向映射。
 
 Format 10 阶梯曲线把每个百分比归入且有且仅归入一个档位：count 个等分中
 第 i 档覆盖 [i*100//count, (i+1)*100//count)，末档包含 100。例如 5 档时
 实际值 40 只属于第 3 档 [40,59]，不属于 [20,39]。
+连击点使用 6 个整数单值档位（0～5），第 i 档即 [i, i]。
 
 本模块只处理纯数值映射，不含 Qt 依赖；既供 Qt 区间选择控件使用，也供
 求值器核对档位上界是否包含 100。
 """
 
-BAND_COUNT = {'health': 5, 'resource': 5, 'mana': 5, 'targetHealth': 10}
+BAND_COUNT = {'health': 5, 'resource': 5, 'mana': 5, 'targetHealth': 10, 'comboPoints': 6}
+VALID_COUNTS = (5, 6, 10)
 
 
 def bands_for_kind(kind):
@@ -17,26 +19,30 @@ def bands_for_kind(kind):
 
 
 def band_bounds(index, count):
-    """返回第 index 档的整数百分比闭区间 (low, high_inclusive)。"""
-    if type(index) is not int or type(count) is not int or count not in (5, 10) or not 0 <= index < count:
+    """返回第 index 档的整数闭区间 (low, high_inclusive)。"""
+    if type(index) is not int or type(count) is not int or count not in VALID_COUNTS or not 0 <= index < count:
         return None
+    if count == 6:
+        return index, index
     low = index * 100 // count
     high = (index + 1) * 100 // count - 1 if index < count - 1 else 100
     return low, high
 
 
 def band_label(index, count):
-    """界面标签使用阶梯边界，例如 5 档的第 2 段显示 20–40。"""
+    """界面标签：百分比档位显示阶梯边界（如 20–40），连击点显示点数。"""
     bounds = band_bounds(index, count)
     if bounds is None:
         return ''
+    if count == 6:
+        return str(bounds[0])
     upper = (index + 1) * 100 // count
     return '%d–%d' % (bounds[0], upper)
 
 
 def bounds_from_selection(indices, count):
     """连续多选档位索引 → (min, max)；空选返回 (None, None)；非连续或越界返回 None。"""
-    if count not in (5, 10):
+    if count not in VALID_COUNTS:
         return None
     if not indices:
         return (None, None)
@@ -59,14 +65,14 @@ def selection_from_bounds(minimum, maximum, count):
     旧配置中落在档位内部的阈值（如 0..50）不会擅自改写或高亮半段，
     保留数值输入，直到用户显式点击档位段。
     """
-    if count not in (5, 10):
+    if count not in VALID_COUNTS:
         return []
     if minimum is None and maximum is None:
         return []
     lo = 0 if minimum is None else minimum
-    hi = 100 if maximum is None else maximum
+    hi = (5 if count == 6 else 100) if maximum is None else maximum
     if (type(lo) not in (int, float) or type(hi) not in (int, float)
-            or lo < 0 or hi > 100 or lo > hi or lo % 1 != 0 or hi % 1 != 0):
+            or lo < 0 or hi > (5 if count == 6 else 100) or lo > hi or lo % 1 != 0 or hi % 1 != 0):
         return []
     lo, hi = int(lo), int(hi)
     start = next((i for i in range(count) if band_bounds(i, count)[0] == lo), None)
@@ -83,7 +89,7 @@ def next_selection(before, index, checked, count):
     信号给出的点击后状态（True 表示原本未选，False 表示原本已选）。返回新选中
     索引列表；参数与状态不一致时返回 None。
     """
-    if count not in (5, 10) or type(index) is not int or not 0 <= index < count or type(checked) is not bool:
+    if count not in VALID_COUNTS or type(index) is not int or not 0 <= index < count or type(checked) is not bool:
         return None
     try:
         prior = sorted(set(before))

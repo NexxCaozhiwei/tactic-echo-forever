@@ -285,6 +285,21 @@ def condition(c, row, state):
         target=state.get('target_type')
         if target is None or target is False: return None,'公开状态未知：targetType'
         return target==c.get('target'),''
+    elif kind in ('targetClassification','targetCreatureType','targetIsPlayer','targetDead'):
+        details=state.get('target_details')
+        if not isinstance(details,dict): return None,'公开状态未知：'+kind
+        key={'targetClassification':'classification','targetCreatureType':'creature_type',
+             'targetIsPlayer':'is_player','targetDead':'dead'}[kind]
+        observed=details.get(key)
+        if kind in ('targetClassification','targetCreatureType'):
+            field='classification' if kind=='targetClassification' else 'creatureType'
+            allowed=dict(capability['values'] or ())
+            expected=c.get(field)
+            if type(expected) is not str or expected not in allowed: return None,'条件参数无效：'+kind
+            if type(observed) is not str or observed not in allowed: return None,'公开状态未知：'+kind
+            return observed==expected,''
+        value=_bool(observed)
+        if value is None: return None,'公开状态未知：'+kind
     elif kind=='distance':
         if c.get('op') is not None:
             result=distance_compare(state,c.get('op'),c.get('threshold'))
@@ -371,10 +386,20 @@ def condition(c, row, state):
         if any(v is not None and (type(v) not in (int,float) or not math.isfinite(v)) for v in (minimum,maximum)):
             return None,'条件参数无效：enemies'
         return (minimum is None or value>=minimum) and (maximum is None or value<=maximum),''
-    elif kind in ('arcaneBlastStacks','comboPoints'):
-        value=state.get({'arcaneBlastStacks':'arcane_blast_stacks','comboPoints':'combo_points'}[kind])
-        if kind=='comboPoints' and state.get('class_token')!='ROGUE': return None,'公开状态未知：comboPoints'
-        if type(value) not in (int,float) or not math.isfinite(value) or (kind=='comboPoints' and (value<0 or value>10 or value%1!=0)):
+    elif kind=='comboPoints':
+        if state.get('class_token')!='ROGUE': return None,'职业身份未知：comboPoints'
+        obs=state.get('combo_point_observation')
+        if not isinstance(obs,dict) or obs.get('source')!='PUBLIC' or obs.get('quality')!='PUBLIC' or obs.get('class_token')!='ROGUE':
+            return None,'公开状态未知：comboPoints'
+        value=obs.get('value')
+        if type(value) is not int or not 0<=value<=10: return None,'公开状态未知：comboPoints'
+        low,high=c.get('min'),c.get('max')
+        if any(v is not None and (type(v) not in (int,float) or not math.isfinite(v)) for v in (low,high)): return None,'条件参数无效：comboPoints'
+        result=(low is None or value>=low) and (high is None or value<=high)
+        return result,('连击点来源 PUBLIC' if result else '')
+    elif kind=='arcaneBlastStacks':
+        value=state.get('arcane_blast_stacks')
+        if type(value) not in (int,float) or not math.isfinite(value):
             return None,'公开状态未知：'+kind
         low,high=c.get('min'),c.get('max')
         if any(v is not None and (type(v) not in (int,float) or not math.isfinite(v)) for v in (low,high)): return None,'条件参数无效：'+kind
@@ -495,7 +520,7 @@ def evaluate_row(row,state):
             if reason: reasons.append(reason)
         group_result=_and(results) if results else (strategy['mode']=='use')
         (use if strategy['mode']=='use' else skip).append(group_result)
-    source_reasons={reason for reason in reasons if reason.startswith(('CDM 来源 ','光环来源 ','档位来源 ','施法来源 '))}
+    source_reasons={reason for reason in reasons if reason.startswith(('CDM 来源 ','光环来源 ','档位来源 ','施法来源 ','连击点来源 '))}
     source_detail='；'.join(sorted(source_reasons))
     notes=[]
     if source_detail: notes.append(source_detail)
@@ -506,7 +531,7 @@ def evaluate_row(row,state):
     if False in use: return False,'使用策略未满足'+suffix
     if None in skip or None in use:
         unknown_reason=next((reason for reason in reasons
-                             if not reason.startswith(('CDM 来源 ','光环来源 ','档位来源 ','施法来源 '))),'策略状态未知')
+                             if not reason.startswith(('CDM 来源 ','光环来源 ','档位来源 ','施法来源 ','连击点来源 '))),'策略状态未知')
         return None,unknown_reason+suffix
     return True,'策略满足；仍需资格、优先级与运行门禁'+suffix
 

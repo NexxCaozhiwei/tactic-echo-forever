@@ -83,6 +83,22 @@ def _cast_observation(fields):
     return {key: raw.get(key) for key in ('目标状态', '目标可打断', '目标总时长', '目标剩余')}
 
 
+def _combo_point_record(fields):
+    """把 Format 10 连击点公开观察转为带来源质量的记录；未知不伪造为零。"""
+    raw = fields.get('连击点观察') if isinstance(fields, dict) else None
+    if (not isinstance(raw, dict) or raw.get('质量') != 'PUBLIC'
+            or raw.get('来源') != 'PUBLIC' or raw.get('职业码') != 4):
+        return None
+    value = raw.get('数值')
+    if type(value) is not int or not 0 <= value <= 10:
+        return None
+    maximum = raw.get('最大值')
+    if maximum is not None and (type(maximum) is not int or not value <= maximum <= 10):
+        return None
+    return {'value': value, 'maximum': maximum,
+            'source': 'PUBLIC', 'quality': 'PUBLIC', 'class_token': 'ROGUE'}
+
+
 def _bounds(raw, maximum=None):
     if type(raw) is not int or not 0 <= raw <= 4095:
         return None
@@ -458,6 +474,7 @@ def public_state(fields, now, *, mode='public', arcane_stack_hold=None, arcane_s
         'allow_native_bands': observation_source_allowed('health', 'NATIVE_VISUAL', mode),
         'allow_native_casts': observation_source_allowed('targetCasting', 'NATIVE_VISUAL', mode),
         'bands': _band_records(fields), 'cast_observation': _cast_observation(fields),
+        'combo_point_observation': _combo_point_record(fields),
         'cdm_buff': {}, 'cdm_cooldown': {}, 'cdm_identity': {}, 'cdm_identity_spell': {},
         'cdm_buff_quality': {}, 'cdm_cooldown_quality': {}, 'cdm_identity_quality': {},
         'cdm_buff_reason': {}, 'cdm_cooldown_reason': {}, 'cdm_identity_reason': {},

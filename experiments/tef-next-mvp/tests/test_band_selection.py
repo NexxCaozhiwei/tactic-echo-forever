@@ -77,6 +77,33 @@ def test_each_percentage_belongs_to_exactly_one_band_and_thresholds_are_decisive
     assert band_in_range(20, 39, True, None, 30) is None
 
 
+def test_combo_points_six_integer_bands_and_click_transitions():
+    assert bands_for_kind('comboPoints') == 6
+    assert [band_bounds(i, 6) for i in range(6)] == [(i, i) for i in range(6)]
+    assert [band_label(i, 6) for i in range(6)] == ['0', '1', '2', '3', '4', '5']
+    assert band_bounds(6, 6) is None
+    assert bounds_from_selection([2, 3, 4], 6) == (2, 4)
+    assert bounds_from_selection([5], 6) == (5, 5)
+    assert bounds_from_selection([], 6) == (None, None)
+    assert bounds_from_selection([1, 3], 6) is None
+    assert selection_from_bounds(2, 4, 6) == [2, 3, 4]
+    assert selection_from_bounds(0, 5, 6) == [0, 1, 2, 3, 4, 5]
+    assert selection_from_bounds(None, 3, 6) == [0, 1, 2, 3]
+    assert selection_from_bounds(3, None, 6) == [3, 4, 5]
+    assert selection_from_bounds(None, None, 6) == []
+    # 超出 0～5 的旧配置不擅自高亮半段，保留数值输入
+    assert selection_from_bounds(5, 10, 6) == []
+    assert selection_from_bounds(0, 10, 6) == []
+    assert selection_from_bounds(1, 2.5, 6) == []
+    assert next_selection([], 2, True, 6) == [2]
+    assert next_selection([2], 5, True, 6) == [2, 3, 4, 5]
+    assert next_selection([2, 3, 4, 5], 2, False, 6) == [3, 4, 5]
+    assert next_selection([2, 3, 4, 5], 5, False, 6) == [2, 3, 4]
+    assert next_selection([2, 3, 4, 5], 3, False, 6) == [3]
+    assert next_selection([3], 3, False, 6) == []
+    assert next_selection([6], 0, True, 6) is None
+
+
 def test_preview_hysteresis_thresholds_never_return_unknown_on_any_band():
     fields = {
         '观察帧时间': 10.0, '职业': 8, '战斗': 1, '移动': 0,

@@ -1,4 +1,4 @@
-"""HP／MP 等档位条件的连续多选区间控件（未选白色、选中高亮）。
+"""HP／MP／连击点等档位条件的连续多选区间控件（未选白色、选中高亮）。
 
 点击未选档位可扩展为连续区间（点两端选中间）；点击已选端点缩一段，
 点击区间内部段则以该段重选；点击唯一选中段清空。选择结果写回
@@ -42,7 +42,7 @@ class BandRangePicker(QWidget):
         self.rebuild(count)
 
     def rebuild(self, count):
-        if count not in (5, 10):
+        if count not in (5, 6, 10):
             count = 5
         self.count = count
         while self.grid.count():
@@ -51,6 +51,7 @@ class BandRangePicker(QWidget):
             if widget is not None:
                 widget.deleteLater()
         self.buttons = []
+        columns = 6 if count == 6 else 5
         for index in range(count):
             button = QToolButton()
             button.setObjectName('bandSegment')
@@ -58,7 +59,7 @@ class BandRangePicker(QWidget):
             button.setText(band_label(index, count))
             button.setToolTip('点选档位形成连续区间；选中高亮，未选为默认白色。')
             button.clicked.connect(lambda checked, i=index: self._on_clicked(i, checked))
-            self.grid.addWidget(button, index // 5, index % 5)
+            self.grid.addWidget(button, index // columns, index % columns)
             self.buttons.append(button)
         self._update_caption()
 
@@ -89,7 +90,10 @@ class BandRangePicker(QWidget):
         if bounds is None:
             self.caption.setText('区间不连续')
             return
-        self.caption.setText('已选 %d–%d%%（点两端选中间，再点端点缩回）' % bounds)
+        if self.count == 6:
+            self.caption.setText('已选连击点 %d～%d（点两端选中间，再点端点缩回）' % bounds)
+        else:
+            self.caption.setText('已选 %d–%d%%（点两端选中间，再点端点缩回）' % bounds)
 
     def _on_clicked(self, index, checked):
         if self._syncing:

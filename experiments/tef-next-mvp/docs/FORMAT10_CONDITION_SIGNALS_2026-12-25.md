@@ -36,7 +36,7 @@
 
 ## 档位连续多选与唯一档位边界（同日追加）
 
-Qt 内联条件与条件弹窗新增「HP／MP 区间（连续多选）」控件，未选段为默认白色、选中段按主题主色高亮；点选一段或点两端选中间形成连续区间，点击已选端点缩回一段，点击唯一选中段清空。选择结果直接写回 `min`/`max`，手工输入也反向同步控件，旧配置不改写。映射规则见 `band_selection.py`（5 档前两段＝`0..39`，末段＝`80..100`；目标生命 10 档每段 10%）。
+Qt 内联条件与条件弹窗新增「HP／MP 区间（连续多选）」／「连击点区间（0～5 连续多选）」控件，未选段为默认白色、选中段按主题主色高亮；点选一段或点两端选中间形成连续区间，点击已选端点缩回一段，点击唯一选中段清空。选择结果直接写回 `min`/`max`，手工输入也反向同步控件，旧配置不改写。映射规则见 `band_selection.py`（5 档前两段＝`0..39`，末段＝`80..100`；目标生命 10 档每段 10%；连击点 6 档第 i 档＝`min=max=i`，超出 0～5 的旧阈值不高亮半段）。
 
 点击状态机审计修正：`QAbstractButton` 在发出 `clicked(checked)` 前已翻转选中状态，旧实现把点击后的集合当作点击前集合，导致无法选中、扩展与缩回；现由 `band_selection.next_selection()` 按点击前选择与 `checked` 计算连续区间，并在写回 `min`/`max` 时阻断 `textChanged` 回写（同时空 `min`/`max` 不再映射为全选），避免清空选择后被反向同步重新填满。
 
@@ -50,13 +50,33 @@ Qt 内联条件与条件弹窗新增「HP／MP 区间（连续多选）」控件
 
 40–79 为滞回区，保持当前圣印；全档位求值无 UNKNOWN 停等，仍需技能可用、冷却、目标与输入保护、精确回执门禁。
 
+## 目标详情四类公开条件（同日追加）
+
+环境页 1 已解码的 `target_details` 拆为四个 `PUBLIC` 条件，全职业、全模式可新建：
+
+- `targetClassification`（`classification`）：普通、稀有、精英、稀有精英、首领、弱小、低威胁。
+- `targetCreatureType`（`creatureType`）：野兽、龙类、恶魔、元素生物、巨人、亡灵、人型生物、小动物、机械、未指定、图腾、非战斗宠物、气体云雾、可畏之物。
+- `targetIsPlayer`（`value`）：玩家／非玩家。
+- `targetDead`（`value`）：已死亡／存活。
+
+枚举与中文标签集中在 `condition_capabilities.py` 的 `values`，由校验、Qt 条件弹窗与内联编辑器、策略摘要及旧版编辑器共用。环境页 1 缺失、过期、为 4095 或目标切换导致页失效时保持 UNKNOWN；编码 0 的生物类型未定义，不会伪装成「未指定」。布尔条件不作推断。
+
+同日稍后按原版 1.1.11／1.1.12 技术文档补接连击点 `comboPoints`：游戏端 `Format10ComboPoints.lua` 对潜行者读取公开 `UnitPower(ComboPoints)` 并写入零基 `p[1506..1512]`；桌面端解析为 `连击点观察`，状态层构造带来源质量的 `combo_point_observation`；能力表升级为 `PUBLIC`、仅潜行者全部模式可新建，求值按 0～10 整数含边界并保留 `连击点来源 PUBLIC`。Secret、缺失、非整数、越界、非潜行者或离线裸注入均保持 UNKNOWN；当前资源 5 档对潜行者表示能量百分比而非连击点。
+
+现场诊断「刺骨（2098）连击点 3～5 不派发」时确认两处叠加原因：一是游戏端实际插件目录仍为旧部署，缺少 `Format10ComboPoints.lua` 且 `Probe.lua` 未挂接，563 帧公开状态中均无 `连击点观察`，审计日志给出 `公开状态未知：comboPoints`（UNKNOWN）；二是新增 Lua 的 `playerClass()` 误取 `pcall(UnitClass,"player")` 的第一个本地化职业名，而既有 `PublicState.lua`／`Format10CDM.lua` 均取第二个英文职业标记，即使部署也会被判为非潜行者。已修正 `playerClass()` 取英文标记并校验 `^[A-Z_]+$`，补充真实 Lua 回归测试，并按 `verify_format10_deployment.py` 将 35 个 TOC 声明文件同步至实际游戏端目录（旧 `Probe.lua`、`Format10Arcane.lua` 已留 `.bak-20261225-fixcombo` 备份）。
+
+用户实机复测后仍无 `连击点观察`：新会话 145 帧公开状态均无该字段，2098 继续输出 `公开状态未知：comboPoints`。复核发现实际游戏端 `TEF_Format10_Probe.toc` 仍为 12-21 旧版，未声明 `Format10ComboPoints.lua` 与 `Format10ActionIcons.lua`，客户端根本没有加载新模块；而 `verify_format10_deployment.py` 原先只按源码 TOC 核对被声明文件的哈希，不校验游戏端 TOC 本身，因此漏报。已修复校验器（游戏端 TOC 与源码 TOC 哈希不一致即判失败）、补充 `test_deployed_toc_lag_is_reported`，并备份旧 TOC 为 `.bak-20261225-fixcombo` 后部署新 TOC；修复后校验器准确复现旧 TOC 不一致，部署后 35 项全部一致。该诊断与部署同步仍不证明游戏内 `/reload` 后的实机派发成功。
+
+用户 `/reload` 后实机复验：新会话 519 帧中 478 帧出现 `连击点观察`（质量 PUBLIC、职业码 4、数值 0／1／2、最大值 5），2098 的 `公开状态未知：comboPoints` 归零，出现 4 次「策略满足，但技能当前不可用」与 4 次 2098 输入尝试（`INTERFACE_ACCEPTED_GAME_PENDING`／`WAITING_PUBLIC_RECEIPT`）；验证结论为连击点信号与策略求值已通过，但 4 次尝试均无精确 `SUCCEEDED` 回执，不据此宣称实机施放成功。随后按用户要求把连击点条件改为 0～5 六个单值档位的连续多选控件（`band_selection.py`、`band_range_picker.py` 与两个 Qt 条件编辑器），写回既有 `min`/`max`；求值仍按 0～10 整数含边界并兼容旧配置，超出 0～5 的旧阈值保留数值输入、不擅自高亮或改写。
+
 ## 测试与验证边界
 
-- 新增 `tests/test_format10_condition_signals.py`（6 项）、`tests/test_band_selection.py`（5 项，含点击迁移纯逻辑）与 `tests/test_band_range_picker_qt.py`（3 项真实 PySide6 交互）并通过；更新 `tests/test_condition_capability_registry.py`、`tests/test_priority_preview.py` 及 `tests/test_qt_workspace.py` 中过时的条件数量断言（12→20）。
-- 本机项目 venv `build/tek-next-qt-venv`（PySide6 6.10.1、Python 3.14.5）在 `QT_QPA_PLATFORM=offscreen` 下运行实验目录全量测试：`2472 passed, 3 skipped, 1 failed`；唯一失败 `test_predispatch.py::test_cast_tail_handoff_preheats_then_fires_at_wake` 在 HEAD 基线同样失败（`2457 passed, 3 skipped, 1 failed`），属既有时序问题。
-- 新增档位控件 `band_range_picker.py` 与两个条件编辑器的真实点击、未选白色／选中高亮、清空后不被 `min`/`max` 回写重选均已在离屏 Qt 下验证；`py_compile` 与基线契约检查通过。离屏 Qt 测试不证明真实桌面交互或实机派发。
-- 未修改正式 TEF、正式 TEK、游戏端 Lua、构建产物或部署，不证明实机派发成功。
+- 新增 `tests/test_format10_condition_signals.py`（6 项）、`tests/test_band_selection.py`（5 项，含点击迁移纯逻辑）、`tests/test_band_range_picker_qt.py`（3 项真实 PySide6 交互）、`tests/test_target_details_conditions.py`（5 项）、`tests/test_target_details_qt.py`（2 项真实 PySide6 交互）、`tests/test_combo_points_signal.py`（7 项，含真实 Lua 英文职业标记与 Secret 回归）与 `tests/test_combo_points_qt.py`（2 项真实 PySide6 交互）并通过；更新 `tests/test_condition_capability_registry.py`、`tests/test_priority_preview.py`、`tests/test_original_strategy_differential.py` 及 `tests/test_qt_workspace.py` 中过时的条件数量与能力断言（12→20→24→25）。
+- 本机项目 venv `build/tek-next-qt-venv`（PySide6 6.10.1、Python 3.14.5）在 `QT_QPA_PLATFORM=offscreen` 下运行实验目录全量测试：`2487 passed, 3 skipped, 1 failed`；唯一失败 `test_predispatch.py::test_cast_tail_handoff_preheats_then_fires_at_wake` 在 HEAD 基线同样失败（`2457 passed, 3 skipped, 1 failed`），属既有时序问题。
+- 新增档位控件 `band_range_picker.py` 与两个条件编辑器的真实点击、未选白色／选中高亮、清空后不被 `min`/`max` 回写重选均已在离屏 Qt 下验证；连击点在潜行者下可编辑、法师下禁用，以及 0～5 六档连续多选写回 `min`/`max`、旧配置超界不高亮的真实 Qt 交互也已验证；`py_compile` 与基线契约检查通过。离屏 Qt 测试不证明真实桌面交互或实机派发。
+- 连击点 0～5 六档区间追加验证：`tests/test_band_selection.py` 与 `tests/test_band_range_picker_qt.py` 各增 6 档点击与边界用例，`tests/test_combo_points_qt.py` 覆盖弹窗／内联编辑器六档写回 `min`/`max` 与旧配置超界不改写；项目本地 venv 在 `QT_QPA_PLATFORM=offscreen`、`PYTHONPATH` 指向仓库根时实验目录全量回归 `2492 passed, 3 skipped`。仓库 README 全部检查、172 个 Lua 文件 5.1 语法检查、中文 Markdown 扫描与 `git diff --check` 通过。
+- 本轮按原版技术文档扩展了实验 Format 10 游戏端 Lua（`Format10ComboPoints.lua`、`Probe.lua`、`TEF_Format10_Probe.toc`）；未修改正式 TEF、正式 TEK、构建产物。现场诊断后又修正 `Format10ComboPoints.lua` 的职业标记读取、补部署游戏端 TOC 并强化 `verify_format10_deployment.py` 对游戏端 TOC 的一致性校验（现为 35 项一致，`test_format10_deployment_verifier.py` 6 项通过）；仍需游戏内 `/reload` 后的实机观察与派发复验，本轮离线与部署校验不证明实机派发成功。
 
 ## 回退方式
 
-本轮改动集中在 `tek_next` 的注册表、校验、状态构造、求值、触发额度、优先级／列表／尾部控制器、Qt 工作台与对应测试、文档。回退时按版本控制还原上述文件即可，无数据迁移、无持久化格式变化，旧配置字段保持原样。
+本轮改动集中在 `tek_next` 的注册表、校验、状态构造、求值、触发额度、优先级／列表／尾部控制器、Qt 工作台与对应测试、文档，以及 `format10_lab` 的连击点观察页与 TOC／主循环挂接。回退时按版本控制还原上述文件即可，无数据迁移、无持久化格式变化，旧配置字段保持原样；移除游戏端新页后桌面端 `p[1506]` 标记不存在，连击点条件自然回到 UNKNOWN。

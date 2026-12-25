@@ -1,5 +1,17 @@
 # TEF Next／TEK Next 当前状态
 
+## 2026-12-25 连击点实机复验与 0～5 六档区间
+
+用户 `/reload` 后实机复验：新会话 519 帧公开状态中 478 帧出现 `连击点观察`（质量 PUBLIC、职业码 4、数值 0／1／2、最大值 5），2098「刺骨」的 `公开状态未知：comboPoints` 归零，出现 4 次「策略满足，但技能当前不可用」与 4 次输入尝试（`INTERFACE_ACCEPTED_GAME_PENDING`／`WAITING_PUBLIC_RECEIPT`），无精确 `SUCCEEDED` 回执，因此仅确认信号与策略求值通过，不宣称实机施放成功。随后按用户要求把 `comboPoints` 编辑界面改为 0～5 六个单值档位的连续多选（`band_selection.py`、`band_range_picker.py`、条件弹窗与内联编辑器），选择结果写回既有 `min`/`max`；求值仍兼容 0～10 旧配置，超出 0～5 的旧阈值不擅自高亮或改写。详见[Format 10 条件信号接入说明](FORMAT10_CONDITION_SIGNALS_2026-12-25.md)。
+
+## 2026-12-25 潜行者连击点按原版技术文档接入 AP
+
+按原版 1.1.11／1.1.12 技术文档，在实验 Format 10 游戏端新增 `Format10ComboPoints.lua`（读取潜行者公开 `UnitPower(ComboPoints)`，编码到零基 `p[1506..1512]`），桌面端 `format10_observer.py` 解析校验、`strategy_preview.public_state()` 构造带来源质量记录；`comboPoints` 升级为 `PUBLIC`、仅潜行者全部模式可新建，按 0～10 整数含边界求值并保留 `连击点来源 PUBLIC`。Secret、缺失、非整数、越界、非潜行者或离线裸注入均保持 UNKNOWN，当前资源 5 档仍表示能量百分比而非连击点。新增 `tests/test_combo_points_signal.py` 5 项与 `tests/test_combo_points_qt.py` 2 项真实 PySide6 交互；项目本地 venv 全量回归 `2487 passed, 3 skipped, 1 failed`，唯一失败仍为 HEAD 基线既有的读条尾窗时序用例。未改正式 TEF／TEK 或构建产物，离线与离屏 Qt 测试不代表实机派发验收。详见[条件能力注册表](CONDITION_CAPABILITY_REGISTRY.md)。
+
+## 2026-12-25 目标分类／生物类型／是否玩家／死亡状态接入策略
+
+将已解码的 Format 10 公开环境页 1 拆为四项 `PUBLIC` 条件：`targetClassification`（7 种分类）、`targetCreatureType`（14 种生物类型）、`targetIsPlayer`（玩家／NPC）、`targetDead`（已死亡／存活），全部模式可新建，来源与求值保持三态；页缺失、过期、4095 或未定义生物类型编码均保持 UNKNOWN。枚举与中文标签统一由能力表 `values` 提供，Qt 条件弹窗、内联编辑器、策略摘要及旧版编辑器同步接入；新增 `tests/test_target_details_conditions.py` 5 项与 `tests/test_target_details_qt.py` 2 项（真实 PySide6 交互）全部通过。项目本地 venv 全量回归 `2479 passed, 3 skipped, 1 failed`，唯一失败仍为 HEAD 基线既有的读条尾窗时序用例；`py_compile` 与基线契约检查通过。详见[条件能力注册表](CONDITION_CAPABILITY_REGISTRY.md)。（同日稍后已按原版 1.1.11／1.1.12 文档新增 Format 10 连击点公开观察页，`comboPoints` 升级为潜行者 `PUBLIC`，见本文件顶部条目。）
+
 ## 2026-12-25 四类 Format 10 条件信号接入 TEK Qt 技能策略
 
 按统一条件能力注册表接入四类实验 AP 信号：
@@ -338,6 +350,8 @@ HUD 不再依赖运行候选报告的 Python 对象身份；独立读取封存�
 - 新增统一条件能力注册表 [`condition_capabilities.py`](../tek_next/condition_capabilities.py) 和[能力说明](CONDITION_CAPABILITY_REGISTRY.md)，供校验、Qt 条件编辑、预览与运行求值共用。标明参数、来源、实现状态、职业和模式范围。
 - Qt 编辑器不允许新建尚未实现或当前模式不消费的条件；旧条件仍保留。附近敌人数的 40 码旧值会显示“无观察数据”并求值为 `UNKNOWN`；支持新建的半径为 5、10、20、25、30、35 码。
 - 奥冲层数、连击点及 CDM 层数没有当前公开 AP 映射，保持 `UNKNOWN`；注入同名数值不会绕过限制。光环策略可填写任意有效正整数身份，但必须对应 TEFN 中唯一启用的精确观察槽；缺少观察或证据无效仍为 UNKNOWN。CDM 条件须对应有效、完整且明确启用的 TEFN 观察配置；完全重复身份不会被去重掩盖。
+
+> 2026-12-25 更新：连击点已按原版 1.1.11／1.1.12 技术文档接入公开观察页，仅潜行者可用；奥冲层数与 CDM 层数仍无公开数值映射，离线注入同名值仍保持 UNKNOWN。
 - 增益维护的界面和运行准入统一为仅法师。未接入的高级目标、触发、抢占与紧急属性在面板中说明，历史配置保留且不会形成可运行候选。旧 `rangedEnemies` 条件在实际求值前规范化，保留原有半径默认值及兼容语义。
 - 同一合成配置跨单行预览、APL 优先级、列表循环和维护诊断进行差分核对，覆盖公开 CDM、光环条件、来源模式边界、TEFN 依赖、重复身份阻断、旧别名规范化及共享人工内置 CD 历史。本轮更新后实验全量离线回归 `974 passed`，其中 25 条 Pillow 弃用警告。没有实机、性能或派发结论。
 

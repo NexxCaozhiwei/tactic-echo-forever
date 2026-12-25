@@ -2227,6 +2227,14 @@ class Workbench(ProjectTransferActions,QMainWindow):
                         details.append('至 '+(str(high) if high is not None else '不限'))
                         if c.get('radius') is not None: details.append(str(c['radius'])+' 码内')
                     elif c.get('kind')=='targetType': details.append(str(c.get('target','未知')))
+                    elif c.get('kind')=='targetClassification':
+                        details.append(dict(CONDITION_CAPABILITIES['targetClassification']['values']).get(c.get('classification'),'未知'))
+                    elif c.get('kind')=='targetCreatureType':
+                        details.append(dict(CONDITION_CAPABILITIES['targetCreatureType']['values']).get(c.get('creatureType'),'未知'))
+                    elif c.get('kind')=='targetIsPlayer':
+                        details.append('玩家' if c.get('value') is True else 'NPC' if c.get('value') is False else '未知')
+                    elif c.get('kind')=='targetDead':
+                        details.append('已死亡' if c.get('value') is True else '存活' if c.get('value') is False else '未知')
                     else:
                         state=c.get('value')
                         if type(state) is bool: details.append('存在' if state else '不存在')

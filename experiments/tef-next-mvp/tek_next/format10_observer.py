@@ -5,6 +5,8 @@ from format10_palette import VISUAL, CDM_VISUAL, GAMMAS, display_color, TOLERANC
 from environment_state import EnvironmentState
 
 # 零基 2231（Lua 一基 2232）：Format10Arcane 通道失败原因公开码。
+_COMBO_REASONS={0:'PUBLIC',1:'CLASS_UNSUPPORTED',2:'POWER_TYPE_UNKNOWN',
+                3:'API_UNAVAILABLE',4:'SECRET_OR_UNKNOWN',5:'INVALID_VALUE'}
 _ARCANE_DIAG={0:'OK',1:'NO_HOST',2:'PREPARE_NO_LOADER',3:'PREPARE_NO_CONTAINER',
               4:'PREPARE_NO_REFRESH',5:'PREPARE_OTHER',6:'NO_VIEWER',7:'NO_CHILDREN',
               8:'NO_400573',9:'UNKNOWN_APPLICATIONS',10:'WAIT_RETRY',11:'SETVALUE_FAILED',
@@ -256,6 +258,30 @@ class Format10Observer:
                 '图标ID':file_id if 1<=file_id<=2147483647 else None,
                 '来源':'PUBLIC',
                 '说明':'游戏内自动攻击按钮显示当前主手武器图标；由公开物品与图标接口实时取得，未知不使用固定图标猜测'}
+        # 连击点公开观察页：标记 242，零基 p[1506..1512]。按原版 1.1.11／1.1.12 读取潜行者公开数值。
+        if len(p)>1512 and p[1506]==242:
+            valid=p[1508]
+            value=p[1509]; maximum=p[1510]; reason_code=p[1511]; class_id=p[1512]
+            if p[1507]!=1 or valid not in (0,1) or reason_code not in _COMBO_REASONS:
+                self.reset(); return 'INVALID',description+' · 连击点观察头无效',None
+            if (value!=255 and value not in range(11)) or (maximum!=255 and maximum not in range(11)):
+                self.reset(); return 'INVALID',description+' · 连击点数值无效',None
+            if class_id not in (255,*range(1,14)):
+                self.reset(); return 'INVALID',description+' · 连击点职业码无效',None
+            if valid==1:
+                if reason_code!=0 or value==255 or class_id!=4 or (maximum!=255 and maximum<value):
+                    self.reset(); return 'INVALID',description+' · 连击点公开状态与原因冲突',None
+            elif value!=255 or reason_code==0:
+                self.reset(); return 'INVALID',description+' · 连击点未知状态与原因冲突',None
+            fields['连击点观察']={
+                '质量':'PUBLIC' if valid==1 else 'UNKNOWN',
+                '数值':value if valid==1 else None,
+                '最大值':maximum if valid==1 and maximum!=255 else None,
+                '职业码':class_id if 1<=class_id<=13 else None,
+                '来源':'PUBLIC',
+                '原因码':reason_code,
+                '原因':_COMBO_REASONS[reason_code],
+                '说明':'潜行者 UnitPower(ComboPoints) 公开整数；Secret、缺失、非整数、越界或非潜行者保持 UNKNOWN。'}
         # 动作实时图标页：标记 241，零基 p[2496..2559]。7 页×15 槽覆盖 96 个动作槽，
         # 每页携带动作目录代次 p[953]，防止跨目录混拼；凑齐 7 页才发布完整目录。
         if p[2496]==241:

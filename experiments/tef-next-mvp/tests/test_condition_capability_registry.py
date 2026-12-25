@@ -68,14 +68,18 @@ def test_registry_is_the_validator_and_ui_capability_source():
     assert not observation_source_allowed('auraPresence','NATIVE_VISUAL','maintenance')
     assert not observation_source_allowed('auraPresence','NATIVE_VISUAL','public')
     assert observation_source_allowed('cdmBuff','PUBLIC','maintenance')
+    assert CONDITION_CAPABILITIES['comboPoints']['status']=='PUBLIC'
+    for mode in ('public','priority','list','maintenance'):
+        assert 'comboPoints' in creatable_kinds(mode,'ROGUE')
+        assert 'comboPoints' not in creatable_kinds(mode,'MAGE')
     assert kind_status('comboPoints','priority',None)[0]=='CLASS_UNKNOWN'
+    assert kind_status('comboPoints','priority','MAGE')[0]=='NOT_APPLICABLE'
     assert 'comboPoints' not in creatable_kinds('priority',None)
 
 
 def test_unmapped_class_numeric_conditions_remain_unknown_even_if_a_caller_supplies_values():
     for condition,extra in (
         ({'kind':'arcaneBlastStacks','min':1},{'arcane_blast_stacks':3,'class_token':'MAGE'}),
-        ({'kind':'comboPoints','min':1},{'combo_points':3,'class_token':'ROGUE'}),
         ({'kind':'cdmStacks','min':1,'spellID':25780},{'cdm_stacks':3}),
     ):
         cleaned=clean_condition(condition)
@@ -85,8 +89,13 @@ def test_unmapped_class_numeric_conditions_remain_unknown_even_if_a_caller_suppl
 
 
 def test_class_limited_condition_requires_public_class_identity():
-    result,reason=evaluate_row(_row({'kind':'comboPoints','min':1}),{'combo_points':3})
+    observation={'value':3,'source':'PUBLIC','quality':'PUBLIC','class_token':'ROGUE'}
+    result,reason=evaluate_row(_row({'kind':'comboPoints','min':1}),
+                               {'combo_point_observation':observation})
     assert result is None and '职业身份未知' in reason
+    result,reason=evaluate_row(_row({'kind':'comboPoints','min':1}),
+                               {'combo_point_observation':observation,'class_token':'ROGUE'})
+    assert result is True and '连击点来源 PUBLIC' in reason
 
 
 def test_numeric_spell_id_is_normalized_to_int():

@@ -57,6 +57,17 @@ def test_toc_comments_ignored_and_backslash_normalized(tmp_path):
     assert missing == [] and mismatch == []
 
 
+def test_deployed_toc_lag_is_reported(tmp_path):
+    """游戏端 TOC 落后时，新模块文件虽已复制但客户端不会加载，必须判定不一致。"""
+    source, addons = make_tree(tmp_path, {'A.lua': b'a', 'Format10ComboPoints.lua': b'combo'})
+    (source / verifier.TOC_NAME).write_text('A.lua\nFormat10ComboPoints.lua', encoding='utf-8')
+    (addons / verifier.ADDON_NAME / verifier.TOC_NAME).write_text('A.lua', encoding='utf-8')
+    ok, missing, mismatch, count, error = verifier.verify(source, addons)
+    assert not ok and error is None
+    assert missing == [] and count == 2
+    assert any(verifier.TOC_NAME in item for item in mismatch)
+
+
 def test_missing_addon_directory_is_error(tmp_path):
     source = tmp_path / 'src'
     source.mkdir()

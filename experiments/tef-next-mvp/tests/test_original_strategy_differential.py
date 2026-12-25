@@ -119,9 +119,9 @@ def test_unmapped_combo_points_do_not_inherit_original_value_without_public_ap_s
                                     lua.table_from({'kind':'comboPoints','min':1,'max':5}))
     result,reason=condition({'kind':'comboPoints','min':1,'max':5},{'spellID':10157},
                             {'combo_points':value,'class_token':'ROGUE'})
-    assert result is None and '没有接入公开 AP 字段' in reason
+    assert result is None and '公开状态未知：comboPoints' in reason
     if type(value) is int and 0<=value<=10:
-        assert type(legacy) is bool  # 原版有运行时 API；当前 Format 10 尚无公开字段映射
+        assert type(legacy) is bool  # 原版有运行时 API；离线差分不注入公开观察记录，仍保持 UNKNOWN
 
 @pytest.mark.parametrize('target',['enemy','friendly',None,False])
 def test_target_type_matches_original(target,original):

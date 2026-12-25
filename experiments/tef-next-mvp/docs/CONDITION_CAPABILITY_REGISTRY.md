@@ -2,6 +2,30 @@
 
 更新时间：2026-12-25
 
+## 2026-12-25 潜行者连击点接入 AP
+
+依据原版 1.1.11／1.1.12 技术文档，在独立实验 Format 10 协议中新增连击点公开观察页，并把 `comboPoints` 从 `UNSUPPORTED` 升级为 `PUBLIC`：
+
+- 游戏端 `format10_lab/Format10ComboPoints.lua` 仅对公开职业身份为潜行者的角色读取 `Enum.PowerType.ComboPoints` 与 `UnitPower("player", id)`，以 `issecretvalue` 严格判定公开性；整数 0～10 为有效值，`UnitPowerMax` 单独记录为公开最大值，Secret、缺失、非整数、越界或非潜行者均为 UNKNOWN。编码写入零基公开区 `p[1506..1512]`（标记 242、版本 1、有效标志、当前值、最大值、原因码、职业码），已挂入 `TEF_Format10_Probe.toc` 与 `Probe.lua` 主循环；该区间与视觉掩码不重叠。
+- 桌面端 `format10_observer.py` 解析并校验标记、版本、值域、职业码及有效标志与原因码一致性，冲突时整帧返回 INVALID，产出 `连击点观察`（来源 `PUBLIC`，质量 `PUBLIC`／`UNKNOWN`）。`strategy_preview.public_state()` 转为带 `source`／`quality`／`class_token` 的 `combo_point_observation` 记录。
+- `condition_capabilities.py` 将 `comboPoints` 改为 `PUBLIC`、仅潜行者、全部模式可新建；`maintenance_preview.py` 只消费带公开来源质量的观察记录，按 0～10 整数含边界比较，真值原因保留 `连击点来源 PUBLIC`。离线调用者注入裸 `combo_points` 数值或伪装来源／质量仍返回 UNKNOWN，不从残留连击点推断目标有效；当前资源 5 档对潜行者仍表示能量百分比，不是连击点。
+- Qt 条件弹窗与内联编辑器按职业启用／禁用该选项，旧版编辑器沿用已有 `min`/`max` 入口；新增 `tests/test_combo_points_signal.py` 与 `tests/test_combo_points_qt.py`。
+
+## 2026-12-25 目标分类／生物类型／是否玩家／死亡状态接入
+
+将 Format 10 公开环境页 1 已解码的 `target_details` 四项字段分别接入策略条件，均为 `PUBLIC` 来源、全职业、全部模式可新建；原有三态语义与运行门禁不变。
+
+| 条件 | 字段与参数 | 中文选项／语义 |
+|---|---|---|
+| `targetClassification` | `classification` | 普通、稀有、精英、稀有精英、首领、弱小、低威胁 |
+| `targetCreatureType` | `creatureType` | 野兽、龙类、恶魔、元素生物、巨人、亡灵、人型生物、小动物、机械、未指定、图腾、非战斗宠物、气体云雾、可畏之物 |
+| `targetIsPlayer` | `value` | 是＝玩家，否＝非玩家（NPC） |
+| `targetDead` | `value` | 是＝已死亡，否＝存活 |
+
+枚举值与中文标签集中在 `condition_capabilities.py` 的 `values` 字段，供校验、Qt 条件弹窗、Qt 内联编辑器与旧版编辑器共用。环境页 1 缺失、过期、为 4095 未知值，或目标变化导致页失效时，四项条件均保持 UNKNOWN；编码 0 的生物类型未定义，不会伪装成「未指定」。布尔条件不由目标类型、分类或名称推断玩家身份与死亡状态。
+
+改动覆盖 `condition_capabilities.py`、`strategy_validation.py`、`maintenance_preview.py`、`plan_model.py`、`qt_prototype/condition_dialog.py`、`qt_prototype/inline_condition.py`、`qt_prototype/workbench.py`、`editors.py`、`inspector.py`；新增 `tests/test_target_details_conditions.py` 与 `tests/test_target_details_qt.py`。
+
 ## 2026-12-25 四类 Format 10 信号接入
 
 本轮把实验项目已解码的 Format 10 观察信号接入统一条件注册表、求值器及 Qt 编辑链，新增 8 种条件并升级 1 种旧条件；原有门禁、三态求值（TRUE／FALSE／UNKNOWN）与模式来源限制保持不变。
@@ -13,14 +37,14 @@
 
 ### 档位区间连续多选与唯一档位边界
 
-- 生命／资源／法力（5 档）与目标生命（10 档）在 Qt 内联和弹窗条件编辑器中新增「HP／MP 区间（连续多选）」控件：未选段为默认白色，选中段按主题主色高亮；点选一段或点两端选中间形成连续区间，点击已选端点缩回一段，点击唯一选中段清空。选择结果写回既有 `min`/`max` 字段（5 档前两段＝`0..39`，末段＝`80..100`；10 档每段 10%），手工输入 `min`/`max` 仍可双向同步，旧配置不改写。
+- 生命／资源／法力（5 档）、目标生命（10 档）与连击点（6 档，0～5 单值档位）在 Qt 内联和弹窗条件编辑器中新增「HP／MP 区间（连续多选）」／「连击点区间（0～5 连续多选）」控件：未选段为默认白色，选中段按主题主色高亮；点选一段或点两端选中间形成连续区间，点击已选端点缩回一段，点击唯一选中段清空。选择结果写回既有 `min`/`max` 字段（5 档前两段＝`0..39`，末段＝`80..100`；10 档每段 10%；连击点第 i 档＝`min=max=i`），手工输入 `min`/`max` 仍可双向同步，旧配置不改写。连击点旧配置超出 0～5 时不擅自高亮或改写阈值。
 - 点击状态机审计修正：`QAbstractButton` 在发出 `clicked(checked)` 前已翻转选中状态，旧实现把点击后的集合当成点击前集合，导致无法选中、扩展或缩回区间；现由 `band_selection.next_selection()` 按点击前选择与 `checked` 计算连续区间，并在写回 `min`/`max` 时阻断 `textChanged` 回写，避免清空选择后被反向同步重新全选。点击迁移由 `tests/test_band_selection.py` 覆盖，真实 PySide6 点击、高亮与 `min`/`max` 回写由 `tests/test_band_range_picker_qt.py` 在 `QT_QPA_PLATFORM=offscreen` 下验证通过（项目 venv `build/tek-next-qt-venv`，PySide6 6.10.1）。
 - Format 10 阶梯曲线把每个百分比归入且有且仅归入一个档位：第 i 档为 `[i*100//count, (i+1)*100//count)`，末档含 100。状态记录 `bands` 为此增加 `count` 与 `upper_exclusive`，求值器 `band_selection.band_in_range()` 按该语义做保守三态比较；例如实际值 40 只属于 `[40,59]`，不再因闭区间共享端点产生伪 UNKNOWN。`enemies`、`nearbyEnemies`、`distance`、施法时长等闭区间条件仍沿用原比较。
 - 由此可用「使用」策略实现滞回：低蓝 `mana 0..39` + `auraPresence(20356,false)` 切智慧圣印，回蓝 `mana 80..100` + `auraPresence(20421,false)` 切愤怒圣印，另加无圣印兜底行 `auraPresence(20421,false)` + `auraPresence(20356,false)`；40–79 为滞回区，全程无 UNKNOWN 停等。
 
 ## 2026-12-09 新增菜单与默认资格分离
 
-`EDITOR_GROUPS` 与 `creatable` 共同管理新增入口。当时注册表保留全部20种条件供旧配置校验和求值（2026-12-25 新增 8 种后共 28 种）；停止新增不是停止支持。弹窗及内联编辑器使用相同分类，旧停用新建条件仅在编辑该旧项时出现兼容入口。
+`EDITOR_GROUPS` 与 `creatable` 共同管理新增入口。当时注册表保留全部20种条件供旧配置校验和求值（2026-12-25 先新增 8 种档位／施法条件、再新增 4 种目标详情条件后共 32 种）；停止新增不是停止支持。弹窗及内联编辑器使用相同分类，旧停用新建条件仅在编辑该旧项时出现兼容入口。
 
 | 新增分类 | 条件 |
 | --- | --- |
@@ -30,7 +54,7 @@
 | 技能联动 | 指定CDM冷却状态、成功记录 |
 | 高级条件 | 指定技能已学状态 |
 
-共12种；原有模式及来源限制继续生效，例如增益维护仍不能新建原生视觉光环条件。2026-12-25 起在同一菜单追加生命／资源／目标生命档位四类（自身状态三类、目标与环境一类）和目标施法／可打断／时长四类（目标与环境），共计新增 20 种。
+共12种；原有模式及来源限制继续生效，例如增益维护仍不能新建原生视觉光环条件。2026-12-25 起在同一菜单追加生命／资源／目标生命档位四类（自身状态三类、目标与环境一类）、目标施法／可打断／时长四类（目标与环境）以及目标分类／生物类型／是否玩家／死亡状态四类（目标与环境），共计新增 24 种。
 
 - `usable`、`range`、`cooldown` 不出现在新增菜单，旧条件仍编辑、保存和参与原有 AND／组逻辑。范围旧条件读取原始 `in_range`，与默认 `range_eligibility` 不等价。
 - `learned` 新增或从其他种类切换时必须指定其他正整数 SpellID。旧省略 ID／本技能条件无损保留；改成新的自身 ID 会被拒绝。
@@ -74,6 +98,10 @@
 | `lossOfControl` | `value`、`control` | 全职业 | Format 10 公开失控页中已编码的类型 | `LIMITED` | 全部模式；未完整编码的类型不会当作不存在 |
 | `distance` | `min`、`max` 或 `op`、`threshold` | 全职业 | Format 10 公开距离区间 | `PUBLIC` | 全部模式；区间不能确定比较结果时为未知 |
 | `targetType` | `target` | 全职业 | Format 10 公开目标类型 | `PUBLIC` | 全部模式 |
+| `targetClassification` | `classification` | 全职业 | Format 10 公开环境页 1：目标分类 | `PUBLIC` | 全部模式；枚举为普通／稀有／精英／稀有精英／首领／弱小／低威胁，页失效为未知 |
+| `targetCreatureType` | `creatureType` | 全职业 | Format 10 公开环境页 1：生物类型 | `PUBLIC` | 全部模式；14 种已编码类型，未定义编码或页失效为未知 |
+| `targetIsPlayer` | `value` | 全职业 | Format 10 公开环境页 1：玩家／NPC 身份 | `PUBLIC` | 全部模式；仅读取公开身份，不由目标类型推断 |
+| `targetDead` | `value` | 全职业 | Format 10 公开环境页 1：存活／死亡状态 | `PUBLIC` | 全部模式；仅读取公开状态，不由目标类型推断 |
 | `enemies` | `min`、`max` | 全职业 | Format 10 公开可见敌人数页（精确计数或公开区间） | `PUBLIC` | 全部模式；保守三态：观察区间完全在条件区间内为真、完全在外为假、交叉为未知；公开状态缺失或区间非法为未知 |
 | `nearbyEnemies` | `min`、`max`、`radius` | 全职业 | Format 10 公开半径计数页 | `LIMITED` | 支持 5、10、20、25、30、35 码。新建 UI 不提供 40 码；旧 40 码值保留，求值说明缺少公开观察页并返回未知 |
 | `health` | `min`、`max` | 全职业 | Format 10 `生命和资源观察` 自身生命 5 档（`NATIVE_VISUAL`／`OBSERVATION_ONLY`） | `LIMITED` | 仅 `priority`／`list` 消费；普通公开预览与增益维护不消费并返回未知；区间按保守三态比较，来源质量不改标 |
@@ -89,7 +117,7 @@
 | `auraPresence` | `value`、观察 `spellID` | 全职业 | TEFN 自身有益光环 `NATIVE_VISUAL / OBSERVATION_ONLY` | `LIMITED` | 可新建任意有效正整数 SpellID；策略需对应 TEFN 中唯一、启用的同一光环身份，并且仅支持玩家 `HELPFUL` 存在观察。有效信号可参与优先级／列表的使用、跳过、技能组及条件重触发；普通公开预览和增益维护仍不消费。观察缺失、身份冲突、来源异常或数据过期均为 UNKNOWN |
 | `internalCooldown` | `threshold` | 全职业 | TEK 本地精确尝试／成功历史 | `LIMITED` | 由技能属性单独设置，不在条件选择器中；不是游戏公开冷却 |
 | `arcaneBlastStacks` | `min`、`max` | 法师 | 当前没有公开 AP 数值映射 | `UNSUPPORTED` | 不可新建；旧值保留并返回 UNKNOWN |
-| `comboPoints` | `min`、`max` | 潜行者 | 当前没有公开 AP 数值映射 | `UNSUPPORTED` | 不可新建；旧值保留并返回 UNKNOWN |
+| `comboPoints` | `min`、`max` | 潜行者 | Format 10 `连击点观察`：`UnitPower(ComboPoints)`，`PUBLIC` | `PUBLIC` | 全部模式可新建；界面 0～5 六个单值档位连续多选，求值按 0～10 整数含边界并兼容旧配置；Secret、缺失、非整数、越界或职业身份未知保持 UNKNOWN |
 | `cdmStacks` | `min`、`max`、`spellID` | 全职业 | 当前没有 CDM 层数解码 | `UNSUPPORTED` | 不可新建；旧值保留并返回 UNKNOWN |
 | `rangedEnemies` | 旧式 `min`、`max`、`radius` | 全职业 | 旧版兼容字段 | `LEGACY` | 仅清理时规范化为 `nearbyEnemies`，不作为新建选项 |
 
@@ -110,9 +138,9 @@ CDM 条件与派发动作身份分开。配置“增益图标不存在”应选 
 
 ## 不支持条件及旧配置
 
-`arcaneBlastStacks`、`comboPoints`、`cdmStacks` 仍属于校验可识别的旧配置类型，`clean_condition()` 不会删除它们。Qt 条件选项将它们放入“能力未接入或仅兼容旧配置”类别并禁用新建；旧条目编辑时保留种类、参数和身份。求值器即使收到同名人工填入状态，也按注册表明确返回 UNKNOWN，防止离线或临时字段伪装成公开 AP 映射。
+`arcaneBlastStacks`、`cdmStacks` 仍属于校验可识别的旧配置类型，`clean_condition()` 不会删除它们。Qt 条件选项禁用其新建；旧条目编辑时保留种类、参数和身份。求值器即使收到同名人工填入状态，也按注册表明确返回 UNKNOWN，防止离线或临时字段伪装成公开 AP 映射。`comboPoints` 已按原版技术文档接入公开 AP 观察页，不再是未接入条件；但求值仅认带 `PUBLIC` 来源与质量的观察记录，裸注入同名数值仍保持 UNKNOWN。
 
-原版运行时曾有奥冲层数与连击点相关查询；这不代表当前 Format 10 AP 暴露了同一字段。与原版差分时，这两类条件明确标注为有意的能力差异：原版合成运行时可返回布尔结果，而新版公开状态模型必须返回 UNKNOWN，直到实际公开字段映射和对应验证完成。
+原版运行时曾有奥冲层数与连击点相关查询；奥冲层数至今没有当前 Format 10 公开数值映射，与原版差分时明确标注为有意的能力差异：原版合成运行时可返回布尔结果，而新版公开状态模型必须返回 UNKNOWN，直到实际公开字段映射和对应验证完成。连击点已按原版 1.1.11／1.1.12 的公开 `UnitPower(ComboPoints)` 规则补齐。
 
 `nearbyEnemies.radius=40` 同样允许旧配置载入和重新保存，以免丢失用户设置；当前观察器没有 40 码页，因此求值器返回明确原因，不使用 35 码结果代替。
 
@@ -166,3 +194,9 @@ CDM 条件与派发动作身份分开。配置“增益图标不存在”应选 
 - 更新 `test_condition_capability_registry.py`（`enemies` 状态改为 `PUBLIC`，新 8 种条件在 `priority`／`list` 可创建、`public`／`maintenance` 不可创建）与 `test_priority_preview.py`（每目标触发按公开选择周期使用，缺少选择代次保持 UNKNOWN）。
 - 项目本地 venv（`build/tek-next-qt-venv`，PySide6 6.10.1）下以 `QT_QPA_PLATFORM=offscreen` 运行实验目录全量测试：`2472 passed, 3 skipped, 1 failed`，唯一失败 `test_predispatch.py::test_cast_tail_handoff_preheats_then_fires_at_wake` 在 HEAD 基线同样失败（`2457 passed, 3 skipped, 1 failed`），属既有时序问题，与本轮改动无关；新增 `tests/test_band_range_picker_qt.py` 3 项 Qt 交互测试全部通过，`py_compile` 与基线契约检查通过。未改动 Lua、构建产物、部署文件或实机输入链。
 - 文档更新：本文件、[技术路线汇总](TECHNICAL_ROUTES.md)、[当前状态](CURRENT_STATUS.md)、[原版 APL 对照矩阵](ORIGINAL_APL_PARITY_MATRIX.md)、[APL 兼容与 CDM 身份审阅](APL_COMPATIBILITY_AND_CDM_IDENTITY_REVIEW.md)，专题说明见 [Format 10 条件信号接入说明](FORMAT10_CONDITION_SIGNALS_2026-12-25.md)。
+
+## 2026-12-25 目标详情条件验证结果
+
+- 新增 [`test_target_details_conditions.py`](../tests/test_target_details_conditions.py) 5 项与 [`test_target_details_qt.py`](../tests/test_target_details_qt.py) 2 项：覆盖注册表模式与枚举、校验边界、环境页 1 解码与三态求值、缺页／4095／未定义生物类型保持未知、策略组合求值，以及 Qt 条件弹窗与内联编辑器的显隐、选值与提交。
+- 项目本地 venv 下 `QT_QPA_PLATFORM=offscreen` 全量回归 `2479 passed, 3 skipped, 1 failed`；唯一失败仍为 HEAD 基线既有的 `test_cast_tail_handoff_preheats_then_fires_at_wake`。`py_compile` 与基线契约检查通过。
+- 同日追加连击点接入验证：新增 `tests/test_combo_points_signal.py`（5 项，覆盖公开值三态、未知原因码、字段冲突拒绝、离线注入防伪造、校验与 Lua 布局一致性）与 `tests/test_combo_points_qt.py`（2 项真实 PySide6 交互，覆盖潜行者可编辑与法师禁用）；项目本地 venv 全量回归 `2487 passed, 3 skipped, 1 failed`，唯一失败仍为 HEAD 基线既有的 `test_cast_tail_handoff_preheats_then_fires_at_wake`。当前资源 5 档对潜行者表示能量百分比，不是连击点。

@@ -1,5 +1,17 @@
 # TEF Next 实验技术路线汇总
 
+## 2026-12-25 连击点实机复验与 0～5 六档区间
+
+实机 `/reload` 后 `连击点观察` 进入公开帧（478／519 帧，PUBLIC、职业码 4、数值 0／1／2、最大值 5），2098「刺骨」的 `公开状态未知：comboPoints` 归零并出现 4 次策略满足与输入尝试，但无精确 `SUCCEEDED` 回执；确认信号与策略求值链打通，实机施放成功仍待精确回执验收。按用户要求将连击点条件编辑界面纳入既有连续多选档位体系，提供 0～5 六个单值档位并写回 `min`/`max`；求值保留 0～10 整数含边界以兼容旧配置，超界旧阈值不高亮、不改写。说明、测试与边界见[Format 10 条件信号接入说明](FORMAT10_CONDITION_SIGNALS_2026-12-25.md)与[策略条件能力注册表](CONDITION_CAPABILITY_REGISTRY.md)。
+
+## 2026-12-25 潜行者连击点按原版技术文档接入 AP
+
+依据原版 1.1.11／1.1.12 技术文档，在独立实验 Format 10 游戏端新增 `Format10ComboPoints.lua`，对公开职业身份为潜行者读取 `Enum.PowerType.ComboPoints` 与 `UnitPower("player", id)`，编码到零基公开区 `p[1506..1512]`（标记 242）；桌面端 `format10_observer.py` 校验后产出 `连击点观察`，`strategy_preview.py` 构造带来源质量的 `combo_point_observation`，求值器仅消费公开来源记录并按 0～10 整数含边界比较。`comboPoints` 升级为 `PUBLIC`、仅潜行者可新建，Secret、缺失、非整数、越界、非潜行者或离线裸注入均保持 UNKNOWN。现场诊断「刺骨（2098）连击点 3～5 不派发」确认游戏端旧部署缺页且 Lua 误取 `UnitClass` 第一返回值（本地化职业名），已修正为英文标记并同步部署 35 个 TOC 声明文件，仍待游戏内 `/reload` 后实机复验。验证、边界与回退见[策略条件能力注册表](CONDITION_CAPABILITY_REGISTRY.md)与[Format 10 条件信号接入说明](FORMAT10_CONDITION_SIGNALS_2026-12-25.md)。
+
+## 2026-12-25 目标详情四类条件接入
+
+把 Format 10 公开环境页 1 已解码的 `target_details` 拆为 `targetClassification`、`targetCreatureType`、`targetIsPlayer`、`targetDead` 四个 `PUBLIC` 条件，枚举与中文标签集中在 `condition_capabilities.py` 的 `values`，由校验、Qt 条件弹窗／内联编辑器、策略摘要和旧版编辑器共用；缺页、过期、4095 未知值或未定义编码保持 UNKNOWN，不推断玩家身份与死亡状态。详见[策略条件能力注册表](CONDITION_CAPABILITY_REGISTRY.md)。（同日稍后已按原版 1.1.11／1.1.12 文档新增 Format 10 连击点公开观察页，`comboPoints` 升级为 `PUBLIC`，见本汇总顶部条目。）
+
 ## 2026-12-25 Format 10 四类条件信号接入
 
 将已解码的生命／资源／目标生命档位、目标施法／可打断／时长、`enemies` 区间计数与每目标触发 `trigger=target` 接入统一条件能力注册表、三态求值器与 Qt 工作台编辑／派发链。原生视觉来源保持 `NATIVE_VISUAL`／`OBSERVATION_ONLY` 且仅在 `priority`／`list` 消费，区间采用保守三态比较；`trigger=target` 以公开 `目标代次` 规范化为 `SELECTION:<n>` 作为选择周期回退层，不推断目标实体 GUID。同日补充档位连续多选控件（未选白色、选中高亮）与唯一档位边界语义，使 5 档／10 档百分比各只落入一个档位，滞回阈值 `0..39`／`80..100` 全程无 UNKNOWN；随后审计修正 `clicked(checked)` 先翻转按钮导致的选择状态反转及 `min`/`max` 回写重选问题。说明、边界与验证结果见[Format 10 四类条件信号接入说明](FORMAT10_CONDITION_SIGNALS_2026-12-25.md)及[策略条件能力注册表](CONDITION_CAPABILITY_REGISTRY.md)。
@@ -131,6 +143,8 @@ Format 10 未提供可用于实机每目标额度的精确目标身份；界面�
 新增统一条件能力注册表 [`condition_capabilities.py`](../tek_next/condition_capabilities.py)，集中声明条件名称、参数、职业限制、数据来源、实现状态和适用模式；Qt 条件对话框、内联编辑、结构校验及策略求值共同读取。CDM 条件必须对应当前完整且启用的 TEFN 配置项；APL 优先级／列表可按能力边界读取已验证的 `NATIVE_VISUAL`，普通公开预览及增益维护只消费公开 CDM，来源与质量保持分开。
 
 没有公开 AP 映射的奥冲层数、连击点和 CDM 层数保持 `UNKNOWN`，即使离线调用者注入同名数值也不会被当作公开状态。附近敌人数仅支持公开观察页存在的 5、10、20、25、30、35 码；旧 40 码条件保留但求值为未知。增益维护运行范围与 UI 统一为仅法师；未接入的高级属性保留旧配置并在编辑器明确提示、运行候选保持阻断。
+
+> 2026-12-25 更新：连击点已按原版 1.1.11／1.1.12 技术文档接入 Format 10 公开观察页，仅潜行者可用；奥冲层数与 CDM 层数仍无公开数值映射，离线注入同名值仍保持 UNKNOWN。
 
 差分测试用同一配置和合成状态核对单行预览、APL 优先级、列表循环与维护诊断；同时覆盖公开 CDM 结果一致、光环／CDM 原生视觉按入口隔离、TEFN 依赖缺失时未知、重复身份阻断、旧条件规范化及人工内置 CD 的共享历史输入。Qt 维护诊断现在把同一 `CastHistory` 状态交给策略求值。此次全实验回归结果见[当前状态](CURRENT_STATUS.md)。测试仅为离线验证，未部署或进行实机派发。完整能力表、入口和限制见[策略条件能力注册表](CONDITION_CAPABILITY_REGISTRY.md)。
 

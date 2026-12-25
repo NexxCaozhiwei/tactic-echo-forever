@@ -239,6 +239,8 @@
 | 含 `auraPresence` 条件 | 3 | — |
 | 其他未迁移高级属性（arcaneBlastStacks/comboPoints/cdmStacks/target） | 0 | — |
 
+> 2026-12-25 更新：上述 0 条为当时草稿统计。连击点 `comboPoints` 已按原版 1.1.11／1.1.12 技术文档接入 Format 10 公开观察页，仅潜行者可用；奥冲层数与 CDM 层数仍未接入。
+
 ### 7.2 全职业草稿（classProfiles）
 
 | 项目 | 数量 | 位置 |

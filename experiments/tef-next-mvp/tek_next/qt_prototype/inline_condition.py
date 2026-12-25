@@ -11,7 +11,7 @@ from .condition_dialog import (KINDS, NUMERIC, GROUPS, CDM_CATEGORIES, CDM_CATEG
 from .band_range_picker import BandRangePicker
 from .theme import PRIMARY_DARK, TEXT_MUTED, DANGER
 
-EDITABLE={'kind','value','min','max','spellID','cdmSpellID','cooldownID','cdmCategory','target','radius','control'}
+EDITABLE={'kind','value','min','max','spellID','cdmSpellID','cooldownID','cdmCategory','target','radius','control','classification','creatureType'}
 
 class InlineCondition(QWidget):
     def __init__(self,condition,commit,parent=None,cdm_entries=None,mode='priority',class_token=None,parent_spell_id=None):
@@ -66,6 +66,8 @@ class InlineCondition(QWidget):
             self.radius.model().item(self.radius.findData(40)).setEnabled(False)
         self.target=self._choice('target','目标',[('敌对','enemy'),('友方','friendly'),('自身','self'),('无目标','none'),('中立','neutral')])
         self.control=self._choice('control','失控类型',[('任意','any'),('昏迷','stun'),('恐惧','fear'),('迷惑','confuse')])
+        self.classification=self._choice('classification','目标分类',[(label,value) for value,label in CONDITION_CAPABILITIES['targetClassification']['values']])
+        self.creature_type=self._choice('creatureType','目标生物类型',[(label,value) for value,label in CONDITION_CAPABILITIES['targetCreatureType']['values']])
         self.identity=self._line('spellID','观察 SpellID（非派发技能）','精确光环或兼容观察身份')
         self.cdm_identity=self._line('cdmSpellID','CDM 提示框里的 SpellID','输入游戏 CDM 提示框显示的 SpellID')
         self.cdm_identity.textEdited.connect(lambda _text: setattr(self,'cdm_identity_edited',True))
@@ -73,7 +75,7 @@ class InlineCondition(QWidget):
         self.cdm_choice.activated.connect(self._select_cdm_entry); self._add_field('选择当前 CDM 项',self.cdm_choice)
         self.cooldown_id=self._line('cooldownID','CDM 冷却 ID（内部）','自动匹配')
         self.cdm_category=self._choice('cdmCategory','CDM 分类',CDM_CATEGORIES)
-        for key,widget in (('value',self.value),('min',self.minimum),('max',self.maximum),('radius',self.radius),('target',self.target),('control',self.control),('spellID',self.identity),('cdmSpellID',self.cdm_identity),('cooldownID',self.cooldown_id),('cdmCategory',self.cdm_category)):
+        for key,widget in (('value',self.value),('min',self.minimum),('max',self.maximum),('radius',self.radius),('target',self.target),('control',self.control),('classification',self.classification),('creatureType',self.creature_type),('spellID',self.identity),('cdmSpellID',self.cdm_identity),('cooldownID',self.cooldown_id),('cdmCategory',self.cdm_category)):
             source_key='min' if key=='min' else 'max' if key=='max' else key
             if isinstance(widget,QLineEdit):
                 if condition.get(source_key) is not None: widget.setText(str(condition[source_key]))
@@ -178,10 +180,12 @@ class InlineCondition(QWidget):
         same_kind=kind==self.condition.get('kind')
         legacy_id=kind in ('auraPresence','learned','succeeded','cdmStacks')
         # auraPresence 双模：状态下拉与 min/max 同显，按是否填写层数择一。
-        value_visible=(kind not in NUMERIC or kind=='auraPresence') and kind!='targetType'
+        value_visible=(kind not in NUMERIC or kind=='auraPresence') and kind not in ('targetType','targetClassification','targetCreatureType')
         visible={self.value:value_visible,
             self.radius:kind=='nearbyEnemies',self.target:kind=='targetType',
-            self.control:kind=='lossOfControl',self.identity:legacy_id,
+            self.control:kind=='lossOfControl',
+            self.classification:kind=='targetClassification',self.creature_type:kind=='targetCreatureType',
+            self.identity:legacy_id,
             self.cdm_identity:is_cdm,self.cdm_choice:is_cdm,
             self.cooldown_id:False,self.cdm_category:False}
         if is_cdm: self._refresh_cdm_choices(kind)
@@ -193,6 +197,9 @@ class InlineCondition(QWidget):
         if band_count:
             if self.band_picker.count != band_count: self.band_picker.rebuild(band_count)
             self.band_picker.set_bounds(self._read_numeric('min'),self._read_numeric('max'))
+        band_label_widget=self.labels.get(self.band_picker,(None,None))[0]
+        if band_label_widget:
+            band_label_widget.setText('连击点区间（0～5 连续多选）' if band_count == 6 else 'HP／MP 区间（连续多选）')
         self.band_block.setVisible(band_count is not None)
         self.band_picker.setVisible(band_count is not None)
         for widget,show in visible.items():
@@ -206,7 +213,7 @@ class InlineCondition(QWidget):
         if not self._loading and kind!=self.current_kind:
             self.current_kind=kind
             self.minimum.clear(); self.maximum.clear(); self.identity.clear(); self.cooldown_id.clear(); self.cdm_category.setCurrentIndex(-1)
-            for widget in (self.value,self.radius,self.target,self.control): widget.setCurrentIndex(-1)
+            for widget in (self.value,self.radius,self.target,self.control,self.classification,self.creature_type): widget.setCurrentIndex(-1)
             self._update_capability_message(kind)
         self._show_fields(kind)
     def _update_capability_message(self,kind):

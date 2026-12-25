@@ -95,7 +95,8 @@ Qt 侧重点：
 | `cdmBuff`、`cdmCooldown` | 指定观察身份的 CDM 条件值 | TEFN 配置分页的精确观察身份；区分 `PUBLIC` 与 `NATIVE_VISUAL` | APL／列表允许完整验证的原生状态按使用、跳过条件求值并可参与候选选择；输入仍须通过独立运行门禁与保护 |
 | `auraPresence` | 原版 Lua 主线没有同等 Format 10 来源 | TEFN 自身有益光环原生视觉观察 | APL／列表允许唯一启用、身份准确、新鲜稳定的自身有益光环；来源标记 `NATIVE_VISUAL / OBSERVATION_ONLY`；增益维护和普通公开预览不消费 |
 | `internalCooldown` | 技能成功后，在配置时长内不满足；多个记录取最大秒数 | 本地精确施法历史 + 单调时钟；人工施放的成功事件也开始计时 | 已实现为独立人工限制，不会因人工施放缺少 TEK 发键而漏记；未知身份/时间不伪装为就绪 |
-| `arcaneBlastStacks`、`comboPoints`、`cdmStacks` | Lua 有清理/求值分支，但源值须由对应探针提供 | 当前 Format 10 没有已接入的公开数值映射；旧配置保持 `UNKNOWN` | 不支持新建/执行；不会从原生界面颜色或未公开值反推数值 |
+| `comboPoints` | 潜行者公开 `UnitPower(ComboPoints)`，0～10 整数含边界；派发前复查共享读取 | Format 10 连击点公开观察页 `p[1506..1512]`（`PUBLIC`） | 已接入潜行者全部模式；Secret、缺失、非整数、越界、非潜行者或离线裸注入保持 UNKNOWN；不从残留连击点推断目标有效 |
+| `arcaneBlastStacks`、`cdmStacks` | Lua 有清理/求值分支，但源值须由对应探针提供 | 当前 Format 10 没有已接入的公开数值映射；旧配置保持 `UNKNOWN` | 不支持新建/执行；不会从原生界面颜色或未公开值反推数值 |
 | `rangedEnemies` | 历史别名 | 清理时规范化为 `nearbyEnemies` | 仅兼容旧配置，不作为新条件 |
 
 **模式边界：**来源许可由条件能力注册表按入口给出，数据有效性另行核验。单行预览、APL 候选、列表／技能组、`SingleAttempt` 发送前复核及 edge 条件重触发共享对应入口的来源与条件求值；不会只在预览时接受 `NATIVE_VISUAL`。条件满足仅产生候选，仍需技能资格、目标、运行意图、游戏门禁、前台、输入保护及精确回执流程，不直接等同于真实输入许可或游戏成功。
