@@ -1,50 +1,42 @@
 ## Interface: 16001
 ## Title: Tactic Echo Forever
-## Notes: TEF 固定序列与经典法师职业APL v0
-## Author: TEF
-## Version: 2.5.0
-## SavedVariables: TEF_DB
-
+## Notes: Tactic Echo Forever 3.0.0，Format 10 公开状态观察与策略派发
+## Version: 3.0.0
+## OptionalDeps: Blizzard_AuraContainer
+## SavedVariables: TEF10DB
+## SavedVariablesPerCharacter: TEF10CharacterDB, TEF10ControlsCharacterDB, TEF10SpellbookCharacterDB
+Format10Codec.lua
+PublicState.lua
+MacroSources.lua
+ActionCatalog.lua
+SpellbookCatalog.lua
+ObservationNames.lua
+CDMCatalog.lua
+ConfigCatalog.lua
+AssetCatalog.lua
+Environment.lua
+Format10Environment.lua
 Config.lua
-Safety.lua
-ActionSources.lua
-APL/Packs/Mage/Abilities.lua
-APL/Packs/Mage/Talents.lua
-APL/TalentState.lua
-APL/Registry.lua
-APL/PublicConditions.lua
-APL/Custom.lua
-APL/RankResolver.lua
-APL/Packs/Mage/BuildSelector.lua
-APL/State.lua
-APL/Conditions.lua
-APL/Trace.lua
-APL/Packs/Mage/Mage60.lua
-APL/Packs/Mage/Rules.lua
-APL/Engine.lua
-SkillGroups.lua
-Sequence.lua
-SequenceUsage.lua
-HudStyles.lua
-Profiles.lua
-Recommendation.lua
-Maintenance.lua
-Research.lua
-PlanShare.lua
-UI.lua
-UIComponents.lua
-Studio.lua
-StudioWorkbench.lua
-StudioTools.lua
-SequenceEditor.lua
-CustomAPLEditor.lua
-SkillGroupEditor.lua
-PlanShareUI.lua
-RankAlignment.lua
-HUD.lua
-Dispatch.lua
-Presentation.lua
-Transport.lua
-Runtime.lua
-Hotkeys.lua
-Core/Bootstrap.lua
+ObservationValidator.lua
+AuraTypeDetect.lua
+ProfileManager.lua
+ObservationManager.lua
+CharacterProfile.lua
+ActiveObservationPlan.lua
+Format10Aura.lua
+Format10Resources.lua
+Format10Casts.lua
+Format10Actions.lua
+Format10Arcane.lua
+Format10Names.lua
+Format10Assets.lua
+Format10Events.lua
+Format10CDM.lua
+Performance.lua
+ObservationPanel.lua
+RuntimeControls.lua
+Format10Lifecycle.lua
+Format10AutoAttack.lua
+Format10ComboPoints.lua
+Format10ActionIcons.lua
+Probe.lua

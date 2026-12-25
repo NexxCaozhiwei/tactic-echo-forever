@@ -10,7 +10,7 @@ build/
 dist/
 release/
 *.spec
-!experiments/tef-next-mvp/tek_next/qt_workbench_onefile.spec
+!tactic_echo_console/qt_workbench_onefile.spec
 *.exe
 *.msi
 *.zip
@@ -38,6 +38,7 @@ settings.json
 .idea/
 Thumbs.db
 Desktop.ini
+*.lnk
 
 # 本地工作区状态与分析产物（不入库）
 .workbuddy/
@@ -46,4 +47,4 @@ artifacts/
 
 # 图标设计草稿与本地工作文件（不入库）
 *.miora
-experiments/tef-next-mvp/assets/design-drafts/
+assets/design-drafts/
