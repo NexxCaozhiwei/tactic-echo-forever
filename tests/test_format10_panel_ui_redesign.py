@@ -8,6 +8,7 @@
 """
 from pathlib import Path
 import pytest
+from format10_lua_env import ensure_codec
 
 lupa = pytest.importorskip('lupa.lua51')
 
@@ -96,6 +97,7 @@ def panel():
       SlashCmdList={}
     ''')
     # 只加载面板本身；其依赖在上文以替身提供，避免测试耦合到无关模块。
+    ensure_codec(lua)
     lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',
                 (ROOT / "ObservationPanel.lua").read_text(encoding='utf-8'))
     return lua
@@ -258,6 +260,7 @@ def test_theme_matches_original_studio_palette():
     lua = lupa.LuaRuntime(unpack_returned_tuples=True)
     lua.execute('lab={}')
     src = ROOT.parent / "archive/tef-next-mvp-history/TEF_State_Lab" / "UI" / "Theme.lua"
+    ensure_codec(lua)
     lua.execute('assert(loadstring(...))("Theme",lab)', src.read_text(encoding="utf-8"))
     lua.execute('''
       local c=lab.UITheme.colors
@@ -345,6 +348,7 @@ def _runtime_controls_lua():
       end
     ''')
     src = ROOT / "RuntimeControls.lua"
+    ensure_codec(lua)
     lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)', src.read_text(encoding='utf-8'))
     return lua
 
@@ -509,6 +513,7 @@ def _realistic_lua(with_builtin_text=False):
       lab.RuntimeControls={buildInline=function() return mk() end}
       SlashCmdList={}
     ''')
+    ensure_codec(lua)
     lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',
                 (ROOT / "ObservationPanel.lua").read_text(encoding='utf-8'))
     return lua

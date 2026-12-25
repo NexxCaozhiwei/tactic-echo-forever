@@ -1,4 +1,6 @@
 local _,lab=...
+local codec=lab.Format10Codec
+
 local V=lab.Format10Codec.VISUAL
 local M={}; lab.Format10Actions=M
 local host,textures,cell=nil,{},0
@@ -10,13 +12,8 @@ local function paint(t,kind)
  local c=kind==true and V.matched or kind==false and V.unmatched or V.unknown
  t:SetVertexColor(c[1]/255,c[2]/255,c[3]/255,1)
 end
-local function public(v,kind)
- if type(issecretvalue)~="function" then return nil end
- local ok,s=pcall(issecretvalue,v); if not ok or s~=false or type(v)~=kind then return nil end
- return v
-end
 local function code(value)
- local valuePublic=public(value,"boolean")
+ local valuePublic=codec.public(value,"boolean")
  if valuePublic==true then return 1 elseif valuePublic==false then return 2 end
  return 0
 end
@@ -42,7 +39,7 @@ local function cooldownReady(row)
   local duration
   if row.item then duration=C_ActionBar.GetActionCooldownDuration(row.slot,true)
   else duration=C_Spell.GetSpellCooldownDuration(row.id,true) end
-  if not (public(duration,"table") or public(duration,"userdata")) then error("UNKNOWN_DURATION") end
+  if not (codec.public(duration,"table") or codec.public(duration,"userdata")) then error("UNKNOWN_DURATION") end
   return duration:IsActive()
  end)
  if not ok then return 0,nil end

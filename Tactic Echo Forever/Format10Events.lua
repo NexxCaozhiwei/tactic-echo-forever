@@ -1,4 +1,6 @@
 local _,lab=...
+local codec=lab.Format10Codec
+
 local M={}; lab.Format10Events=M
 local kinds={UNIT_SPELLCAST_SENT=3,UNIT_SPELLCAST_START=4,UNIT_SPELLCAST_STOP=5,UNIT_SPELLCAST_CHANNEL_START=6,
  UNIT_SPELLCAST_CHANNEL_STOP=7,UNIT_SPELLCAST_SUCCEEDED=8,UNIT_SPELLCAST_FAILED=9,UNIT_SPELLCAST_INTERRUPTED=10,UNIT_SPELLCAST_FAILED_QUIET=11}
@@ -31,11 +33,6 @@ local function tokenFor(guid)
  nextToken=nextToken+1; guidTokens[guid]=nextToken; touchGuid(guid)
  return nextToken
 end
-local function public(v,kind)
- if type(issecretvalue)~="function" then return nil end
- local ok,s=pcall(issecretvalue,v); if not ok or s~=false or type(v)~=kind then return nil end
- return v
-end
 function M.event(event,who,...)
  if event=="PLAYER_TARGET_CHANGED" then
   if targetGeneration and targetGeneration<4294967295 then targetGeneration=targetGeneration+1
@@ -43,13 +40,13 @@ function M.event(event,who,...)
   return
  end
  if event=="PLAYER_LEAVING_WORLD" then queue={}; guidTokens={}; guidOrder={}; return end
- local kind=kinds[event]; if not kind or public(who,"string")~="player" then return end
+ local kind=kinds[event]; if not kind or codec.public(who,"string")~="player" then return end
  local first,second,third=...; local guid=event=="UNIT_SPELLCAST_SENT" and second or first
  local spell=event=="UNIT_SPELLCAST_SENT" and third or second
  if sequence>=4294967295 then queue={}; return end
  sequence=sequence+1
- local id=public(spell,"number")
- local castGuid=public(guid,"string"); if not castGuid or #castGuid<1 or #castGuid>128 then castGuid=nil end
+ local id=codec.public(spell,"number")
+ local castGuid=codec.public(guid,"string"); if not castGuid or #castGuid<1 or #castGuid>128 then castGuid=nil end
  local token=tokenFor(castGuid)
  if not id or id<1 or id>16777215 or id%1~=0 then id=0; kind=0; token=0 end
  queue[#queue+1]={kind,id,token or 0}; if #queue>8 then table.remove(queue,1) end

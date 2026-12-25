@@ -1,27 +1,19 @@
 local _,lab=...
+local codec=lab.Format10Codec
+
 -- 实验目录仿照正式 ActionSources，只确认公开的宏代表技能，不授权输入。
 local M={}; lab.MacroSources=M
-local function public(v,kind)
-    if type(issecretvalue)~="function" then return nil end
-    local ok,secret=pcall(issecretvalue,v)
-    if not ok or secret~=false or type(v)~=kind then return nil end
-    return v
-end
-local function id(v)
-    v=public(v,"number")
-    if v and v>=1 and v<=16777215 and v%1==0 then return v end
-end
 local function count(v)
-    v=public(v,"number")
+    v=codec.public(v,"number")
     if v and v>=0 and v<=256 and v%1==0 then return v end
 end
 local function spellName(spell)
     if type(C_Spell)~="table" or type(C_Spell.GetSpellInfo)~="function" then return nil end
     local ok,raw=pcall(C_Spell.GetSpellInfo,spell)
-    local info=ok and public(raw,"table")
+    local info=ok and codec.public(raw,"table")
     if not info then return nil end
     local success,name,identity=pcall(function() return info.name,info.spellID end)
-    if success and id(identity)==spell then return public(name,"string") end
+    if success and codec.id(identity,16777215)==spell then return codec.public(name,"string") end
 end
 local function trim(s) return s:match("^%s*(.-)%s*$") end
 local function references(body,spell)
@@ -61,9 +53,9 @@ function M:read(index)
     if not self:index(index) or type(GetMacroInfo)~="function" or type(GetMacroSpell)~="function" then return nil end
     if self.rows[index]~=nil then return self.rows[index] or nil end
     local ok,n,_,b=pcall(GetMacroInfo,index)
-    local name=ok and public(n,"string"); local body=ok and public(b,"string")
+    local name=ok and codec.public(n,"string"); local body=ok and codec.public(b,"string")
     local got,one,__,three=pcall(GetMacroSpell,index)
-    local first=got and id(one); local third=got and id(three)
+    local first=got and codec.id(one,16777215); local third=got and codec.id(three,16777215)
     local spell=first or third
     local result
     if name and #name>0 and #name<=128 and body and #body>0 and #body<=4096 and spell and not (first and third and first~=third) and references(body,spell) then
@@ -73,9 +65,9 @@ function M:read(index)
     return result
 end
 function M:resolve(slot,rawID)
-    local action=id(rawID); if not action or not self.layout then return nil end
+    local action=codec.id(rawID,16777215); if not action or not self.layout then return nil end
     local label
-    if type(GetActionText)=="function" then local ok,v=pcall(GetActionText,slot); label=ok and public(v,"string") end
+    if type(GetActionText)=="function" then local ok,v=pcall(GetActionText,slot); label=ok and codec.public(v,"string") end
     if self:index(action) then
         local row=self:read(action)
         if row and (type(GetActionText)~="function" or (label and label==row.name)) then return row end

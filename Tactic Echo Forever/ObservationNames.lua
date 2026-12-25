@@ -1,37 +1,29 @@
 local _,lab=...
+local codec=lab.Format10Codec
+
 local N={}; lab.ObservationNames=N
-local function public(value,kind)
- if type(issecretvalue)~="function" then return nil end
- local ok,secret=pcall(issecretvalue,value)
- if not ok or secret~=false or type(value)~=kind then return nil end
- return value
-end
-local function id(value)
- local n=public(value,"number")
- if n and n>=1 and n<=16777215 and n%1==0 then return n end
-end
 function N.spell(spellID)
- spellID=id(spellID)
+ spellID=codec.id(spellID,16777215)
  if not spellID or type(C_Spell)~="table" or type(C_Spell.GetSpellInfo)~="function" then return nil end
  local ok,raw=pcall(C_Spell.GetSpellInfo,spellID)
- local info=ok and public(raw,"table")
+ local info=ok and codec.public(raw,"table")
  if not info then return nil end
  local got,name,reported=pcall(function() return info.name,info.spellID end)
- if not got or id(reported)~=spellID then return nil end
- name=public(name,"string")
+ if not got or codec.id(reported,16777215)~=spellID then return nil end
+ name=codec.public(name,"string")
  if not name or #name==0 or #name>240 or name:find("[%c]") then return nil end
  return name
 end
 function N.observation(kind,row)
  if kind=="aura" then return N.spell(row.spellID) end
  if kind~="cdm" then return nil end
- local spell=id(row.spellID)
+ local spell=codec.id(row.spellID,16777215)
  if not spell and type(C_CooldownViewer)=="table" and type(C_CooldownViewer.GetCooldownViewerCooldownInfo)=="function" then
-  local cooldown=id(row.cooldownID)
+  local cooldown=codec.id(row.cooldownID,16777215)
   if cooldown then
    local ok,raw=pcall(C_CooldownViewer.GetCooldownViewerCooldownInfo,cooldown)
-   local info=ok and public(raw,"table")
-   if info then local good,value=pcall(function() return info.spellID end); if good then spell=id(value) end end
+   local info=ok and codec.public(raw,"table")
+   if info then local good,value=pcall(function() return info.spellID end); if good then spell=codec.id(value,16777215) end end
   end
  end
  return spell and N.spell(spell) or nil

@@ -9,6 +9,7 @@ from strategy_preview import public_state
 from maintenance_preview import evaluate_row
 from strategy_validation import clean_condition
 from condition_capabilities import creatable_kinds
+from format10_lua_env import ensure_codec
 
 ROOT = root
 
@@ -135,6 +136,7 @@ def test_lua_reads_english_class_token_and_keeps_secret_unknown():
         function UnitPowerMax(unit,id) return 5 end
     ''')
     source = (ROOT / 'Tactic Echo Forever/Format10ComboPoints.lua').read_text(encoding='utf-8')
+    ensure_codec(lua)
     lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)', source)
     module = lua.globals().lab.Format10ComboPoints
 

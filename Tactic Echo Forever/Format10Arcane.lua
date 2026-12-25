@@ -1,4 +1,6 @@
 local _,lab=...
+local codec=lab.Format10Codec
+
 local V=lab.Format10Codec.VISUAL
 local M={}; lab.Format10Arcane=M; _G.TEF10_ARCANE=M -- 游戏内排障句柄：/run print(TEF10_ARCANE.last_error)
 M.last_error=nil
@@ -16,11 +18,6 @@ end
 local function paint(t,value)
  local c=value==true and V.matched or value==false and V.unmatched or V.unknown
  t:SetColorTexture(c[1]/255,c[2]/255,c[3]/255,1)
-end
-local function public(v,kind)
- if type(issecretvalue)~="function" then return nil end
- local ok,s=pcall(issecretvalue,v); if not ok or s~=false or type(v)~=kind then return nil end
- return v
 end
 function M.layout(parent,size,live)
  if not host then
@@ -43,7 +40,7 @@ local function prepare()
  if ready or type(InCombatLockdown)~="function" then return end
  if clock<next_attempt then M.error_code=ERRORS.WAIT_RETRY; return end
  local ok,combat=pcall(InCombatLockdown)
- if not ok or public(combat,"boolean")~=false then M.error_code=ERRORS.WAIT_RETRY; return end
+ if not ok or codec.public(combat,"boolean")~=false then M.error_code=ERRORS.WAIT_RETRY; return end
  next_attempt=clock+1 -- 退避：失败后不在同一帧反复 LoadAddOn／CreateFrame
  local success,err=pcall(function()
   local load=C_AddOns and C_AddOns.LoadAddOn or LoadAddOn; if type(load)~="function" then error("NO_LOADER") end
@@ -154,12 +151,12 @@ function M.update(dt)
     -- 2026-12-24 实机确认当前客户端 CDM 目录 spellID 为 400573（cdmID 199342），
     -- 历史客户端为 400574；两者均接受，匹配后只取 applications 可读的子项。
     for i=1,math.min(#children,200) do
-     local child=children[i]; local got,id=pcall(function() return child.cooldownID end); id=got and public(id,"number")
+     local child=children[i]; local got,id=pcall(function() return child.cooldownID end); id=got and codec.public(id,"number")
      if id then
-      local good,raw=pcall(getInfo,id); local info=good and public(raw,"table")
+      local good,raw=pcall(getInfo,id); local info=good and codec.public(raw,"table")
       if info then
        local success,spell=pcall(function() return info.spellID end)
-       local sid=success and public(spell,"number") or nil
+       local sid=success and codec.public(spell,"number") or nil
        if sid==400573 or sid==400574 then
         local got_cache,cache=pcall(function() return child.auraDataCached end)
         if not got_cache then

@@ -1,4 +1,5 @@
 local _,lab=...
+local codec=lab.Format10Codec
 -- 停止宏与当前施法的公开身份编码，供桌面自动停止宏／抢占／读条尾部派发使用。
 -- 所有值必须来自游戏内公开 API 且非 Secret；未确认、冲突或失败一律写 255/0，不猜测。
 local M={}; lab.Format10Lifecycle=M
@@ -13,15 +14,7 @@ local function public(value,kind)
  if kind=="number" and (value~=value or value==math.huge or value==-math.huge) then return nil,false end
  return value,true
 end
-local function id(v)
- v=public(v,"number")
- if v and v>=1 and v<=16777215 and v%1==0 then return v end
-end
 local function trim(s) return s:match("^%s*(.-)%s*$") end
-local function put32(out,offset,v)
- out[offset+1]=math.floor(v/16777216)%256; out[offset+2]=math.floor(v/65536)%256
- out[offset+3]=math.floor(v/256)%256; out[offset+4]=v%256
-end
 
 -- 与正式 ActionSources:StopMacro 一致：宏名恰为 Stop、正文 trim 后恰为 /stopcasting。
 function M:StopMacro(index)
@@ -73,7 +66,7 @@ function M:Detect()
     local gok,rawKind,rawID=pcall(type(C_ActionBar)=="table" and C_ActionBar.GetActionInfo or GetActionInfo,slot)
     local kind=gok and public(rawKind,"string")
     if kind=="macro" then
-     local mid=id(rawID)
+     local mid=codec.id(rawID,16777215)
      local macro=mid and self:StopMacro(mid)
      if macro then
       local label
@@ -126,7 +119,7 @@ function M:Verify(binding)
  end end
  if not matched then return nil,"SLOT_CHANGED" end
  local gok,rawKind,rawID=pcall(type(C_ActionBar)=="table" and C_ActionBar.GetActionInfo or GetActionInfo,slot)
- local kind=gok and public(rawKind,"string"); local mid=id(rawID)
+ local kind=gok and public(rawKind,"string"); local mid=codec.id(rawID,16777215)
  if kind~="macro" or mid~=binding.macroID then return nil,"IDENTITY_CHANGED" end
  local macro=self:StopMacro(mid)
  if not macro or macro.body~=binding.body then return nil,"IDENTITY_CHANGED" end
@@ -149,12 +142,12 @@ local function currentCast(who)
  if not cast[1] or not channel[1] then return nil end
  local cname=public(cast[2],"string"); local chname=public(channel[2],"string")
  if cname then
-  local startMs=public(cast[5],"number"); local endMs=public(cast[6],"number"); local spell=id(cast[10])
+  local startMs=public(cast[5],"number"); local endMs=public(cast[6],"number"); local spell=codec.id(cast[10],16777215)
   if startMs and endMs and spell and endMs>startMs then return 1,spell,startMs,endMs end
  elseif chname then
   -- UnitChannelInfo: name,text,texture,startTimeMS,endTimeMS,isTradeSkill,notInterruptible,spellID
   -- pcall 结果第 1 项是调用成功标志，故 spellID 落在第 9 项。
-  local startMs=public(channel[5],"number"); local endMs=public(channel[6],"number"); local spell=id(channel[9])
+  local startMs=public(channel[5],"number"); local endMs=public(channel[6],"number"); local spell=codec.id(channel[9],16777215)
   if startMs and endMs and spell and endMs>startMs then return 2,spell,startMs,endMs end
  elseif public(cast[2],"string")==nil and public(channel[2],"string")==nil then
   return 0,0,0,0
@@ -163,18 +156,18 @@ local function currentCast(who)
 end
 
 -- 停止宏发现结果缓存；每 0.5 秒或目录代次变化重扫一次。
-M.binding=nil; M.bindingReason=nil; M.lastScan=0
+M.binding=nil; M.lastScan=0
 
 function M.update(now)
  if type(now)~="number" then return end
  if now-M.lastScan>=0.5 or M.binding==nil then
   M.lastScan=now
-  local found,reason=M:Detect()
+  local found=M:Detect()
   if found then
-   local verified,vwhy=M:Verify(found)
-   if verified then M.binding=verified; M.bindingReason=nil
-   else M.binding=nil; M.bindingReason=vwhy end
-  else M.binding=nil; M.bindingReason=reason end
+   local verified=M:Verify(found)
+   if verified then M.binding=verified
+   else M.binding=nil end
+  else M.binding=nil end
  end
  M._castKind,M._spell,M._start,M._end=currentCast("player")
 end
@@ -187,13 +180,13 @@ function M.write(payload)
  local bind=M.binding
  payload[b+2]=bind and 1 or 0
  payload[b+3]=bind and bind.token or 0
- put32(payload,b+3,bind and bind.slot or 0)          -- b+4..b+7
- put32(payload,b+7,bind and bind.macroID or 0)       -- b+8..b+11
+ codec.put32(payload,b+3,bind and bind.slot or 0)          -- b+4..b+7
+ codec.put32(payload,b+7,bind and bind.macroID or 0)       -- b+8..b+11
  local kind=M._castKind
  payload[b+12]=kind or 255
- put32(payload,b+12,M._spell or 0)                   -- b+13..b+16
- put32(payload,b+16,M._start or 0)                   -- b+17..b+20
- put32(payload,b+20,M._end or 0)                     -- b+21..b+24
+ codec.put32(payload,b+12,M._spell or 0)                   -- b+13..b+16
+ codec.put32(payload,b+16,M._start or 0)                   -- b+17..b+20
+ codec.put32(payload,b+20,M._end or 0)                     -- b+21..b+24
  return true
 end
 return M

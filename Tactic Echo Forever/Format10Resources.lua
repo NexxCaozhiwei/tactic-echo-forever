@@ -1,4 +1,6 @@
 local _,lab=...
+local codec=lab.Format10Codec
+
 local M={}; lab.Format10Resources=M
 local V=lab.Format10Codec.VISUAL
 local BANDS=lab.Format10Codec.RESOURCE_BANDS
@@ -13,12 +15,6 @@ local function curve(count)
  local c=C_CurveUtil.CreateColorCurve(); c:SetType(Enum.LuaCurveType.Step)
  for i=0,count-1 do local r,g,b=color(i,count); c:AddPoint(i/count,CreateColor(r,g,b,1)) end
  return c
-end
-local function public(v,kind)
- if type(issecretvalue)~="function" then return nil end
- local ok,secret=pcall(issecretvalue,v)
- if not ok or secret~=false or type(v)~=kind then return nil end
- return v
 end
 function M.layout(parent,size,live)
  if not host then
@@ -40,17 +36,17 @@ function M.update(dt)
  if not five then local ok,c=pcall(curve,5); if ok then five=c end end
  if not ten then local ok,c=pcall(curve,10); if ok then ten=c end end
  local power
- if type(UnitPowerType)=="function" then local ok,v=pcall(UnitPowerType,"player"); if ok then power=public(v,"number") end end
+ if type(UnitPowerType)=="function" then local ok,v=pcall(UnitPowerType,"player"); if ok then power=codec.public(v,"number") end end
  for i,t in ipairs(textures) do
   local fn=(i==1 or i==4) and UnitHealthPercent or UnitPowerPercent
   local c=i==4 and ten or five
   local target=i==4 and "target" or "player"
   local exists=true
-  if i==4 then local ok,v=pcall(UnitExists,"target"); exists=ok and public(v,"boolean")==true end
+  if i==4 then local ok,v=pcall(UnitExists,"target"); exists=ok and codec.public(v,"boolean")==true end
   if exists and c and type(fn)=="function" and (i~=2 or power~=nil) then
    local ok,raw
    if i==1 or i==4 then ok,raw=pcall(fn,target,false,c) else ok,raw=pcall(fn,target,i==2 and power or 0,false,c) end
-   local result=ok and public(raw,"table")
+   local result=ok and codec.public(raw,"table")
    if result then pcall(function() t:SetVertexColor(result:GetRGBA()) end) end
   end
  end

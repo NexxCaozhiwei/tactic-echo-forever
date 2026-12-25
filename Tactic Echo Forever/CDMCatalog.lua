@@ -1,15 +1,7 @@
 local _,lab=...
+local codec=lab.Format10Codec
+
 local C={dirty=true,revision=0,result=nil}; lab.CDMCatalog=C
-local function public(value,kind)
- if type(issecretvalue)~="function" then return nil end
- local ok,secret=pcall(issecretvalue,value)
- if not ok or secret~=false or type(value)~=kind then return nil end
- return value
-end
-local function id(value)
- local n=public(value,"number")
- if n and n>=1 and n<=16777215 and n%1==0 then return n end
-end
 local function signature(result)
  local parts={}
  for _,row in ipairs(result.rows or {}) do
@@ -30,21 +22,21 @@ function C.discover(force)
    local state={category=category,quality="PUBLIC",count=0}; result.categories[category+1]=state
    local ok,raw=pcall(C_CooldownViewer.GetCooldownViewerCategorySet,category,true)
    if lab.Performance then lab.Performance.count("CDM分类目录API",1) end
-   local list=ok and public(raw,"table")
+   local list=ok and codec.public(raw,"table")
    local measured,count=pcall(function() return list and #list end)
    if not measured or not count or count>128 then state.quality="UNKNOWN"; result.partial=true
    else
     local seen={}
     for index=1,count do
-     local got,entry=pcall(function() return list[index] end); local cooldown=got and id(entry)
+     local got,entry=pcall(function() return list[index] end); local cooldown=got and codec.id(entry,16777215)
      if not cooldown then state.quality="PARTIAL"; result.partial=true
      elseif not seen[cooldown] then
       seen[cooldown]=true
       local good,rawInfo=pcall(C_CooldownViewer.GetCooldownViewerCooldownInfo,cooldown)
       if lab.Performance then lab.Performance.count("CDM条目身份API",1) end
-      local info=good and public(rawInfo,"table")
+      local info=good and codec.public(rawInfo,"table")
       local spell
-      if info then local valid,value=pcall(function() return info.spellID end); if valid then spell=id(value) end end
+      if info then local valid,value=pcall(function() return info.spellID end); if valid then spell=codec.id(value,16777215) end end
       if not info or not spell then state.quality="PARTIAL"; result.partial=true end
       local row={category=category,cooldownID=cooldown,spellID=spell,quality=spell and "PUBLIC" or "UNKNOWN"}
       row.name=lab.ObservationNames.observation("cdm",row)
@@ -84,7 +76,7 @@ end
 
 -- 用户输入 CDM 提示框显示的 SpellID 时，只有四类目录都完整且唯一匹配才返回内部身份。
 function C.resolveSpellID(spellID)
- local wanted=id(spellID)
+ local wanted=codec.id(spellID,16777215)
  if not wanted then return nil,"CDM 提示中的 SpellID 必须是有效正整数" end
  local result=C.discover()
  if not directoryComplete(result) then return nil,"当前公开 CDM 目录不完整，无法唯一解析 SpellID" end
@@ -99,11 +91,11 @@ end
 
 -- 编辑旧配置时按已保存的精确类别／冷却 ID 回查 Tooltip SpellID，不改写不完整身份。
 function C.resolveIdentity(category,cooldownID)
- local value=public(category,"number")
+ local value=codec.public(category,"number")
  if not value or value%1~=0 or value<0 or value>3 then
   return nil,"CDM 类别无效"
  end
- local wanted=id(cooldownID)
+ local wanted=codec.id(cooldownID,16777215)
  if not wanted then return nil,"CDM 冷却 ID 无效" end
  local result=C.discover()
  local state=type(result.categories)=="table" and result.categories[value+1] or nil

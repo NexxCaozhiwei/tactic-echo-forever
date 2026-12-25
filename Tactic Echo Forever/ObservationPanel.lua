@@ -1,4 +1,5 @@
 local _,lab=...
+local codec=lab.Format10Codec
 local P={}; lab.ObservationPanel=P
 -- 呈现层语义 token：色系对齐原版 TEF Studio（UIComponents.lua theme 表）。
 -- 仅供界面绘制；来源质量判定（publicStatus/textQuality）与 Secret 规范化不受影响。
@@ -65,7 +66,7 @@ P.statusRows=statusRows
 local PAGE_SIZE=8
 local ROW_STEP=23
 local ROW_HEIGHT=22
-local window,fields,rows,db=nil,{aura={},cdm={}}, {},nil
+local window,fields,rows=nil,{aura={},cdm={}}, {}
 local class,kind,page,selected=nil,"aura",1,nil
 local draftState,pending,setting,deleted,onClose=nil,false,false,nil,nil
 local viewMode="slots"
@@ -129,33 +130,13 @@ end
 -- 字体层级对齐原版 Studio：正文14/辅助12/小节16/页标题18/窗口标题20。
 -- 用客户端字体路径 + SetFont，仅改呈现，不改任何控件语义或回调。
 local FONT={body=14,hint=12,section=16,page=18,title=20}
--- 暴雪 GameFontHighlight 等字体自带 1px 阴影偏移，深底上呈现为"重影"。
--- SetFont 的 flags 只控制 OUTLINE，管不到阴影，必须显式关闭。
-local function clearShadow(fs)
- if type(fs)~="table" and type(fs)~="userdata" then return end
- if type(fs.SetShadowColor)~="function" or type(fs.SetShadowOffset)~="function" then return end
- pcall(fs.SetShadowColor,fs,0,0,0,0)
- pcall(fs.SetShadowOffset,fs,0,0)
-end
-P.clearShadow=clearShadow
--- clearFlags=true 时清空 OUTLINE/THICKOUTLINE，并关闭字体阴影（真正的重影来源）。
-local function applyFont(fs,size,clearFlags)
- if type(fs)~="table" and type(fs)~="userdata" then return end
- if type(fs.GetFont)=="function" and type(fs.SetFont)=="function" then
-  local ok,path,_,flags=pcall(fs.GetFont,fs)
-  if ok and type(path)=="string" then
-   pcall(fs.SetFont,fs,path,size or FONT.body,clearFlags and "" or flags)
-  end
- end
- -- 关键：SetFont 会把阴影重置为字体对象默认偏移；必须在其之后再关阴影，否则重影依旧。
- clearShadow(fs)
-end
-P.applyFont=applyFont
+-- 字体阴影与字号统一由 Format10Codec.setFontSize/clearShadow 处理，避免深底重影。
+P.clearShadow=codec.clearShadow
 local function makeLabel(parent,text,x,y,width,size,color)
  local label=parent:CreateFontString(nil,"OVERLAY","GameFontHighlight")
  label:SetPoint("TOPLEFT",parent,"TOPLEFT",x,y)
  if width then label:SetWidth(width); label:SetJustifyH("LEFT") end
- label:SetText(text); applyFont(label,size or FONT.body)
+ label:SetText(text); codec.setFontSize(label,size or FONT.body)
  -- 冷白蓝正文色覆盖 GameFontHighlight 默认金黄；可传 color 覆盖（如次级说明）。
  if type(label.SetTextColor)=="function" then pcall(label.SetTextColor,label,unpack(color or UI.text)) end
  return trackEditor(label)
@@ -181,37 +162,9 @@ local function makeButton(parent,text,x,y,width,height,callback)
  local item=CreateFrame("Button",nil,parent,"BackdropTemplate")
  item:SetSize(width,height or 28); item:SetPoint("TOPLEFT",parent,"TOPLEFT",x,y)
  if type(item.SetBackdrop)=="function" then pcall(item.SetBackdrop,item,BTN_BACKDROP) end
- -- 单一文字层：先记下模板可能内建的 Text，自建 FontString 后立刻隐藏旧对象，
- -- 避免两个 FontString 同时渲染同一段文字形成"重影"。
- local builtin=item.Text
- local fs
- if type(item.CreateFontString)=="function" then
-  local ok,created=pcall(item.CreateFontString,item,nil,"OVERLAY","GameFontHighlight")
-  if ok and created then
-   if type(created.SetPoint)=="function" then pcall(created.SetPoint,created,"CENTER",item,"CENTER",0,0) end
-   if type(created.SetJustifyH)=="function" then pcall(created.SetJustifyH,created,"CENTER") end
-   if type(created.SetJustifyV)=="function" then pcall(created.SetJustifyV,created,"CENTER") end
-   item.Text=created; fs=created
-  end
- end
- if builtin and builtin~=fs and type(builtin.Hide)=="function" then pcall(builtin.Hide,builtin) end
- if not fs then fs=buttonFont(item) end
- if fs then
-  -- 清空描边：深底上的 OUTLINE 会呈现为第二个错位文字；GameFontHighlight 本体已足够清晰。
-  applyFont(fs,FONT.body,true)
-  if type(fs.SetTextColor)=="function" then pcall(fs.SetTextColor,fs,unpack(UI.text)) end
- end
- -- 仍调用 rawSetText 以兼容依赖 .text 字段的既有 mock/测试；内建 Text 已在上方 Hide，
- -- 即使旧 SetText 写入它也不会渲染，真正可见的文字只有自建 self.Text 一处。
- local rawSetText=item.SetText
- item.GetFontString=function(self) return self.Text end
- item.SetText=function(self,value)
-  if type(rawSetText)=="function" then pcall(rawSetText,self,value) end
-  self.value=value
-  local target=self.Text
-  if target and type(target.SetText)=="function" then pcall(target.SetText,target,value or "") end
- end
- item.GetText=function(self) return self.value end
+ -- 单一文字层与 SetText/GetText 接管统一由 Format10Codec.ensureButtonText 完成：
+ -- 隐藏模板内建 Text 避免双重渲染"重影"，仍调用 rawSetText 兼容既有 mock/测试。
+ codec.ensureButtonText(item,FONT.body,UI.text)
  item:SetText(text); item:SetScript("OnClick",callback)
  -- 悬停强调：文字转青绿焦点色 + 边框/背景提亮；离开恢复来源语义色或冷白蓝。
  item:SetScript("OnEnter",function(self)
@@ -242,7 +195,6 @@ local Theme={
  UI=UI, backdrop=BTN_BACKDROP,
  paintButton=paintButton, buttonFont=buttonFont, paintInput=paintInput, paintText=paintText,
 }
-P.UITheme=Theme
 lab.UITheme=lab.UITheme or Theme
 local function makeInput(parent,x,y,width,key,group)
  local edit=CreateFrame("EditBox",nil,parent,"InputBoxTemplate")
@@ -727,10 +679,6 @@ local function probeAndUnify(spellOverride)
  return count,filter
 end
 P.probeAndUnify=probeAndUnify
-local function selectKind(value)
- if not navigationAllowed() then return end
- kind=value; activePage=value; page=1; selected=nil; fieldsFor(nil); refresh()
-end
 local function updatePageButtons()
  for _,key in ipairs(pageOrder) do
   local button=pageButtons[key]
@@ -741,7 +689,7 @@ local function updatePageButtons()
    -- 选中态改用强调色 + 保留已清理的字体，语义不丢且不再引入重影。
    local fs=buttonFont(button)
    if fs then
-    applyFont(fs,FONT.body,true)
+    codec.setFontSize(fs,FONT.body,true)
     if type(fs.SetTextColor)=="function" then
      pcall(fs.SetTextColor,fs,unpack(key==activePage and UI.accent or UI.text))
     end
@@ -867,7 +815,7 @@ local function save()
  if pending and not stage() then return end
  local d,why=getDraft(); if not d then status(why); return end
  if currentClass()~=d.class then status("当前角色已变化；为避免串写，请放弃草稿并重新打开观察配置。") return end
- local current,readWhy=lab.CharacterProfile.read(TEF10DB,d.class)
+ local current=lab.CharacterProfile.read(TEF10DB,d.class)
  if not current or not equal(current,d.base) then status("保存冲突：当前角色配置已变化，请放弃草稿并重新加载。") return end
  local ok,reason=lab.CharacterProfile.write(d.class,d.profile)
  if not ok then status("保存失败："..(reason or "配置未通过校验")); return end
@@ -895,7 +843,7 @@ local function build()
  end
  f:SetScript("OnDragStart",f.StartMoving); f:SetScript("OnDragStop",f.StopMovingOrSizing)
   f.TitleText:SetText("TEF Next · 战术工作区")
- applyFont(f.TitleText,FONT.section)
+ codec.setFontSize(f.TitleText,FONT.section)
  -- 冷白蓝标题：原版暴雪金黄 + 阴影破坏冷蓝主题，且阴影在深底上显"重影"。
  if type(f.TitleText.SetTextColor)=="function" then pcall(f.TitleText.SetTextColor,f.TitleText,unpack(UI.text)) end
  -- 标题左对齐，避免与右上主操作按钮重叠（原居中 20 号字压到「开启意图」）。
@@ -989,13 +937,13 @@ local function build()
  end
  cdmForm.enabled=trackEditor(CreateFrame("CheckButton",nil,cdmForm,"InterfaceOptionsCheckButtonTemplate")); cdmForm.enabled:SetPoint("TOPLEFT",cdmForm,"TOPLEFT",504,-88); cdmForm.enabled.Text:SetText("启用此槽")
  if cdmForm.enabled.Text then
-  clearShadow(cdmForm.enabled.Text)
+  codec.clearShadow(cdmForm.enabled.Text)
   if type(cdmForm.enabled.Text.SetTextColor)=="function" then pcall(cdmForm.enabled.Text.SetTextColor,cdmForm.enabled.Text,unpack(UI.text)) end
  end
  cdmForm.enabled:SetScript("OnClick",function() if not setting then pending=true; status("字段有未暂存修改；请暂存条目后再切换。") end end)
   auraForm.enabled=trackEditor(CreateFrame("CheckButton",nil,auraForm,"InterfaceOptionsCheckButtonTemplate")); auraForm.enabled:SetPoint("TOPLEFT",auraForm,"TOPLEFT",304,-68); auraForm.enabled.Text:SetText("启用此槽")
  if auraForm.enabled.Text then
-  clearShadow(auraForm.enabled.Text)
+  codec.clearShadow(auraForm.enabled.Text)
   if type(auraForm.enabled.Text.SetTextColor)=="function" then pcall(auraForm.enabled.Text.SetTextColor,auraForm.enabled.Text,unpack(UI.text)) end
  end
  auraForm.enabled:SetScript("OnClick",function() if not setting then pending=true; status("字段有未暂存修改；请暂存条目后再切换。") end end)

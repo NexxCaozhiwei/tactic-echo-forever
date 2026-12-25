@@ -1,5 +1,5 @@
 local _,lab=...
-local C={reason="配置法术尚未收集"}; lab.ConfigCatalog=C
+local C={}; lab.ConfigCatalog=C
 -- 只读扫描原版 TEF_DB 的配置区，收集配置引用到的精确法术与物品 ID。
 -- 诊断与历史区（*Diagnostics、*Evicted）属于运行记录，不是配置引用，不参与收集。
 local SKIP={deliveryDiagnostics=true,deliveryEvicted=true,queueDiagnostics=true,queueEvicted=true,
@@ -38,6 +38,5 @@ function C.collect(db)
  local reason="配置引用已收集"
  if #out>=MAX_ENTRIES then reason="配置引用过多，已截断"
  elseif visiting>=MAX_NODES then reason="配置结构过大，已截断" end
- C.reason=reason
  return out, reason
 end

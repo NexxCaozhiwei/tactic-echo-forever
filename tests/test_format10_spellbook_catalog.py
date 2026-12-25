@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from lupa.lua51 import LuaRuntime
+from format10_lua_env import ensure_codec
 
 
 SOURCE=Path(__file__).resolve().parents[1]/"Tactic Echo Forever"/"SpellbookCatalog.lua"
@@ -33,6 +34,7 @@ def _runtime():
       }
       lab={}
     ''')
+    ensure_codec(lua)
     lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',SOURCE.read_text(encoding="utf-8"))
     return lua
 
@@ -129,6 +131,7 @@ def test_performance_snapshot_contains_bounded_lua_cpu_and_memory_sample():
       lab={}; TEF10DB={}
     ''')
     source=SOURCE.parent/"Performance.lua"
+    ensure_codec(lua)
     lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',source.read_text(encoding="utf-8"))
     lua.execute('''
       now=1

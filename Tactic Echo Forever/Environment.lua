@@ -1,17 +1,13 @@
 local _, lab = ...
+local codec=lab.Format10Codec
+
 -- 所有结果只描述公开信息；nil始终表示未知。
 local E={}; lab.Environment=E
-local function public(value,kind)
-    if type(issecretvalue)~="function" then return nil end
-    local ok,secret=pcall(issecretvalue,value)
-    if not ok or secret~=false or type(value)~=kind then return nil end
-    return value
-end
 local function call(fn,kind,...)
     if type(fn)~="function" then return nil end
     local ok,value=pcall(fn,...)
     if not ok then return nil end
-    return public(value,kind)
+    return codec.public(value,kind)
 end
 function E.control()
     local api=C_LossOfControl
@@ -22,7 +18,7 @@ function E.control()
     for i=1,count do
         local record=call(api.GetActiveLossOfControlData,"table",i)
         local ok,raw=pcall(function() return record.locType end)
-        local kind=ok and public(raw,"string")
+        local kind=ok and codec.public(raw,"string")
         if not kind or not kind:match("^[A-Z_]+$") then complete=false
         elseif kind=="STUN" or kind=="STUN_MECHANIC" then found.stun=true
         elseif kind=="CONFUSE" then found.confuse=true
@@ -58,9 +54,9 @@ local function rangeValue(id,unit)
     if type(fn)~="function" then return nil end
     local ok,raw=pcall(fn,id,unit)
     if not ok then return nil end
-    local boolean=public(raw,"boolean")
+    local boolean=codec.public(raw,"boolean")
     if boolean~=nil then return boolean end
-    local number=public(raw,"number")
+    local number=codec.public(raw,"number")
     if number==1 then return true elseif number==0 then return false end
     return nil
 end
@@ -68,8 +64,8 @@ function E.distance(unit,radius)
     if call(UnitExists,"boolean",unit)~=true then return nil,nil end
     if unit=="target" and type(UnitDistanceSquared)=="function" then
         local ok,raw,checked=pcall(UnitDistanceSquared,unit)
-        local squared=ok and public(raw,"number")
-        local valid=ok and public(checked,"boolean")
+        local squared=ok and codec.public(raw,"number")
+        local valid=ok and codec.public(checked,"boolean")
         if valid==true and squared and squared>=0 and squared<math.huge then
             local distance=math.sqrt(squared)
             if distance>40 then return 40,62 end
@@ -95,19 +91,19 @@ function E.count(radius)
     local plates=call(fn,"table")
     if not plates then return nil,nil end
     local ok,rawSize=pcall(function() return #plates end)
-    local size=ok and public(rawSize,"number")
+    local size=ok and codec.public(rawSize,"number")
     if not size or size<0 or size>40 or size%1~=0 then return nil,nil end
     local lower,upper,seen=0,0,{}
     for i=1,size do
         local got,raw=pcall(function() return plates[i] end)
-        local plate=got and public(raw,"table")
+        local plate=got and codec.public(raw,"table")
         local tokens={}; local bad=false
         local function accept(value)
             if type(issecretvalue)~="function" then bad=true; return end
             local ok,secret=pcall(issecretvalue,value)
             if not ok or secret~=false then bad=true; return end
             if value==nil then return end
-            local s=public(value,"string")
+            local s=codec.public(value,"string")
             if s then tokens[s]=true else bad=true end
         end
         if plate then
@@ -116,10 +112,10 @@ function E.count(radius)
                 if success then accept(rawValue) else bad=true end
             end
             local okFrame,frame=pcall(function() return plate.UnitFrame end)
-            frame=okFrame and public(frame,"table")
+            frame=okFrame and codec.public(frame,"table")
             if frame then local success,rawValue=pcall(function() return frame.unit end); if success then accept(rawValue) end end
             local okMethod,rawMethod=pcall(function() return plate.GetUnit end)
-            local method=okMethod and public(rawMethod,"function")
+            local method=okMethod and codec.public(rawMethod,"function")
             if method then local success,rawValue=pcall(method,plate); if success then accept(rawValue) else bad=true end end
         end
         local token,conflict
@@ -134,7 +130,7 @@ function E.count(radius)
             seen[token]=true
             local visible
             local okMethod,rawMethod=pcall(function() return plate.IsVisible end)
-            local method=okMethod and public(rawMethod,"function")
+            local method=okMethod and codec.public(rawMethod,"function")
             if method then visible=call(method,"boolean",plate) end
             if visible==nil then uncertain=true
             elseif visible then
@@ -171,7 +167,7 @@ function E.currentAction()
     if type(UnitCastingInfo)~="function" or type(UnitChannelInfo)~="function" then return 4095 end
     local a={pcall(UnitCastingInfo,"player")}; local b={pcall(UnitChannelInfo,"player")}
     if not a[1] or not b[1] then return 4095 end
-    local id=public(a[10],"number") or public(b[9],"number")
+    local id=codec.public(a[10],"number") or codec.public(b[9],"number")
     if id and id>=1 and id<=16777215 and id%1==0 then
         local catalog=lab.ActionCatalog
         if not catalog or not catalog.available then return 4095 end
@@ -215,7 +211,7 @@ function E.page(page)
         local classID
         if type(UnitClass)=="function" then
             local ok,_,_,raw=pcall(UnitClass,"target")
-            if ok then classID=public(raw,"number") end
+            if ok then classID=codec.public(raw,"number") end
         end
         if not classID or classID<1 or classID>13 or classID%1~=0 then classID=63 end
         return classID*16+tri(call(UnitIsOtherPlayersPet,"boolean","target"))*4+tri(call(UnitIsWildBattlePet,"boolean","target"))

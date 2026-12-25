@@ -1,11 +1,13 @@
 from pathlib import Path
 import pytest
+from format10_lua_env import ensure_codec
 lupa=pytest.importorskip('lupa.lua51')
 
 def test_player_event_queue_preserves_order_and_ignores_other_units():
     lua=lupa.LuaRuntime(unpack_returned_tuples=True)
     lua.execute('lab={}; function issecretvalue() return false end')
     source=Path(__file__).resolve().parents[1]/'Tactic Echo Forever'/'Format10Events.lua'
+    ensure_codec(lua)
     lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',source.read_text(encoding='utf-8'))
     lua.execute('''lab.Format10Events.event("UNIT_SPELLCAST_START","target","x",10157)
       lab.Format10Events.event("UNIT_SPELLCAST_START","player","x",10157)
@@ -28,6 +30,7 @@ def test_secret_cast_guid_is_never_encoded_as_a_cast_identity():
     lua=lupa.LuaRuntime(unpack_returned_tuples=True)
     lua.execute('secret={}; lab={}; function issecretvalue(v) return v==secret end')
     source=Path(__file__).resolve().parents[1]/'Tactic Echo Forever'/'Format10Events.lua'
+    ensure_codec(lua)
     lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',source.read_text(encoding='utf-8'))
     lua.execute('lab.Format10Events.event("UNIT_SPELLCAST_SENT","player","target",secret,10157); payload={}; lab.Format10Events.write(payload)')
     p=lua.globals().payload
@@ -38,6 +41,7 @@ def test_cast_identity_cache_remains_available_after_many_casts():
     lua=lupa.LuaRuntime(unpack_returned_tuples=True)
     lua.execute('lab={}; function issecretvalue() return false end')
     source=Path(__file__).resolve().parents[1]/'Tactic Echo Forever'/'Format10Events.lua'
+    ensure_codec(lua)
     lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',source.read_text(encoding='utf-8'))
     lua.execute('''for i=1,5000 do
         local guid="cast-"..i
@@ -56,6 +60,7 @@ def test_target_generation_is_written_in_reserved_event_cells():
     lua=lupa.LuaRuntime(unpack_returned_tuples=True)
     lua.execute('lab={}; function issecretvalue() return false end')
     source=Path(__file__).resolve().parents[1]/'Tactic Echo Forever'/'Format10Events.lua'
+    ensure_codec(lua)
     lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',source.read_text(encoding='utf-8'))
     lua.execute('''lab.Format10Events.event("PLAYER_TARGET_CHANGED")
       lab.Format10Events.event("PLAYER_TARGET_CHANGED")

@@ -1,4 +1,6 @@
 local _,lab=...
+local codec=lab.Format10Codec
+
 local M={}; lab.RuntimeControls=M
 local modes={auto=1,manual=2,stop=3,semi=4}
 local commands={intent="TEF10_TOGGLE_INTENT",open="TEF10_OPEN_GATE",close="TEF10_CLOSE_GATE"}
@@ -7,14 +9,8 @@ local semiKeys={}
 for i=1,26 do semiKeys[string.char(64+i)]=i end
 for i=0,9 do semiKeys[tostring(i)]=27+i end
 for i=1,12 do semiKeys["F"..i]=36+i end
-local function public(value,kind)
- if type(issecretvalue)~="function" then return nil end
- local ok,secret=pcall(issecretvalue,value)
- if not ok or secret~=false or type(value)~=kind then return nil end
- return value
-end
 local function normalizeKey(raw)
- local key=public(raw,"string")
+ local key=codec.public(raw,"string")
  if not key or #key>32 then return nil end
  key=key:upper():gsub("%s","")
  if key=="" then return "" end
@@ -44,11 +40,11 @@ local function checkUnbound(key)
  if key=="" then return true end
  if type(GetBindingAction)~="function" then return false,"无法检查现有按键绑定" end
  local ok,base=pcall(GetBindingAction,key,false)
- base=ok and public(base,"string") or nil
+ base=ok and codec.public(base,"string") or nil
  if base==nil then return false,"现有基础绑定状态未知" end
  if base~="" then return false,"该按键已有基础绑定："..base end
  local good,current=pcall(GetBindingAction,key,true)
- current=good and public(current,"string") or nil
+ current=good and codec.public(current,"string") or nil
  if current==nil then return false,"现有临时绑定状态未知" end
  if current~="" and not isOwnCommand(current) then return false,"该按键已有临时绑定："..current end
  return true
@@ -59,19 +55,19 @@ local function applyKeys(keys)
   local normalized=normalizeKey(value)
   if normalized==nil or normalized~=value then
    if M.bindingOwner and type(ClearOverrideBindings)=="function" then pcall(ClearOverrideBindings,M.bindingOwner) end
-   M.appliedKeys={}; M.pendingKeys=true; return false,"已保存的"..key.."快捷键无效"
+   M.pendingKeys=true; return false,"已保存的"..key.."快捷键无效"
   end
   if value~="" then
    local ok,reason=checkUnbound(value)
    if not ok then
     if M.bindingOwner and type(ClearOverrideBindings)=="function" then pcall(ClearOverrideBindings,M.bindingOwner) end
-    M.appliedKeys={}; M.pendingKeys=true; M.keyStatus=reason; return false,reason
+    M.pendingKeys=true; M.keyStatus=reason; return false,reason
    end
   end
  end
  if type(InCombatLockdown)=="function" then
   local ok,combat=pcall(InCombatLockdown)
-  if ok then combat=public(combat,"boolean") else combat=nil end
+  if ok then combat=codec.public(combat,"boolean") else combat=nil end
   if combat~=false then M.pendingKeys=true; return false,"战斗中无法应用，已保存并等待脱战" end
  end
  if not M.bindingOwner then
@@ -87,16 +83,15 @@ local function applyKeys(keys)
   local key=keys[field] or ""
   if key~="" then
    local installed,result=pcall(SetOverrideBinding,M.bindingOwner,true,key,commands[name])
-   local success=installed and public(result,"boolean")
+   local success=installed and codec.public(result,"boolean")
    local verify,actual=pcall(GetBindingAction,key,true)
-   actual=verify and public(actual,"string") or nil
+   actual=verify and codec.public(actual,"string") or nil
    if not installed or success==false or actual~=commands[name] then
     pcall(ClearOverrideBindings,M.bindingOwner); M.pendingKeys=true
     return false,"快捷键应用或验证失败"
    end
   end
  end
- M.appliedKeys={intent=keys.intentKey or "",open=keys.openKey or "",close=keys.closeKey or ""}
  M.pendingKeys=false; M.keyStatus=nil
  return true
 end
@@ -110,21 +105,21 @@ local function revision(value)
  return math.floor(value)
 end
 function M.clean(raw)
- raw=public(raw,"table")
+ raw=codec.public(raw,"table")
  if not raw then return defaults() end
  local p=defaults()
- local v=public(raw.permission,"boolean"); if v~=nil then p.permission=v end
- v=public(raw.signal,"boolean"); if v~=nil then p.signal=v end
- local mode=public(raw.mode,"string"); if modes[mode] then p.mode=mode end
- v=public(raw.autoStart,"boolean"); if v~=nil then p.autoStart=v end
- v=public(raw.intent,"boolean"); if v~=nil then p.intent=v end
- local gate=public(raw.gate,"number"); if gate and gate%1==0 and gate>=0 and gate<=2 then p.gate=gate end
- local rev=public(raw.revision,"number"); if rev and rev%1==0 and rev>=1 and rev<=255 then p.revision=rev end
+ local v=codec.public(raw.permission,"boolean"); if v~=nil then p.permission=v end
+ v=codec.public(raw.signal,"boolean"); if v~=nil then p.signal=v end
+ local mode=codec.public(raw.mode,"string"); if modes[mode] then p.mode=mode end
+ v=codec.public(raw.autoStart,"boolean"); if v~=nil then p.autoStart=v end
+ v=codec.public(raw.intent,"boolean"); if v~=nil then p.intent=v end
+ local gate=codec.public(raw.gate,"number"); if gate and gate%1==0 and gate>=0 and gate<=2 then p.gate=gate end
+ local rev=codec.public(raw.revision,"number"); if rev and rev%1==0 and rev>=1 and rev<=255 then p.revision=rev end
  for key,field in pairs(keyFields) do
-  local value=public(raw[field],"string")
+  local value=codec.public(raw[field],"string")
   if value~=nil then p[field]=normalizeKey(value) or "" end
  end
- local semi=public(raw.semiKey,"string")
+ local semi=codec.public(raw.semiKey,"string")
  if semi~=nil then p.semiKey=normalizeSemiKey(semi) or "" end
  return p
 end
@@ -149,9 +144,9 @@ local function applyDefaultGate()
  end
 end
 function M.initialize(db)
- db=public(db,"table")
+ db=codec.public(db,"table")
  if not db then return false,"实验保存配置不可用" end
- local raw=public(db.dispatchControl,"table")
+ local raw=codec.public(db.dispatchControl,"table")
  M.state=M.clean(raw)
  M.db=db
  applyDefaultGate()
@@ -177,7 +172,7 @@ function M.set(key,value)
  local s=M.state
  if not s then return false,"游戏端控制尚未初始化" end
  if key=="permission" or key=="signal" or key=="autoStart" or key=="intent" then
-  value=public(value,"boolean"); if value==nil then return false,"控制值无效" end
+  value=codec.public(value,"boolean"); if value==nil then return false,"控制值无效" end
   if key=="intent" and value then
    if not s.permission then return false,"游戏端派发许可已关闭" end
    if not s.signal then return false,"游戏端 AP 信号已关闭" end
@@ -191,7 +186,7 @@ function M.set(key,value)
   elseif key=="signal" and not value then s.gate=0; M.gateOpenedAt=nil
   end
  elseif key=="mode" then
-  value=public(value,"string"); if not modes[value] then return false,"运行模式无效" end
+  value=codec.public(value,"string"); if not modes[value] then return false,"运行模式无效" end
   s.mode=value
   if value=="stop" then s.intent=false; s.gate=0; M.gateOpenedAt=nil
    elseif value=="manual" then
@@ -199,11 +194,11 @@ function M.set(key,value)
     s.gate=s.intent and 1 or 0; M.gateOpenedAt=nil
    end
  elseif key=="gate" then
-  value=public(value,"number"); if not value or value%1~=0 or value<0 or value>2 then return false,"开门状态无效" end
+  value=codec.public(value,"number"); if not value or value%1~=0 or value<0 or value>2 then return false,"开门状态无效" end
   s.gate=value
   if value==0 then M.gateOpenedAt=nil end
   if value==2 and type(GetTime)=="function" then
-   local ok,now=pcall(GetTime); if ok and public(now,"number") then M.gateOpenedAt=now end
+   local ok,now=pcall(GetTime); if ok and codec.public(now,"number") then M.gateOpenedAt=now end
   end
  else return false,"未知控制项" end
  if not save() then return false,"控制状态无法保存" end
@@ -301,12 +296,7 @@ function M.hotkey(action,state)
  M.held[action]=true
  if action=="open" then M.openGate() elseif action=="close" then M.closeGate() end
 end
--- 暴雪字体自带阴影偏移，深底上呈"重影"；SetFont 的 flags 管不到，必须显式关闭。
-local function clearShadow(fs)
- if type(fs)~="table" and type(fs)~="userdata" then return end
- if type(fs.SetShadowColor)~="function" or type(fs.SetShadowOffset)~="function" then return end
- pcall(fs.SetShadowColor,fs,0,0,0,0); pcall(fs.SetShadowOffset,fs,0,0)
-end
+-- 暴雪字体阴影与字号统一由 Format10Codec.clearShadow/setFontSize 处理，避免深底重影。
 local function label(parent,text,x,y,width)
  local value=parent:CreateFontString(nil,"ARTWORK","GameFontNormal")
  value:SetPoint("TOPLEFT",parent,"TOPLEFT",x,y); value:SetWidth(width or 420)
@@ -317,16 +307,8 @@ local function label(parent,text,x,y,width)
   local ok,path,_,flags=pcall(value.GetFont,value); if ok and type(path)=="string" then pcall(value.SetFont,value,path,14,flags) end
  end
  -- 关键：SetFont 会把阴影重置为字体对象默认偏移；必须在其之后再关阴影，否则重影依旧。
- clearShadow(value)
+ codec.clearShadow(value)
  return value
-end
-local function setFontSize(value,size,clearFlags)
- if type(value)~="table" and type(value)~="userdata" then return end
- if type(value.GetFont)=="function" and type(value.SetFont)=="function" then
-  local ok,path,_,flags=pcall(value.GetFont,value); if ok and type(path)=="string" then pcall(value.SetFont,value,path,size,clearFlags and "" or flags) end
- end
- -- 关键：SetFont 会把阴影重置为字体对象默认偏移；必须在其之后再关阴影，否则重影依旧。
- clearShadow(value)
 end
 -- 共享冷蓝绘制层（仅呈现层）：优先复用 ObservationPanel 导出的 lab.UITheme，独立加载时回退到
 -- 同值 token。所有 API 调用带 type/pcall 守卫以兼容测试替身；只改控件外观，不改任何文案、
@@ -362,46 +344,16 @@ end
 local function uiTextPaint(item,color,size)
  local fs=uiFontString(item)
  if fs and type(fs.SetTextColor)=="function" then pcall(fs.SetTextColor,fs,unpack(color or uiColors().text)) end
- if fs and size then setFontSize(fs,size) end
+ if fs and size then codec.setFontSize(fs,size) end
 end
 -- 关键修复：BackdropTemplate 不自动创建 Text FontString，真实客户端按钮文字为空。
--- 显式创建居中 FontString 并接管 SetText/GetText，兼容测试 mock 预置 Text 的情况。
-local function uiEnsureText(item,size)
- -- 单一文字层：先隐藏模板内建 Text，避免与自建 FontString 双重渲染成"重影"。
- local builtin=item.Text
- local fs
- if type(item.CreateFontString)=="function" then
-  local ok,created=pcall(item.CreateFontString,item,nil,"OVERLAY","GameFontHighlight")
-  if ok and created then
-   if type(created.SetPoint)=="function" then pcall(created.SetPoint,created,"CENTER",item,"CENTER",0,0) end
-   if type(created.SetJustifyH)=="function" then pcall(created.SetJustifyH,created,"CENTER") end
-   if type(created.SetJustifyV)=="function" then pcall(created.SetJustifyV,created,"CENTER") end
-   item.Text=created; fs=created
-  end
- end
- if builtin and builtin~=fs and type(builtin.Hide)=="function" then pcall(builtin.Hide,builtin) end
- if not fs then fs=uiFontString(item) end
- if fs then
-  setFontSize(fs,size or 14,true)
-  if type(fs.SetTextColor)=="function" then pcall(fs.SetTextColor,fs,unpack(uiColors().text)) end
- end
- -- 仍调用 rawSetText 兼容既有 mock；内建 Text 已 Hide，不会双重渲染。
- local rawSetText=item.SetText
- item.GetFontString=function(self) return self.Text end
- item.SetText=function(self,value)
-  if type(rawSetText)=="function" then pcall(rawSetText,self,value) end
-  self.value=value
-  local target=self.Text
-  if target and type(target.SetText)=="function" then pcall(target.SetText,target,value or "") end
- end
- item.GetText=function(self) return self.value end
- return fs
-end
+-- 由 Format10Codec.ensureButtonText 显式创建居中 FontString 并接管 SetText/GetText，
+-- 兼容测试 mock 预置 Text 的情况。
 local function uiButton(parent,text,x,y,w,fn,size,h)
  local item=CreateFrame("Button",nil,parent,"BackdropTemplate")
  item:SetSize(w,h or 28); item:SetPoint("TOPLEFT",parent,"TOPLEFT",x,y)
  uiButtonPaint(item,false)
- uiEnsureText(item,size or 14)
+ codec.ensureButtonText(item,size or 14,uiColors().text)
  item:SetText(text)
  uiTextPaint(item,nil,size or 14)
  item:SetScript("OnEnter",function(self) uiButtonPaint(self,true); uiTextPaint(self,uiColors().accent) end)
@@ -414,7 +366,7 @@ local function uiInput(parent,x,y,w,size)
  item:SetSize(w,28); item:SetPoint("TOPLEFT",parent,"TOPLEFT",x,y)
  item:SetAutoFocus(false); uiInputPaint(item,false)
  if type(item.SetTextColor)=="function" then pcall(item.SetTextColor,item,unpack(uiColors().text)) end
- setFontSize(item,size or 14)
+ codec.setFontSize(item,size or 14)
  item:SetScript("OnEditFocusGained",function(self) uiInputPaint(self,true) end)
  item:SetScript("OnEditFocusLost",function(self) uiInputPaint(self,false) end)
  return item
@@ -440,7 +392,7 @@ function M.buildInline(parent)
  local function checkbox(text,key,x,y)
   local item=CreateFrame("CheckButton",nil,root,"InterfaceOptionsCheckButtonTemplate")
   item:SetPoint("TOPLEFT",root,"TOPLEFT",x,y); item.Text:SetText(text)
-  setFontSize(item.Text,14)
+  codec.setFontSize(item.Text,14)
   if type(item.Text.SetTextColor)=="function" then pcall(item.Text.SetTextColor,item.Text,unpack(uiColors().text)) end
   item:SetScript("OnClick",function(self)
    local ok,reason=M.set(key,self:GetChecked()==true); M.refreshPanel(ok and "控制已保存" or reason)
@@ -474,11 +426,11 @@ function M.buildInline(parent)
    if key=="CTRL" or key=="ALT" or key=="SHIFT" or key=="LCTRL" or key=="RCTRL" or key=="LALT" or key=="RALT" or key=="LSHIFT" or key=="RSHIFT" then return end
    local modifiers={}
    for _,item in ipairs({{"IsControlKeyDown","CTRL"},{"IsAltKeyDown","ALT"},{"IsShiftKeyDown","SHIFT"}}) do
-    if type(_G[item[1]])=="function" then local ok,value=pcall(_G[item[1]]); if ok and public(value,"boolean")==true then modifiers[#modifiers+1]=item[2] end end
+    if type(_G[item[1]])=="function" then local ok,value=pcall(_G[item[1]]); if ok and codec.public(value,"boolean")==true then modifiers[#modifiers+1]=item[2] end end
    end
    modifiers[#modifiers+1]=key; self:SetText(table.concat(modifiers,"-")); self:ClearFocus()
   end)
-  local saveButton=button("保存",x+140,-218,68,function()
+  button("保存",x+140,-218,68,function()
    local ok,reason=M.setKey(name,edit:GetText()); M.refreshPanel(ok and reason or "未更改："..tostring(reason))
   end)
   M.panelKeys[name]=edit
@@ -493,7 +445,7 @@ function M.buildInline(parent)
   self:SetText(key); self:ClearFocus()
  end)
  M.panelSemiKey=semiEdit
- M.panelSemiSave=button("保存",112,-276,68,function() local ok,reason=M.setSemiKey(semiEdit:GetText()); M.refreshPanel(ok and reason or "未更改："..tostring(reason)) end)
+ button("保存",112,-276,68,function() local ok,reason=M.setSemiKey(semiEdit:GetText()); M.refreshPanel(ok and reason or "未更改："..tostring(reason)) end)
  M.panelSemiClear=button("清除",188,-276,68,function() local ok,reason=M.setSemiKey(""); M.refreshPanel(ok and reason or "未更改："..tostring(reason)) end)
  label(root,"按下触发一次；抬起后250毫秒宽限，不覆盖游戏绑定。",272,-280,420)
  label(root,"启停与设置已并入 AP 信号框：Ctrl+左键切换启停，Ctrl+右键打开本设置页（防误触）；外框鲜绿为已放行，琥珀为等待战斗，灰色为门禁关闭。",0,-316,700)
@@ -534,10 +486,10 @@ function M.update()
  local combat
  if type(UnitAffectingCombat)=="function" then
   local ok,value=pcall(UnitAffectingCombat,"player")
-  if ok then combat=public(value,"boolean") end
+  if ok then combat=codec.public(value,"boolean") end
  end
  local now
- if type(GetTime)=="function" then local ok,value=pcall(GetTime); if ok then now=public(value,"number") end end
+ if type(GetTime)=="function" then local ok,value=pcall(GetTime); if ok then now=codec.public(value,"number") end end
  if combat==nil or now==nil then return end
  if M.pendingKeys and (not M.lastKeyAttempt or now-M.lastKeyAttempt>=1) then M.lastKeyAttempt=now; M.retryKeys() end
   if s.gate==2 and s.mode=="manual" then

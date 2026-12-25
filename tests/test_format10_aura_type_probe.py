@@ -1,5 +1,6 @@
 from pathlib import Path
 from lupa.lua51 import LuaRuntime
+from format10_lua_env import ensure_codec
 
 ROOT = Path(__file__).resolve().parents[1] / "Tactic Echo Forever"
 
@@ -12,6 +13,7 @@ def setup():
         'lab={}; TEF10DB={}; db=TEF10DB; messages={}; '
         'function print(...) table.insert(messages,{...}) end'
     )
+    ensure_codec(lua)
     for name in ("Config.lua", "ObservationValidator.lua", "AuraTypeDetect.lua"):
         lua.execute(
             'assert(loadstring(...))("TEF_Format10_Probe",lab)',

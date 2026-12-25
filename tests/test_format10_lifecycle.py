@@ -2,6 +2,7 @@
 from pathlib import Path
 import pytest
 from lupa.lua51 import LuaRuntime
+from format10_lua_env import ensure_codec
 
 SRC = Path(__file__).resolve().parents[1] / 'Tactic Echo Forever_placeholder'
 LAB = Path(__file__).resolve().parents[1] / 'Tactic Echo Forever'
@@ -58,6 +59,7 @@ def fixture(stop=True, ambiguous=False, secret=False, cast=True, channel=False):
     if channel:
         lua.globals().CAST_ACTIVE = False
         lua.globals().CHANNEL_ACTIVE = True
+    ensure_codec(lua)
     lua.execute('assert(loadstring(...))("TEF",lab)', SRC.read_text(encoding='utf-8'))
     return lua
 

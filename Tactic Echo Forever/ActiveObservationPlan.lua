@@ -1,11 +1,7 @@
 local _,lab=...
-local P={revision=0,dirty=true,cursor=0}; lab.ActiveObservationPlan=P
-local function public(v,kind)
- if type(issecretvalue)~="function" then return nil end
- local ok,secret=pcall(issecretvalue,v)
- if not ok or secret~=false or type(v)~=kind then return nil end
- return v
-end
+local codec=lab.Format10Codec
+
+local P={revision=0,dirty=true}; lab.ActiveObservationPlan=P
 function P.invalidate() P.dirty=true end
 function P.prepare(db,class)
  local valid=lab.ObservationValidator.class(class)
@@ -24,15 +20,15 @@ function P.prepare(db,class)
 end
 local function character()
  if type(UnitClass)~="function" then return nil end
- local ok,_,class=pcall(UnitClass,"player"); return ok and public(class,"string") or nil
+ local ok,_,class=pcall(UnitClass,"player"); return ok and codec.public(class,"string") or nil
 end
 function P.current(db)
  local class=character()
  if class~=P.class then P.dirty=true end
  if P.dirty or not P.plan then
-  P.class=class; P.plan,P.error=P.prepare(db,class); P.dirty=false; P.cursor=0; P.hold=0
+  P.class=class; P.plan=P.prepare(db,class); P.dirty=false
   P.revision=P.revision%65535+1
-  if P.plan and #P.plan.entries>255 then P.plan=nil; P.error="观察目录超过传输容量" end
+  if P.plan and #P.plan.entries>255 then P.plan=nil end
  end
  return P.plan
 end
@@ -42,25 +38,25 @@ local function activeCDM(row,publicOnly,slot)
  if lab.Performance then lab.Performance.count("CDM公开状态查询",1) end
  if type(C_CooldownViewer)~="table" or type(C_CooldownViewer.GetCooldownViewerCategorySet)~="function" then return 0,4 end
  local catalogOK,rawCatalog=pcall(C_CooldownViewer.GetCooldownViewerCategorySet,row.category,true)
- local catalog=catalogOK and public(rawCatalog,"table")
+ local catalog=catalogOK and codec.public(rawCatalog,"table")
  if not catalog or #catalog>128 then return 0,4 end
  local count=0
  for _,rawID in ipairs(catalog) do
-  local id=public(rawID,"number")
+  local id=codec.public(rawID,"number")
   if not id then return 0,6 end
   if id==row.cooldownID then count=count+1 end
  end
  if count~=1 then return 0,6 end
- local viewer=public(_G[viewers[row.category]],"table")
+ local viewer=codec.public(_G[viewers[row.category]],"table")
  if not viewer or type(viewer.GetChildren)~="function" then return 0,4 end
  local ok,visible=pcall(viewer.IsVisible,viewer)
- if not ok or public(visible,"boolean")~=true then return 0,5 end
+ if not ok or codec.public(visible,"boolean")~=true then return 0,5 end
  local got,children=pcall(function() return {viewer:GetChildren()} end)
  if not got then return 0,4 end
  local match
  for i=1,math.min(#children,200) do
   local child=children[i]; local read,id=pcall(function() return child.cooldownID end)
-  local checked=read and public(id,"number")
+  local checked=read and codec.public(id,"number")
   if checked==row.cooldownID then
    if match then return 0,6 end
    match=child
@@ -69,14 +65,14 @@ local function activeCDM(row,publicOnly,slot)
  if not match then return 0,4 end
  if type(C_CooldownViewer)~="table" or type(C_CooldownViewer.GetCooldownViewerCooldownInfo)~="function" then return 0,4 end
  local gotInfo,raw=pcall(C_CooldownViewer.GetCooldownViewerCooldownInfo,row.cooldownID)
- local info=gotInfo and public(raw,"table")
+ local info=gotInfo and codec.public(raw,"table")
  if not info then return 0,4 end
  local field,spell=pcall(function() return info.spellID end)
- spell=field and public(spell,"number")
+ spell=field and codec.public(spell,"number")
  if row.spellID and spell~=row.spellID then return 0,6 end
  local vOK,rawShown=pcall(match.IsVisible,match)
  local shown
- if vOK then shown=public(rawShown,"boolean") end
+ if vOK then shown=codec.public(rawShown,"boolean") end
  local aOK,rawValue=pcall(function() return match.isActive end)
  if not aOK or type(issecretvalue)~="function" then return 0,5 end
  local secretOK,secret=pcall(issecretvalue,rawValue)
@@ -93,7 +89,7 @@ local function activeCDM(row,publicOnly,slot)
  if shown==true and value~=nil then return value and 1 or 2,0 end
  if shown==false and row.category>=2 and value==false then
   local fOK,hide,allow=pcall(function() return match.hideWhenInactive,match.allowHideWhenInactive end)
-  if fOK and public(hide,"boolean")==true and public(allow,"boolean")==true then return 2,0 end
+  if fOK and codec.public(hide,"boolean")==true and codec.public(allow,"boolean")==true then return 2,0 end
  end
  return 0,5
 end
@@ -121,34 +117,15 @@ activeAura=function(row)
  if row.mode=="unresolved" or row.unit~="player" or row.mode~="presence" then return 0,2 end
  if type(C_UnitAuras)~="table" or type(C_UnitAuras.GetPlayerAuraBySpellID)~="function" then return 0,4 end
  local ok,raw=pcall(C_UnitAuras.GetPlayerAuraBySpellID,row.spellID)
- local aura=ok and public(raw,"table")
+ local aura=ok and codec.public(raw,"table")
  if not aura then return 0,3 end
  local got,id=pcall(function() return aura.spellId end)
- if got and public(id,"number")==row.spellID then
+ if got and codec.public(id,"number")==row.spellID then
   local checked,rawHelpful=pcall(function() return aura.isHelpful end)
   local helpful
-  if checked then helpful=public(rawHelpful,"boolean") end
+  if checked then helpful=codec.public(rawHelpful,"boolean") end
   if helpful==nil or helpful~=(row.filter=="HELPFUL") then return 0,6 end
   return 1,0
  end
  return 0,6
-end
-function P.next(db)
- if lab.Native and lab.Native.resetConfigured then lab.Native.resetConfigured() end
- local plan=P.current(db)
- if not plan then if lab.Native and lab.Native.resetConfiguredAura then lab.Native.resetConfiguredAura() end; return nil,P.revision,0,nil,7 end
- local n=#plan.entries
- if n==0 then if lab.Native and lab.Native.resetConfiguredAura then lab.Native.resetConfiguredAura() end; return nil,P.revision,0,nil,0 end
- if not P.hold or P.hold>=3 or P.cursor==0 then P.cursor=P.cursor%n+1; P.hold=0 end
- P.hold=P.hold+1; local entry=plan.entries[P.cursor]
- local value,why=0,1
- if entry.enabled and entry.kind=="aura" and lab.Native and lab.Native.selectConfiguredAura and lab.Native.selectConfiguredAura(entry.row) then
-  value,why=0,9
- else
-  if lab.Native and lab.Native.resetConfiguredAura then lab.Native.resetConfiguredAura() end
-  if entry.enabled then
-   if entry.kind=="aura" then value,why=activeAura(entry.row) else value,why=activeCDM(entry.row) end
-  end
- end
- return entry,P.revision,n,value,why,P.cursor
 end

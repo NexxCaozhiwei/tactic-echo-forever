@@ -1,6 +1,7 @@
 """动作实时图标页 241：游戏端分页写入与公开 FileDataID 收敛。"""
 from pathlib import Path
 from lupa import lua51 as lupa
+from format10_lua_env import ensure_codec
 
 ROOT = Path(__file__).resolve().parents[1] / 'Tactic Echo Forever'
 
@@ -23,6 +24,7 @@ def _lua():
       C_Spell={GetSpellTexture=function(id) if id==20356 then return 222222 end end}
       C_Item={GetItemIconByID=function(id) if id==999 then return 333333 end end}
     ''')
+    ensure_codec(lua)
     lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',
                 (ROOT / 'Format10ActionIcons.lua').read_text(encoding='utf-8'))
     return lua

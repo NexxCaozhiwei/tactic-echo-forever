@@ -6,12 +6,14 @@
 """
 from pathlib import Path
 import pytest
+from format10_lua_env import ensure_codec
 
 lupa = pytest.importorskip('lupa.lua51')
 ROOT = Path(__file__).resolve().parents[1] / "Tactic Echo Forever"
 
 
 def _load(lua, name):
+    ensure_codec(lua)
     lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',
                 (ROOT / name).read_text(encoding='utf-8'))
 

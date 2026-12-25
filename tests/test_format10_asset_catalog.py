@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from lupa.lua51 import LuaRuntime
+from format10_lua_env import ensure_codec
 
 
 ROOT=Path(__file__).resolve().parents[1]/"Tactic Echo Forever"
@@ -15,6 +16,7 @@ def _runtime():
       C_Item={GetItemIconByID=function(id) return id+300000 end}
       lab={}; TEF10DB={}
     ''')
+    ensure_codec(lua)
     lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',(ROOT/"AssetCatalog.lua").read_text(encoding="utf-8"))
     return lua
 
@@ -48,6 +50,7 @@ def test_asset_manifest_keeps_spellbook_aura_and_cdm_sources_distinct():
 
 def test_config_catalog_collects_config_spell_and_item_ids_and_skips_diagnostics():
     lua=_runtime()
+    ensure_codec(lua)
     lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',(ROOT/"ConfigCatalog.lua").read_text(encoding="utf-8"))
     lua.execute('''
       local db={}
@@ -68,6 +71,7 @@ def test_config_catalog_collects_config_spell_and_item_ids_and_skips_diagnostics
 
 def test_asset_manifest_adds_config_catalog_source_without_marking_partial():
     lua=_runtime()
+    ensure_codec(lua)
     lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',(ROOT/"ConfigCatalog.lua").read_text(encoding="utf-8"))
     lua.execute('''
       C_Spell.GetSpellInfo=function(id) if id==1130 then return nil end return {spellID=id,iconID=id+200000} end
@@ -129,6 +133,7 @@ def test_action_bar_visible_texture_takes_priority_for_manifest():
 
 def test_spellbook_catalog_records_icon_ids_from_game_api():
     lua=_runtime()
+    ensure_codec(lua)
     lua.execute('assert(loadstring(...))("TEF",lab)',(ROOT/"SpellbookCatalog.lua").read_text(encoding="utf-8"))
     lua.execute('''
       Enum={SpellBookSpellBank={Player=1},SpellBookItemType={Spell=1,FutureSpell=2}}

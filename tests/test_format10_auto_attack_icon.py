@@ -2,6 +2,7 @@
 from pathlib import Path
 import pytest
 from lupa.lua51 import LuaRuntime
+from format10_lua_env import ensure_codec
 
 SRC = Path(__file__).resolve().parents[1] / 'Tactic Echo Forever' / 'Format10AutoAttack.lua'
 
@@ -31,6 +32,7 @@ def fixture(mainhand=17237, icon=135999, api=True, secret=False, empty=False):
     g.API = api
     if not api:
         lua.execute('GetInventoryItemID=nil')
+    ensure_codec(lua)
     lua.execute('assert(loadstring(...))("TEF",lab)', SRC.read_text(encoding='utf8'))
     return lua
 

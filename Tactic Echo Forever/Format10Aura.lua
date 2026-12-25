@@ -13,10 +13,6 @@ local slots,ready,attempted=defaults,false,false
 local unit=0
 local planRevision=nil
 local failureReason=nil
-local function copyRow(row)
- if not row then return nil end
- return {row[1],row[2],row[3],enabled=row.enabled,unit=row.unit,mode=row.mode}
-end
 local function supported(row)
  return row and row.enabled~=false and (row.unit==nil or row.unit=="player")
   and (row.mode==nil or row.mode=="presence" or row.mode=="threshold")

@@ -6,9 +6,6 @@ lab.Format10ComboPoints=M
 local BASE=1506  -- 零基公开区起点；对应 Lua payload[1507..1513]，位于自动攻击图标页(1496..1505)之后。
 local CLASS_IDS={WARRIOR=1,PALADIN=2,HUNTER=3,ROGUE=4,PRIEST=5,DEATHKNIGHT=6,
  SHAMAN=7,MAGE=8,WARLOCK=9,MONK=10,DRUID=11,DEMONHUNTER=12,EVOKER=13}
-M.REASONS={[0]='PUBLIC',[1]='CLASS_UNSUPPORTED',[2]='POWER_TYPE_UNKNOWN',
- [3]='API_UNAVAILABLE',[4]='SECRET_OR_UNKNOWN',[5]='INVALID_VALUE'}
-
 local function public(value,kind)
  if type(issecretvalue)~="function" then return nil,false end
  local ok,secret=pcall(issecretvalue,value)
@@ -57,7 +54,7 @@ function M.update()
  if value<0 or value>10 or value%1~=0 then return unknown(class,5,'公开连击点数值越界或非整数') end
  local maximum=nil
  if type(UnitPowerMax)=="function" then
-  local mok,mraw=pcall(UnitPowerMax,"player",id)
+  local _,mraw=pcall(UnitPowerMax,"player",id)
   local m,mknown=public(mraw,"number")
   if mknown and m and m>=0 and m<=10 and m%1==0 then maximum=m end
  end

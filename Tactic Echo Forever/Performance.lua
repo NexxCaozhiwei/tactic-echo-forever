@@ -1,20 +1,16 @@
 -- 复用现有采集帧统计性能；默认关闭，仅在用户显式开启后采样。
 local _,lab=...
+local codec=lab.Format10Codec
+
 local P={active=false,mode="未知",metrics={},counters={},sampleLimit=512}; lab.Performance=P
 local function finite(value)
  return type(value)=="number" and value==value and value~=math.huge and value~=-math.huge
-end
-local function public(value,kind)
- if type(issecretvalue)~="function" then return nil end
- local ok,secret=pcall(issecretvalue,value)
- if not ok or secret~=false or type(value)~=kind then return nil end
- return value
 end
 function P.setMode(mode) P.mode=mode end
 function P.start()
  if type(debugprofilestop)~="function" then return false,"客户端没有 debugprofilestop" end
  P.metrics={}; P.counters={}; P.startedAt=type(GetTime)=="function" and GetTime() or nil
- P.startedClock=debugprofilestop(); P.active=true
+ P.active=true
  return true
 end
 function P.record(name,value)
@@ -58,7 +54,7 @@ function P.snapshot()
  end
  local version,build
  if type(GetBuildInfo)=="function" then
-  local ok,v,b=pcall(GetBuildInfo); if ok then version=public(v,"string"); build=public(b,"string") end
+  local ok,v,b=pcall(GetBuildInfo); if ok then version=codec.public(v,"string"); build=codec.public(b,"string") end
  end
  local elapsed
  if P.startedAt and type(GetTime)=="function" then
@@ -71,7 +67,7 @@ function P.snapshot()
  local memoryKB
  if type(collectgarbage)=="function" then
   local ok,value=pcall(collectgarbage,"count")
-  if ok then memoryKB=public(value,"number"); if memoryKB and not finite(memoryKB) then memoryKB=nil end end
+  if ok then memoryKB=codec.public(value,"number"); if memoryKB and not finite(memoryKB) then memoryKB=nil end end
  end
  return {schemaVersion=1,source="PUBLIC_READONLY_PROBE",product="wowf",version=version,build=build,
   mode=P.mode,elapsedSeconds=elapsed,metrics=metrics,counters=counters,

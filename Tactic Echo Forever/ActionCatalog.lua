@@ -1,6 +1,6 @@
 local _, lab = ...
 -- 仅构建独立只读目录；动作栏宏和不明身份不猜测。
-local C={rows={},dirty=true,complete=false,unknown=0,macros=0,available=false,revision=0,itemNames={},itemPending={}}; lab.ActionCatalog=C
+local C={rows={},dirty=true,unknown=0,macros=0,available=false,revision=0,itemNames={},itemPending={}}; lab.ActionCatalog=C
 local function public(value,kind)
     if type(issecretvalue)~="function" then return nil,false end
     local ok,secret=pcall(issecretvalue,value)
@@ -112,7 +112,7 @@ end
 function C.refresh()
     if lab.Performance then lab.Performance.count("动作栏目录扫描",1); lab.Performance.count("动作槽扫描",180) end
     local get=type(C_ActionBar)=="table" and C_ActionBar.GetActionInfo or GetActionInfo
-    if type(get)~="function" then C.rows={}; C.complete=false; C.unknown=180; C.macros=0; C.available=false; C.dirty=false; return false end
+    if type(get)~="function" then C.rows={}; C.unknown=180; C.macros=0; C.available=false; C.dirty=false; return false end
     local rows,seen,unknown,macros,resolved={}, {}, 0, 0, {}
     if lab.MacroSources then lab.MacroSources:begin() end
     for slot=1,180 do
@@ -180,7 +180,7 @@ function C.refresh()
             if row.id~=old.id or row.name~=old.name or row.learned~=old.learned or row.slot~=old.slot or row.bindings~=old.bindings then changed=true; break end
         end
     end
-    C.rows,C.unknown,C.macros,C.complete,C.dirty,C.available,C.slotTokens,C.buttons=rows,unknown,macros,unknown==0,false,true,slotTokens,buttons
+    C.rows,C.unknown,C.macros,C.dirty,C.available,C.slotTokens,C.buttons=rows,unknown,macros,false,true,slotTokens,buttons
     if changed then C.revision=C.revision%255+1 end
     return changed
 end
