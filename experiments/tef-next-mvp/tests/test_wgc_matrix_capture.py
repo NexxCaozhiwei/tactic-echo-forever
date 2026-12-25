@@ -59,6 +59,19 @@ def test_wgc_does_not_return_a_repeated_frame_after_capture_stalls():
     capture.close()
 
 
+def test_wgc_accepts_dwm_extended_frame_bounds_and_crops_client_origin():
+    native = FakeCapture(FakeFrame(20, 10))
+    capture = WgcMatrixCapture(capture_factory=lambda **kwargs: native)
+    capture.set_target(123)
+    # 扩展帧 (10,20)-(30,30) 为 20×10；客户区 (12,23)-(28,29) 相对偏移 (2,3)。
+    sample = capture.capture((13, 24, 16, 26), (12, 23, 28, 29), (8, 18, 32, 32),
+                             extended_bounds=(10, 20, 30, 30))
+    assert sample.image.size == (3, 2)
+    assert sample.image.getpixel((0, 0)) == (30, 20, 10)
+    assert sample.frame_size == (20, 10)
+    capture.close()
+
+
 def test_wgc_rejects_frame_geometry_that_does_not_match_window_or_client():
     native = FakeCapture(FakeFrame(22, 12))
     capture = WgcMatrixCapture(capture_factory=lambda **kwargs: native)

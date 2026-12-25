@@ -1,5 +1,9 @@
 # TEF Next 实验技术路线汇总
 
+## 2026-12-25 窗口模式 WGC 扩展帧尺寸修复与无控制台源码启动器
+
+窗口模式 `1557×973` 下 TEK Qt 无法识别 AP：WGC 实际帧尺寸恒等于 `DwmGetWindowAttribute(DWMWA_EXTENDED_FRAME_BOUNDS)` 的 `1559×1012`（含标题栏与边框），既不等于客户区 `1557×973` 也不等于 `GetWindowRect` 尺寸，原采集器仅接受前两者导致每轮 `WgcCaptureError`。`bridge.game_window()` 现记录 `extended_frame_bounds`，`WgcMatrixCapture.capture()` 接受 `extended_bounds` 并据此计算客户区在帧内偏移；质量日志改为记录异常类型与详情。窗口尺寸改变导致 DWM 扩展帧与 Win32 客户区不同步时仍会失效，需在游戏内重新应用分辨率并 `/reload`。另新增无控制台源码启动器 `启动TEK-Next-Qt工作台_无控制台.vbs` 与 `qt_workbench_launcher.py`，双击零黑框、依赖自检与异常落盘 `build/tek-next-qt-launcher.log`，原带控制台 bat 保留调试用途；详见[Qt 工作台稳定源码启动器](QT_SOURCE_LAUNCHER.md)。窗口模式实机 `1557×973` 已验证识别正常。
+
 ## 2026-12-25 Format 10 AP 信号框美化与交互改造
 
 按用户要求对独立实验 Format 10 AP 信号做三项改造：公开字节调色板由绿色系扩展为青绿／宝蓝／紫红／琥珀四族共 256 色，视觉语义色（匹配／未匹配／未知／引导）与资源档位色阶同步改为高对比多色阶并保持跨语言逐值一致，CDM 原生绿／红曲线不变；AP 矩阵原点由客户区 `(16,128)` 迁至 `(20,20)` 物理像素，桌面端新增独立 `FORMAT10_X/Y` 且保留格式 9 固定契约；取消原独立启停／设置 HUD，AP 信号框改为 `Ctrl+左键` 沿用原启停逻辑（默认开启，鲜绿外框＝已放行、琥珀＝等待战斗、灰＝门禁关闭）、`Ctrl+右键` 打开运行设置页，Ctrl 状态未知或 Secret 时阻断点击防误触，外框 1 物理像素位于采样区外侧；并调增 Qt HUD 主技能图标键位提示字号与黑色阴影。详细实现、验证范围与实机未测边界见[Format 10 AP 信号框美化与交互改造](FORMAT10_AP_BAR_VISUAL_REDESIGN_2026-12-25.md)。

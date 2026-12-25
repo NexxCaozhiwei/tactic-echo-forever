@@ -144,7 +144,7 @@ class WgcMatrixCapture:
             self._retry_after = self._clock() + 2.0
             self._condition.notify_all()
 
-    def capture(self, matrix_bounds, client_bounds, window_bounds, *, timeout_seconds=0.30):
+    def capture(self, matrix_bounds, client_bounds, window_bounds, *, extended_bounds=None, timeout_seconds=0.30):
         if type(timeout_seconds) not in (int, float) or timeout_seconds <= 0:
             raise ValueError("WGC等待时限无效")
         deadline = self._clock() + timeout_seconds
@@ -170,14 +170,21 @@ class WgcMatrixCapture:
         matrix_left, matrix_top, matrix_right, matrix_bottom = matrix_bounds
         client_size = (client_right - client_left, client_bottom - client_top)
         window_size = (window_right - window_left, window_bottom - window_top)
+        extended_size = None if extended_bounds is None else (
+            extended_bounds[2] - extended_bounds[0], extended_bounds[3] - extended_bounds[1])
         if frame_size == client_size:
             client_origin = (0, 0)
         elif frame_size == window_size:
             client_origin = (client_left - window_left, client_top - window_top)
+        elif extended_size is not None and frame_size == extended_size:
+            # WGC 捕获的是 DWM 扩展帧边界（含标题栏与边框），而非 Win32 GetWindowRect。
+            client_origin = (client_left - extended_bounds[0], client_top - extended_bounds[1])
         else:
             raise WgcCaptureError(
                 f"WGC帧 {frame_size[0]}×{frame_size[1]} 与客户区 {client_size[0]}×{client_size[1]} "
-                f"及窗口 {window_size[0]}×{window_size[1]} 均不匹配"
+                f"、窗口 {window_size[0]}×{window_size[1]} "
+                + (f"及扩展帧 {extended_size[0]}×{extended_size[1]} " if extended_size else "")
+                + "均不匹配"
             )
         x0 = client_origin[0] + matrix_left - client_left
         y0 = client_origin[1] + matrix_top - client_top

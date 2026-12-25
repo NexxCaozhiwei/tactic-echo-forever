@@ -61,11 +61,18 @@ def game_window(include_minimized=False, details=False):
             finally: process.Close()
             left,top=win32gui.ClientToScreen(hwnd,(0,0)); rect=win32gui.GetClientRect(hwnd)
             window_rect=tuple(int(v) for v in win32gui.GetWindowRect(hwnd))
+            extended_rect=None
+            try:
+                bounds=wintypes.RECT()
+                if ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd,9,ctypes.byref(bounds),ctypes.sizeof(bounds))==0:
+                    extended_rect=(int(bounds.left),int(bounds.top),int(bounds.right),int(bounds.bottom))
+            except (AttributeError,OSError): pass
             if rect[2]>0 and rect[3]>0:
                 matches.append({'hwnd':int(hwnd),'pid':int(pid),'process_path':process_path,
                                 'window_title':win32gui.GetWindowText(hwnd),'window_class':win32gui.GetClassName(hwnd),
                                 'client_bounds':(left,top,left+rect[2],top+rect[3]),
-                                'window_bounds':window_rect,'minimized':bool(win32gui.IsIconic(hwnd))})
+                                'window_bounds':window_rect,'extended_frame_bounds':extended_rect,
+                                'minimized':bool(win32gui.IsIconic(hwnd))})
         except Exception: return
     win32gui.EnumWindows(visit,None)
     if len(matches)>1: raise ValueError('发现多个游戏窗口，无法确定观察对象')
@@ -187,8 +194,8 @@ class Observer:
                     window=game_window(include_minimized=True,details=True) if backend=='wgc' else None
                     rect=window['client_bounds'] if window else (None if backend=='wgc' else game_window())
                     if backend=='wgc':
-                        target_signature=None if window is None else tuple(window[key] for key in
-                            ('hwnd','pid','process_path','window_title','window_class','client_bounds','window_bounds','minimized'))
+                        target_signature=None if window is None else tuple(window.get(key) for key in
+                            ('hwnd','pid','process_path','window_title','window_class','client_bounds','window_bounds','extended_frame_bounds','minimized'))
                         if target_signature!=previous_target:
                             if self.log:
                                 self.log.write('capture_target',target=window)
@@ -206,7 +213,9 @@ class Observer:
                         capture_started=time.perf_counter()
                         if backend=='wgc':
                             try:
-                                sample=capture.capture(bounds,rect,window['window_bounds'],timeout_seconds=0.30)
+                                sample=capture.capture(bounds,rect,window['window_bounds'],
+                                                       extended_bounds=window.get('extended_frame_bounds'),
+                                                       timeout_seconds=0.30)
                                 image=sample.image; captured=sample.captured_at
                             except WgcFrameTimeout as exc:
                                 reader.reset(); image=None; result=('STALE',str(exc),None)
@@ -255,7 +264,7 @@ class Observer:
                                            hint='Format 10 格宽为1物理像素；格距不符请重载游戏端插件并检查UI缩放，桌面端不自动跟随')
                         previous=signature
                 except Exception as exc:
-                    reader.reset(); self.visual_observations=(); self.post(('INVALID','Format 10 读取失败：'+str(exc),None))
+                    reader.reset(); self.visual_observations=(); self.post(('INVALID','Format 10 读取失败：'+type(exc).__name__+'：'+str(exc),None))
                     if self.performance:
                         self.performance.observe_frame('INVALID',None,None,time.monotonic())
                         self.performance.count('观察异常')
