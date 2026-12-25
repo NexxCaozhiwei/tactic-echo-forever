@@ -189,7 +189,7 @@
 | `trigger=continuous` | 持续派发 | ✅ | ✅ | ✅ | 可选 | — |
 | `trigger=edge` | 条件由假变真重触发 | ✅ | ✅ | ❌ | maintenance 禁用 | `PolicyAllowed` 边沿额度 |
 | `trigger=combat` | 每战斗一次 | ✅ | ✅ | ❌ | maintenance 禁用 | 战斗边界 epoch |
-| `trigger=target` | 每目标一次 | ⚠️ | ⚠️ | ❌ | 未登记 | 能力表只登记 continuous/edge/combat |
+| `trigger=target` | 在原版中为每个目标触发一次，并带选择周期回退 | ✅（选择周期回退层） | ✅（选择周期回退层） | ❌ | 可选（maintenance 禁用） | 2026-12-25 接入：公开 `目标代次` 规范化为 `SELECTION:<n>` 按选择周期单次消费；未接入 GUID 优先层，不推断目标实体 GUID |
 | `scope=entry/spell` | 额度范围 | ✅ | ✅ | entry only | 受限可选 | — |
 | `preempt` | 派发层抢占当前施法（停止宏+回执） | ⚠️ 阻断 UNKNOWN | ⚠️ 阻断 | ⚠️ 阻断 | 显示「未接入」，旧值保留，禁勾新值 | `触发／抢占生命周期尚未接入` |
 | `preemptChannel` | 允许抢占引导 | ⚠️ 阻断 | ⚠️ 阻断 | ⚠️ 阻断 | 同上，依赖 preempt | 同上 |

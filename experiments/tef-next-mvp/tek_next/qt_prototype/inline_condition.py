@@ -5,8 +5,10 @@ from PySide6.QtCore import Qt, QTimer
 from shiboken6 import isValid
 from strategy_validation import clean_condition
 from condition_capabilities import CONDITION_CAPABILITIES, kind_status, validate_editor_identity
+from band_selection import bands_for_kind
 from .condition_dialog import (KINDS, NUMERIC, GROUPS, CDM_CATEGORIES, CDM_CATEGORY_NAMES,
     normalize_cdm_entries, cdm_identity_candidates)
+from .band_range_picker import BandRangePicker
 from .theme import PRIMARY_DARK, TEXT_MUTED, DANGER
 
 EDITABLE={'kind','value','min','max','spellID','cdmSpellID','cooldownID','cdmCategory','target','radius','control'}
@@ -50,6 +52,12 @@ class InlineCondition(QWidget):
         self.minimum=self._make_line('min','不限')
         self.maximum=self._make_line('max','不限')
         self._add_range('层数范围（下限～上限，含边界）',self.minimum,self.maximum)
+        self.band_picker=BandRangePicker(5)
+        self._band_syncing=False
+        self.band_picker.selection_changed.connect(self._band_selected)
+        self.band_block=self._add_field('HP／MP 区间（连续多选）',self.band_picker)
+        self.minimum.textChanged.connect(lambda _text:self._sync_band_picker())
+        self.maximum.textChanged.connect(lambda _text:self._sync_band_picker())
         radius_options=list(CONDITION_CAPABILITIES['nearbyEnemies']['radius_options'])
         if condition.get('kind')=='nearbyEnemies' and condition.get('radius')==40: radius_options.append(40)
         self.radius=self._choice('radius','范围',[(str(n)+' 码',n) for n in radius_options])
@@ -140,6 +148,30 @@ class InlineCondition(QWidget):
     def _apply_when_valid(self):
         if isValid(self): self.apply()
 
+    def _read_numeric(self,key):
+        text=self.controls[key].text().strip()
+        if not text: return None
+        try:
+            number=float(text)
+            return int(number) if number.is_integer() else number
+        except ValueError:
+            return None
+
+    def _sync_band_picker(self):
+        if self._band_syncing: return
+        count=bands_for_kind(getattr(self,'current_kind',None))
+        if count: self.band_picker.set_bounds(self._read_numeric('min'),self._read_numeric('max'))
+
+    def _band_selected(self,minimum,maximum):
+        # 写回 min/max 时阻断 textChanged，避免同步回 picker 覆盖本次选择或清空后重新全选。
+        self._band_syncing=True
+        try:
+            self.minimum.setText('' if minimum is None else str(minimum))
+            self.maximum.setText('' if maximum is None else str(maximum))
+        finally:
+            self._band_syncing=False
+        self._queue_apply()
+
     def _show_fields(self,kind):
         numeric=kind in NUMERIC
         is_cdm=kind in ('cdmCooldown','cdmBuff')
@@ -157,6 +189,12 @@ class InlineCondition(QWidget):
         # 而 isHidden() 只看控件自身是否被显式隐藏，不看祖先，故两者都要设置。
         self.range_block.setVisible(numeric)
         self.minimum.setVisible(numeric); self.maximum.setVisible(numeric)
+        band_count=bands_for_kind(kind)
+        if band_count:
+            if self.band_picker.count != band_count: self.band_picker.rebuild(band_count)
+            self.band_picker.set_bounds(self._read_numeric('min'),self._read_numeric('max'))
+        self.band_block.setVisible(band_count is not None)
+        self.band_picker.setVisible(band_count is not None)
         for widget,show in visible.items():
             block=self.labels.get(widget)
             if block and block[1]: block[1].setVisible(show)

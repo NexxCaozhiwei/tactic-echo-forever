@@ -3,6 +3,7 @@ from plan_model import sequence
 from strategy_validation import clean_condition
 from condition_capabilities import CONDITION_CAPABILITIES
 from qualification_policy import UNKNOWN_PASS_CONDITIONS
+from band_selection import band_in_range
 import math
 
 def cdm_state(records,now,expected_total=None,*,public_only=False,allow_native_visual=False):
@@ -139,6 +140,16 @@ def _bool(value):
 def _and(values):
     if False in values: return False
     return None if None in values else True
+
+def _interval_in_range(low,high,minimum,maximum):
+    """有界区间与条件阈值的三态比较；完全在内为真、完全在外为假、交叉为未知。"""
+    if (any(type(v) not in (int,float) or not math.isfinite(v) for v in (low,high))
+            or any(v is not None and (type(v) not in (int,float) or not math.isfinite(v))
+                   for v in (minimum,maximum))):
+        return None
+    if (minimum is not None and high<minimum) or (maximum is not None and low>maximum): return False
+    if (minimum is None or low>=minimum) and (maximum is None or high<=maximum): return True
+    return None
 
 def _configured_cdm_dependency(c,state):
     """Format 10 状态必须对应唯一、启用的 TEFN CDM 配置项。"""
@@ -295,8 +306,73 @@ def condition(c, row, state):
         if (minimum is not None and high<minimum) or (maximum is not None and low>maximum): return False,''
         if (minimum is None or low>=minimum) and (maximum is None or high<=maximum): return True,''
         return None,'公开状态未知：'+kind
-    elif kind in ('enemies','arcaneBlastStacks','comboPoints'):
-        value=state.get({'enemies':'enemy_count','arcaneBlastStacks':'arcane_blast_stacks','comboPoints':'combo_points'}[kind])
+    elif kind in ('health','resource','mana','targetHealth'):
+        if state.get('allow_native_bands') is not True:
+            return None,'生命／资源档位来源为 NATIVE_VISUAL／OBSERVATION_ONLY；当前模式不消费该观察'
+        key={'health':'health','resource':'resource','mana':'mana','targetHealth':'target_health'}[kind]
+        records=state.get('bands'); record=records.get(key) if isinstance(records,dict) else None
+        if not isinstance(record,dict): return None,'公开状态未知：'+kind
+        if record.get('source')!='NATIVE_VISUAL' or record.get('quality')!='OBSERVATION_ONLY':
+            return None,'生命／资源档位来源或质量不符合要求：'+kind
+        low,high=record.get('low'),record.get('high')
+        minimum,maximum=c.get('min'),c.get('max')
+        if (any(type(v) not in (int,float) or not math.isfinite(v) for v in (low,high))
+                or low<0 or high>100 or low>=high
+                or any(v is not None and (type(v) not in (int,float) or not math.isfinite(v) or v<0 or v>100)
+                       for v in (minimum,maximum))):
+            return None,'公开状态未知：'+kind
+        result=band_in_range(low,high,record.get('upper_exclusive') is True,minimum,maximum)
+        return result,('档位来源 NATIVE_VISUAL／OBSERVATION_ONLY' if result is True
+                       else '' if result is False else '公开状态未知：'+kind)
+    elif kind in ('targetCasting','targetInterruptible','targetCastDuration','targetCastRemaining'):
+        if state.get('allow_native_casts') is not True:
+            return None,'目标施法观察来源为 NATIVE_VISUAL／OBSERVATION_ONLY；当前模式不消费该观察'
+        obs=state.get('cast_observation')
+        if not isinstance(obs,dict): return None,'公开状态未知：'+kind
+        source_reason='施法来源 NATIVE_VISUAL／OBSERVATION_ONLY'
+        if kind=='targetCasting':
+            status=obs.get('目标状态')
+            if status not in ('施法','引导','空闲'): return None,'目标施法状态未知'
+            value=status in ('施法','引导')
+            expected=c.get('value')
+            if type(expected) is not bool: return None,'条件值无效：'+kind
+            return value==expected,source_reason
+        if kind=='targetInterruptible':
+            value=_bool(obs.get('目标可打断'))
+            if value is None: return None,'目标可打断状态未知'
+            expected=c.get('value')
+            if type(expected) is not bool: return None,'条件值无效：'+kind
+            return value==expected,source_reason
+        bounds=obs.get('目标总时长' if kind=='targetCastDuration' else '目标剩余')
+        if not isinstance(bounds,(list,tuple)) or len(bounds)!=2: return None,'公开状态未知：'+kind
+        low,high=bounds; minimum,maximum=c.get('min'),c.get('max')
+        if (any(type(v) not in (int,float) or not math.isfinite(v) for v in (low,high))
+                or low<0 or high>10 or low>high
+                or any(v is not None and (type(v) not in (int,float) or not math.isfinite(v) or v<0 or v>10)
+                       for v in (minimum,maximum))):
+            return None,'公开状态未知：'+kind
+        result=_interval_in_range(low,high,minimum,maximum)
+        return result,(source_reason if result is True else '' if result is False else '公开状态未知：'+kind)
+    elif kind=='enemies':
+        bounds=state.get('enemy_bounds')
+        minimum,maximum=c.get('min'),c.get('max')
+        if isinstance(bounds,dict) and bounds.get('state')=='PUBLIC_BOUNDS':
+            low,high=bounds.get('lower'),bounds.get('upper')
+            if (any(type(v) not in (int,float) or not math.isfinite(v) for v in (low,high))
+                    or low<0 or high>40 or low>high
+                    or any(v is not None and (type(v) not in (int,float) or not math.isfinite(v))
+                           for v in (minimum,maximum))):
+                return None,'公开状态未知：enemies'
+            result=_interval_in_range(low,high,minimum,maximum)
+            return result,'' if result is not None else '公开状态未知：enemies'
+        # 兼容直接注入精确人数的旧调用方；区间不可确认时仍保持未知。
+        value=state.get('enemy_count')
+        if type(value) not in (int,float) or not math.isfinite(value): return None,'公开状态未知：enemies'
+        if any(v is not None and (type(v) not in (int,float) or not math.isfinite(v)) for v in (minimum,maximum)):
+            return None,'条件参数无效：enemies'
+        return (minimum is None or value>=minimum) and (maximum is None or value<=maximum),''
+    elif kind in ('arcaneBlastStacks','comboPoints'):
+        value=state.get({'arcaneBlastStacks':'arcane_blast_stacks','comboPoints':'combo_points'}[kind])
         if kind=='comboPoints' and state.get('class_token')!='ROGUE': return None,'公开状态未知：comboPoints'
         if type(value) not in (int,float) or not math.isfinite(value) or (kind=='comboPoints' and (value<0 or value>10 or value%1!=0)):
             return None,'公开状态未知：'+kind
@@ -419,7 +495,7 @@ def evaluate_row(row,state):
             if reason: reasons.append(reason)
         group_result=_and(results) if results else (strategy['mode']=='use')
         (use if strategy['mode']=='use' else skip).append(group_result)
-    source_reasons={reason for reason in reasons if reason.startswith(('CDM 来源 ','光环来源 '))}
+    source_reasons={reason for reason in reasons if reason.startswith(('CDM 来源 ','光环来源 ','档位来源 ','施法来源 '))}
     source_detail='；'.join(sorted(source_reasons))
     notes=[]
     if source_detail: notes.append(source_detail)
@@ -430,7 +506,7 @@ def evaluate_row(row,state):
     if False in use: return False,'使用策略未满足'+suffix
     if None in skip or None in use:
         unknown_reason=next((reason for reason in reasons
-                             if not reason.startswith(('CDM 来源 ','光环来源 '))),'策略状态未知')
+                             if not reason.startswith(('CDM 来源 ','光环来源 ','档位来源 ','施法来源 '))),'策略状态未知')
         return None,unknown_reason+suffix
     return True,'策略满足；仍需资格、优先级与运行门禁'+suffix
 

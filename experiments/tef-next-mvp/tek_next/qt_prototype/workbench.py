@@ -1517,7 +1517,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.diagnostic_toggle.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed)
         self.diagnostic_toggle.toggled.connect(lambda checked:self.diagnostic_area.setVisible(checked))
         self.diagnostic_area=QWidget(); diagnostic_layout=QVBoxLayout(self.diagnostic_area); diagnostic_layout.setContentsMargins(8,2,8,2)
-        self.advanced_notice=QLabel('能力提示：APL／列表已接入持续、条件重触发和每战斗触发；目标触发、抢占及紧急规则尚未接入。可用性、资源、范围、目标关系和冷却状态未知时按约束放行但保留未知诊断；只有明确冷却中才阻断。目标方式只透传动作栏按键，不自动选目标或点地。')
+        self.advanced_notice=QLabel('能力提示：APL／列表已接入持续、条件重触发、每目标选择周期和每战斗触发。每目标触发按公开目标选择代次记录消费周期（不是目标实体 GUID）；未知、缺失或冲突时保持阻断。可用性、资源、范围、目标关系和冷却状态未知时按约束放行但保留未知诊断；只有明确冷却中才阻断。目标方式只透传动作栏按键，不自动选目标或点地。')
         self.advanced_notice.setWordWrap(True); self.advanced_notice.setObjectName('muted'); diagnostic_layout.addWidget(self.advanced_notice)
         self.lifecycle_notice=QLabel('运行生命周期诊断：等待输入保护状态')
         self.lifecycle_notice.setWordWrap(True); self.lifecycle_notice.setObjectName('muted'); diagnostic_layout.addWidget(self.lifecycle_notice)
@@ -2127,7 +2127,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             unsupported.append('该职业增益维护运行链未接入')
         self.advanced_notice.setText(('当前配置包含未接入属性：'+ '、'.join(unsupported)+'。旧值已保留；该配置不能据此形成有效运行候选。'
                                       if unsupported else
-                                      '能力提示：APL／列表支持自动目标及持续、条件重触发、每战斗触发；增益维护仅法师支持自动／自身目标和持续触发。抢占、紧急规则及退出后操作已按原版语义接入，需公开停止宏绑定与精确读条身份方可生效。'))
+                                      '能力提示：APL／列表支持自动目标及持续、条件重触发、每目标选择周期、每战斗触发；每目标周期只按公开选择代次记录，不推断目标实体 GUID。增益维护仅法师支持自动／自身目标和持续触发。抢占、紧急规则及退出后操作已按原版语义接入，需公开停止宏绑定与精确读条身份方可生效。'))
         for w in controls: w.blockSignals(False)
     def update_field(self,key,value,path=None):
         if path is None:
@@ -3244,7 +3244,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 if (group_completed and isinstance(pending,dict)
                         and pending.get('group') is True and pending.get('index')==self.priority_group_index):
                     if not self.priority_trigger_policy.succeeded(pending.get('key'),pending.get('trigger'),
-                            epoch=pending.get('epoch')):
+                            epoch=pending.get('epoch'),target=pending.get('target')):
                         if self.priority_audit:
                             self.priority_audit.write('priority_trigger_state_error',
                                 index=pending.get('index'),source='group_credit_on_dispatch')
@@ -3888,10 +3888,11 @@ class Workbench(ProjectTransferActions,QMainWindow):
             row=rows.get(index) if type(index) is int and isinstance(rows,dict) else None
             if isinstance(row,dict) and row.get('group') is None:
                 info={'group':False,'index':index}
-                if candidate.get('trigger') in ('edge','combat'):
+                if candidate.get('trigger') in ('edge','target','combat'):
                     info['pending_trigger']={'key':candidate.get('trigger_key'),
                         'trigger':candidate.get('trigger'),'index':index,'group':False,
-                        'epoch':candidate.get('trigger_epoch')}
+                        'epoch':candidate.get('trigger_epoch'),
+                        'target':candidate.get('trigger_target')}
                 return candidate,row,info
         # APL 完全拿不到下一跳（含正在读条的技能被排除）时，尝试读条技能自己接自己。
         # 只在 candidate 缺失时回退；不覆盖 APL 给出的技能组等下一跳，避免压制抢占与技能组。
@@ -4074,9 +4075,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if not isinstance(alt_row,dict) or alt_row.get('group') is not None:
             return None
         alt_info={'group':False,'index':index}
-        if alt.get('trigger') in ('edge','combat'):
+        if alt.get('trigger') in ('edge','target','combat'):
             alt_info['pending_trigger']={'key':alt.get('trigger_key'),'trigger':alt.get('trigger'),
-                'index':index,'group':False,'epoch':alt.get('trigger_epoch')}
+                'index':index,'group':False,'epoch':alt.get('trigger_epoch'),
+                'target':alt.get('trigger_target')}
         # 把替换写回冻结候选：后续帧复用同一 handoff 时直接拿到已 gated 的候选，
         # 避免每帧重跑 APL，也保证审计与实发一致。
         handoff=getattr(self,'priority_tail_handoff',None)
@@ -4611,7 +4613,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                                  and type(pending_trigger.get('index')) is int)))
                     if consume_trigger and not self.priority_trigger_policy.succeeded(
                             pending_trigger.get('key'),pending_trigger.get('trigger'),
-                            epoch=pending_trigger.get('epoch')):
+                            epoch=pending_trigger.get('epoch'),target=pending_trigger.get('target')):
                         self.priority_active=False; self.priority_input_sent=False; self.priority_run.stop()
                         if self.priority_audit: self.priority_audit.write('priority_trigger_state_error',index=pending_trigger.get('index'))
                         self.priority_status.setText('优先级派发已锁定：精确成功已确认，但无法安全保存条件触发额度')
@@ -4758,10 +4760,11 @@ class Workbench(ProjectTransferActions,QMainWindow):
                     runtime['arcane_stack_window']=self.arcane_stack_window
                     runtime['arcane_gate_truth']=True
                 selected=selection.get('candidate')
-                if isinstance(selected,dict) and selected.get('trigger') in ('edge','combat'):
+                if isinstance(selected,dict) and selected.get('trigger') in ('edge','target','combat'):
                     self.priority_pending_trigger={'key':selected.get('trigger_key'),'trigger':selected.get('trigger'),
                                                    'index':selected.get('index'),'group':selected.get('group') is True,
-                                                   'epoch':selected.get('trigger_epoch')}
+                                                   'epoch':selected.get('trigger_epoch'),
+                                                   'target':selected.get('trigger_target')}
                 else:
                     self.priority_pending_trigger=None
                 if selected and selected.get('group') is True:
@@ -4807,7 +4810,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                         if (terminal_completed and isinstance(pending,dict)
                                 and pending.get('group') is True and pending.get('index')==group_index):
                             if not self.priority_trigger_policy.succeeded(pending.get('key'),pending.get('trigger'),
-                                    epoch=pending.get('epoch')):
+                                    epoch=pending.get('epoch'),target=pending.get('target')):
                                 self.stop_priority('技能组完成后无法安全记录优先级触发额度')
                                 self.priority_status.setText('优先级技能组已锁定：触发额度无法安全保存')
                                 return

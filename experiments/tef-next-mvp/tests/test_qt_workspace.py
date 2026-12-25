@@ -789,7 +789,8 @@ def test_condition_picker_search_groups_cover_every_supported_condition():
     from qt_prototype.condition_dialog import KINDS, GROUPS
     from condition_capabilities import creatable_kinds
     assert set(creatable_kinds('priority','MAGE'))=={kind for kinds in GROUPS.values() for kind in kinds}
-    assert len({kind for kinds in GROUPS.values() for kind in kinds})==12
+    # 2026-12-09 为 12 种；2026-12-25 新增 8 种 Format 10 档位／施法条件后共 20 种。
+    assert len({kind for kinds in GROUPS.values() for kind in kinds})==20
     assert 'internalCooldown' in KINDS  # 由技能属性设置，不作为普通条件新建
     dialog=ConditionDialog(None)
     assert dialog.kind.isEditable()

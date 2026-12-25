@@ -14,7 +14,7 @@ from maintenance_preview import evaluate_row
 from plan_model import sequence
 from strategy_preview import (action_key_conflicts, action_public_state, public_state,
                               select_direct_spell_action, runtime_dispatch_context)
-from trigger_policy import TriggerPolicyState
+from trigger_policy import TriggerPolicyState, selection_identity
 from qualification_policy import unknown_qualification_passes, target_mode_decision, cooldown_qualification_passes
 from skill_eligibility import unit_range_eligibility
 from condition_capabilities import is_mode_value_supported
@@ -311,7 +311,7 @@ class ListLoopRun:
             return False, "触发行为包含未知字段"
         trigger = behavior.get("trigger", "continuous")
         scope = behavior.get("scope", "entry")
-        if (trigger not in ("continuous", "edge", "combat")
+        if (trigger not in ("continuous", "edge", "target", "combat")
                 or scope not in ("entry", "spell")
                 or (trigger == "edge" and scope != "entry")
                 or (row.get("group") is not None and scope != "entry")):
@@ -339,11 +339,12 @@ class ListLoopRun:
         behavior = row.get("behavior") or {}
         trigger = behavior.get("trigger", "continuous") if isinstance(behavior, dict) else None
         key = self._trigger_key(row, index, group_run, group_entry=group_entry)
+        target = selection_identity(self.target_generation)
         result = self.trigger_policy.check(
             key, trigger, strategy_result, observe=observe,
-            combat=self.observed_combat)
+            combat=self.observed_combat, target=target)
         epoch = self.trigger_policy.combat_epoch if trigger == "combat" else None
-        return result, key, trigger, epoch
+        return result, key, trigger, epoch, target if trigger == "target" else None
 
     def observe_edges(self, fields, now, runtime_state=None):
         """派发等待回执期间仍采样明确的条件不满足，以便正确重新武装。"""
@@ -467,7 +468,7 @@ class ListLoopRun:
         if state is None:
             return "UNKNOWN", "等待有效且新鲜的公开状态"
         strategy, strategy_reason = evaluate_row(row, state)
-        trigger_result, trigger_key, trigger, trigger_epoch = self._trigger_ready(
+        trigger_result, trigger_key, trigger, trigger_epoch, trigger_target = self._trigger_ready(
             row, self.index, strategy, group_entry=True)
         if trigger_result[0] is None:
             return "UNKNOWN", trigger_result[1]
@@ -490,6 +491,7 @@ class ListLoopRun:
             "trigger_key": trigger_key,
             "trigger": trigger,
             "trigger_epoch": trigger_epoch,
+            "trigger_target": trigger_target,
             "adopted_cast": None,
         }
         self.last_group_terminal = None
@@ -511,7 +513,7 @@ class ListLoopRun:
                 if step_state is None:
                     return "UNKNOWN", "沿用当前施法的首步策略状态未知"
                 if step_state is True:
-                    step_trigger, step_key, step_mode, step_epoch = self._trigger_ready(
+                    step_trigger, step_key, step_mode, step_epoch, step_target = self._trigger_ready(
                         first_step, first_enabled, step_state, group_run)
                     if step_trigger[0] is None:
                         return "UNKNOWN", step_trigger[1]
@@ -520,7 +522,7 @@ class ListLoopRun:
                             "spell_id": first_step["spellID"], "cast_token": token,
                             "last_sequence": event_sequence,
                         }
-                        self.candidate_trigger = (step_key, step_mode, step_epoch)
+                        self.candidate_trigger = (step_key, step_mode, step_epoch, step_target)
         self.group_run = group_run
         self.step_successes = 0
         return "ENTER_GROUP", "已进入技能组：" + definition["name"]
@@ -626,7 +628,7 @@ class ListLoopRun:
         row, state, resolve_note = runtime_dispatch_context(actions, row, state)
         sid = row.get("spellID")
         strategy, strategy_reason = evaluate_row(row, state)
-        trigger_result, trigger_key, trigger, trigger_epoch = self._trigger_ready(
+        trigger_result, trigger_key, trigger, trigger_epoch, trigger_target = self._trigger_ready(
             row, index, strategy, group_run)
         if trigger_result[0] is None:
             return "UNKNOWN", trigger_result[1], None
@@ -730,6 +732,7 @@ class ListLoopRun:
                 "trigger_key": trigger_key,
                 "trigger": trigger,
                 "trigger_epoch": trigger_epoch,
+                "trigger_target": trigger_target,
             }
         if outcome is False:
             return "UNKNOWN", "条目含有无法解释的非默认资格条件", None
@@ -795,7 +798,8 @@ class ListLoopRun:
             status, reason, candidate = self._inspect_current(fields, actions, now, runtime_state)
             if status == "CANDIDATE":
                 self.reason = reason
-                self.candidate_trigger = (candidate.get("trigger_key"), candidate.get("trigger"), candidate.get("trigger_epoch"))
+                self.candidate_trigger = (candidate.get("trigger_key"), candidate.get("trigger"),
+                                          candidate.get("trigger_epoch"), candidate.get("trigger_target"))
                 return {"status": status, "reason": reason, "candidate": candidate}
             if status in ("ENTER_GROUP", "GROUP_EXIT", "GROUP_ADOPTED"):
                 continue
@@ -853,7 +857,8 @@ class ListLoopRun:
             parent_key = group.get("trigger_key")
             parent_trigger = group.get("trigger", "continuous")
             if not self.trigger_policy.succeeded(
-                    parent_key, parent_trigger, epoch=group.get("trigger_epoch")):
+                    parent_key, parent_trigger, epoch=group.get("trigger_epoch"),
+                    target=group.get("trigger_target")):
                 self.stop("技能组完成后无法安全记录父策略触发额度")
                 self.last_group_terminal = {
                     "parent_index": group.get("parent_index"), "reason": reason,
@@ -907,9 +912,10 @@ class ListLoopRun:
             self.reason = "当前步骤成功；等待剩余次数"
             return True
         trigger_info = self.candidate_trigger
-        if isinstance(trigger_info, tuple) and len(trigger_info) == 3:
-            trigger_key, trigger, trigger_epoch = trigger_info
-            if not self.trigger_policy.succeeded(trigger_key, trigger, epoch=trigger_epoch):
+        if isinstance(trigger_info, tuple) and len(trigger_info) == 4:
+            trigger_key, trigger, trigger_epoch, trigger_target = trigger_info
+            if not self.trigger_policy.succeeded(
+                    trigger_key, trigger, epoch=trigger_epoch, target=trigger_target):
                 self.stop("精确成功后无法安全记录触发额度")
                 return False
         self.candidate_trigger = None

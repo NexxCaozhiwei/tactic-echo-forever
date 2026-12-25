@@ -46,6 +46,43 @@ def _environment_page(pages, index):
     return pages.get(str(index))
 
 
+def _band_records(fields):
+    """把生命／资源／目标生命染色档位转成严格带来源质量的百分比区间。
+
+    只接受 Format 10 明确解码的 NATIVE_VISUAL／OBSERVATION_ONLY 档位；
+    区间表示「落在其中的百分比范围」，不是精确数值，来源和质量原样保留。
+    """
+    raw = fields.get('生命和资源观察') if isinstance(fields, dict) else None
+    if not isinstance(raw, dict):
+        return {}
+    mapping = {'health': '自身生命', 'resource': '当前资源',
+               'mana': '法力', 'target_health': '目标生命'}
+    result = {}
+    for key, label in mapping.items():
+        item = raw.get(label)
+        if not isinstance(item, dict):
+            continue
+        bounds = item.get('区间')
+        if (item.get('来源') == 'NATIVE_VISUAL' and item.get('质量') == 'OBSERVATION_ONLY'
+                and isinstance(bounds, (list, tuple)) and len(bounds) == 2
+                and all(type(v) is int and 0 <= v <= 100 for v in bounds)
+                and bounds[0] < bounds[1]):
+            result[key] = {'low': bounds[0], 'high': bounds[1],
+                           'count': 10 if label == '目标生命' else 5,
+                           'upper_exclusive': bounds[1] < 100,
+                           'source': 'NATIVE_VISUAL', 'quality': 'OBSERVATION_ONLY'}
+    return result
+
+
+def _cast_observation(fields):
+    """读取施法观察中的目标状态、可打断和时长阈值区间；来源与质量不改写。"""
+    raw = fields.get('施法观察') if isinstance(fields, dict) else None
+    if (not isinstance(raw, dict) or raw.get('来源') != 'NATIVE_VISUAL'
+            or raw.get('质量') != 'OBSERVATION_ONLY'):
+        return None
+    return {key: raw.get(key) for key in ('目标状态', '目标可打断', '目标总时长', '目标剩余')}
+
+
 def _bounds(raw, maximum=None):
     if type(raw) is not int or not 0 <= raw <= 4095:
         return None
@@ -417,7 +454,10 @@ def public_state(fields, now, *, mode='public', arcane_stack_hold=None, arcane_s
         'usable': {}, 'power_ok': {}, 'in_range': {}, 'learned': {},
         'cooldown_active': {}, 'succeeded': {},
         'target_type': None, 'distance': None, 'enemy_count': None,
-        'nearby_enemies': {}, 'control_probe': None,
+        'enemy_bounds': None, 'nearby_enemies': {}, 'control_probe': None,
+        'allow_native_bands': observation_source_allowed('health', 'NATIVE_VISUAL', mode),
+        'allow_native_casts': observation_source_allowed('targetCasting', 'NATIVE_VISUAL', mode),
+        'bands': _band_records(fields), 'cast_observation': _cast_observation(fields),
         'cdm_buff': {}, 'cdm_cooldown': {}, 'cdm_identity': {}, 'cdm_identity_spell': {},
         'cdm_buff_quality': {}, 'cdm_cooldown_quality': {}, 'cdm_identity_quality': {},
         'cdm_buff_reason': {}, 'cdm_cooldown_reason': {}, 'cdm_identity_reason': {},
@@ -472,8 +512,10 @@ def public_state(fields, now, *, mode='public', arcane_stack_hold=None, arcane_s
             else:
                 state['distance_low'], state['distance_high'] = low, high
         enemy = _bounds(_environment_page(pages, 3), 40)
-        if enemy and enemy[0] == enemy[1]:
-            state['enemy_count'] = enemy[0]
+        if enemy:
+            state['enemy_bounds'] = {'state': 'PUBLIC_BOUNDS', 'lower': enemy[0], 'upper': enemy[1]}
+            if enemy[0] == enemy[1]:
+                state['enemy_count'] = enemy[0]
         for page, radius in zip(range(4, 10), (5, 10, 20, 25, 30, 35)):
             bounds = _bounds(_environment_page(pages, page), 40)
             if bounds:

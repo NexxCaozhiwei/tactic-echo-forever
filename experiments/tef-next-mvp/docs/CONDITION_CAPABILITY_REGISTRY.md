@@ -1,10 +1,26 @@
 # 策略条件能力注册表
 
-更新时间：2026-12-09
+更新时间：2026-12-25
+
+## 2026-12-25 四类 Format 10 信号接入
+
+本轮把实验项目已解码的 Format 10 观察信号接入统一条件注册表、求值器及 Qt 编辑链，新增 8 种条件并升级 1 种旧条件；原有门禁、三态求值（TRUE／FALSE／UNKNOWN）与模式来源限制保持不变。
+
+- **生命／资源／目标生命档位**：新增 `health`、`resource`、`mana`、`targetHealth`，读取 `format10_observer.py` 已解码的 `生命和资源观察` 页（自身生命／当前资源／法力各 5 档、目标生命 10 档，`NATIVE_VISUAL`／`OBSERVATION_ONLY`）。界面分别显示为中文名称；仅在 `priority`／`list` 消费该观察，普通 `public` 只读预览与 `maintenance` 不消费并返回未知原因。区间比较采用保守三态：观察区间完全落在条件区间内为 TRUE、完全在外为 FALSE、交叉为 UNKNOWN；来源质量保持 `NATIVE_VISUAL`／`OBSERVATION_ONLY`，不改标为 `PUBLIC`。
+- **目标施法／可打断／时长**：新增 `targetCasting`、`targetInterruptible`、`targetCastDuration`、`targetCastRemaining`，读取 `施法观察` 页（`NATIVE_VISUAL`／`OBSERVATION_ONLY`）。`targetCasting` 在目标状态为 `施法`／`引导` 时为真、`空闲` 为假、其他值为未知；`targetInterruptible` 只接受明确布尔；总时长与剩余时长均按秒的保守区间三态比较，允许小数秒（上限 10 秒）。同样仅在 `priority`／`list` 消费。
+- **每目标触发 `trigger=target`**：`is_mode_value_supported()` 在 `priority`／`list` 下允许 `target`，`maintenance` 仍仅 `continuous`。Format 10 只有公开 `目标代次`（`PLAYER_TARGET_CHANGED` 公开计数），没有精确目标实体 GUID；本实验取其作为原版「目标选择周期」回退层，规范化为 `SELECTION:<n>`，不推断也不冒充目标 GUID。`TriggerPolicyState` 新增 `target_consumed`（每目标身份单次消费、256 容量上限、身份未知保持阻断），优先级预览、固定列表／技能组、施法尾部控制器与 Qt 工作台待确认消费点均透传 `trigger_target`；选择代次变化即进入新的可用周期，同一代次精确成功后不再重复。
+- **`enemies` 区间计数**：改为 `PUBLIC`，同时保留精确 `enemy_count` 与公开区间 `enemy_bounds`。条件区间完全包含观察区间为 TRUE、完全不相交为 FALSE、交叉为 UNKNOWN；公开状态缺失或区间非法仍返回未知，不再仅凭精确计数比较。
+
+### 档位区间连续多选与唯一档位边界
+
+- 生命／资源／法力（5 档）与目标生命（10 档）在 Qt 内联和弹窗条件编辑器中新增「HP／MP 区间（连续多选）」控件：未选段为默认白色，选中段按主题主色高亮；点选一段或点两端选中间形成连续区间，点击已选端点缩回一段，点击唯一选中段清空。选择结果写回既有 `min`/`max` 字段（5 档前两段＝`0..39`，末段＝`80..100`；10 档每段 10%），手工输入 `min`/`max` 仍可双向同步，旧配置不改写。
+- 点击状态机审计修正：`QAbstractButton` 在发出 `clicked(checked)` 前已翻转选中状态，旧实现把点击后的集合当成点击前集合，导致无法选中、扩展或缩回区间；现由 `band_selection.next_selection()` 按点击前选择与 `checked` 计算连续区间，并在写回 `min`/`max` 时阻断 `textChanged` 回写，避免清空选择后被反向同步重新全选。点击迁移由 `tests/test_band_selection.py` 覆盖，真实 PySide6 点击、高亮与 `min`/`max` 回写由 `tests/test_band_range_picker_qt.py` 在 `QT_QPA_PLATFORM=offscreen` 下验证通过（项目 venv `build/tek-next-qt-venv`，PySide6 6.10.1）。
+- Format 10 阶梯曲线把每个百分比归入且有且仅归入一个档位：第 i 档为 `[i*100//count, (i+1)*100//count)`，末档含 100。状态记录 `bands` 为此增加 `count` 与 `upper_exclusive`，求值器 `band_selection.band_in_range()` 按该语义做保守三态比较；例如实际值 40 只属于 `[40,59]`，不再因闭区间共享端点产生伪 UNKNOWN。`enemies`、`nearbyEnemies`、`distance`、施法时长等闭区间条件仍沿用原比较。
+- 由此可用「使用」策略实现滞回：低蓝 `mana 0..39` + `auraPresence(20356,false)` 切智慧圣印，回蓝 `mana 80..100` + `auraPresence(20421,false)` 切愤怒圣印，另加无圣印兜底行 `auraPresence(20421,false)` + `auraPresence(20356,false)`；40–79 为滞回区，全程无 UNKNOWN 停等。
 
 ## 2026-12-09 新增菜单与默认资格分离
 
-`EDITOR_GROUPS` 与 `creatable` 共同管理新增入口。注册表仍保留全部20种条件供旧配置校验和求值；停止新增不是停止支持。弹窗及内联编辑器使用相同分类，旧停用新建条件仅在编辑该旧项时出现兼容入口。
+`EDITOR_GROUPS` 与 `creatable` 共同管理新增入口。当时注册表保留全部20种条件供旧配置校验和求值（2026-12-25 新增 8 种后共 28 种）；停止新增不是停止支持。弹窗及内联编辑器使用相同分类，旧停用新建条件仅在编辑该旧项时出现兼容入口。
 
 | 新增分类 | 条件 |
 | --- | --- |
@@ -14,7 +30,7 @@
 | 技能联动 | 指定CDM冷却状态、成功记录 |
 | 高级条件 | 指定技能已学状态 |
 
-共12种；原有模式及来源限制继续生效，例如增益维护仍不能新建原生视觉光环条件。
+共12种；原有模式及来源限制继续生效，例如增益维护仍不能新建原生视觉光环条件。2026-12-25 起在同一菜单追加生命／资源／目标生命档位四类（自身状态三类、目标与环境一类）和目标施法／可打断／时长四类（目标与环境），共计新增 20 种。
 
 - `usable`、`range`、`cooldown` 不出现在新增菜单，旧条件仍编辑、保存和参与原有 AND／组逻辑。范围旧条件读取原始 `in_range`，与默认 `range_eligibility` 不等价。
 - `learned` 新增或从其他种类切换时必须指定其他正整数 SpellID。旧省略 ID／本技能条件无损保留；改成新的自身 ID 会被拒绝。
@@ -58,8 +74,16 @@
 | `lossOfControl` | `value`、`control` | 全职业 | Format 10 公开失控页中已编码的类型 | `LIMITED` | 全部模式；未完整编码的类型不会当作不存在 |
 | `distance` | `min`、`max` 或 `op`、`threshold` | 全职业 | Format 10 公开距离区间 | `PUBLIC` | 全部模式；区间不能确定比较结果时为未知 |
 | `targetType` | `target` | 全职业 | Format 10 公开目标类型 | `PUBLIC` | 全部模式 |
-| `enemies` | `min`、`max` | 全职业 | Format 10 公开可见敌人数页 | `LIMITED` | 全部模式；只有精确人数能满足区间，模糊计数保持未知 |
+| `enemies` | `min`、`max` | 全职业 | Format 10 公开可见敌人数页（精确计数或公开区间） | `PUBLIC` | 全部模式；保守三态：观察区间完全在条件区间内为真、完全在外为假、交叉为未知；公开状态缺失或区间非法为未知 |
 | `nearbyEnemies` | `min`、`max`、`radius` | 全职业 | Format 10 公开半径计数页 | `LIMITED` | 支持 5、10、20、25、30、35 码。新建 UI 不提供 40 码；旧 40 码值保留，求值说明缺少公开观察页并返回未知 |
+| `health` | `min`、`max` | 全职业 | Format 10 `生命和资源观察` 自身生命 5 档（`NATIVE_VISUAL`／`OBSERVATION_ONLY`） | `LIMITED` | 仅 `priority`／`list` 消费；普通公开预览与增益维护不消费并返回未知；区间按保守三态比较，来源质量不改标 |
+| `resource` | `min`、`max` | 全职业 | Format 10 `生命和资源观察` 当前资源 5 档（`NATIVE_VISUAL`／`OBSERVATION_ONLY`） | `LIMITED` | 同 `health`；仅 `priority`／`list` 消费 |
+| `mana` | `min`、`max` | 全职业 | Format 10 `生命和资源观察` 法力 5 档（`NATIVE_VISUAL`／`OBSERVATION_ONLY`） | `LIMITED` | 同 `health`；仅 `priority`／`list` 消费 |
+| `targetHealth` | `min`、`max` | 全职业 | Format 10 `生命和资源观察` 目标生命 10 档（`NATIVE_VISUAL`／`OBSERVATION_ONLY`） | `LIMITED` | 同 `health`；仅 `priority`／`list` 消费 |
+| `targetCasting` | `value` | 全职业 | Format 10 `施法观察` 目标状态（`NATIVE_VISUAL`／`OBSERVATION_ONLY`） | `LIMITED` | 仅 `priority`／`list` 消费；目标状态为施法或引导为真、空闲为假、其他为未知 |
+| `targetInterruptible` | `value` | 全职业 | Format 10 `施法观察` 目标可打断（`NATIVE_VISUAL`／`OBSERVATION_ONLY`） | `LIMITED` | 仅 `priority`／`list` 消费；只接受明确布尔值 |
+| `targetCastDuration` | `min`、`max` | 全职业 | Format 10 `施法观察` 目标总时长（秒，`NATIVE_VISUAL`／`OBSERVATION_ONLY`） | `LIMITED` | 仅 `priority`／`list` 消费；0–10 秒，允许小数，保守区间三态 |
+| `targetCastRemaining` | `min`、`max` | 全职业 | Format 10 `施法观察` 目标剩余时间（秒，`NATIVE_VISUAL`／`OBSERVATION_ONLY`） | `LIMITED` | 仅 `priority`／`list` 消费；0–10 秒，允许小数，保守区间三态 |
 | `cdmCooldown` | `value`、提示框 `cdmSpellID`，或 `cdmCategory` 与 `cooldownID` | 全职业 | TEFN 配置观察分页；`PUBLIC` 适用于已登记入口，`NATIVE_VISUAL` 适用于优先级／列表 | `LIMITED` | 必须匹配 TEFN 中唯一启用的精确 CDM 项。原生颜色需完整分页、身份稳定和新鲜；来源质量不会改成 `PUBLIC`，有效结果可参与使用、跳过及候选派发求值 |
 | `cdmBuff` | `value`、提示框 `cdmSpellID`，或 `cdmCategory` 与 `cooldownID` | 全职业 | TEFN 配置观察分页；`PUBLIC` 适用于已登记入口，`NATIVE_VISUAL` 适用于优先级／列表 | `LIMITED` | 与 `cdmCooldown` 相同；CDM 身份独立于该行派发技能。增益维护目前只消费它已有的公开来源 |
 | `auraPresence` | `value`、观察 `spellID` | 全职业 | TEFN 自身有益光环 `NATIVE_VISUAL / OBSERVATION_ONLY` | `LIMITED` | 可新建任意有效正整数 SpellID；策略需对应 TEFN 中唯一、启用的同一光环身份，并且仅支持玩家 `HELPFUL` 存在观察。有效信号可参与优先级／列表的使用、跳过、技能组及条件重触发；普通公开预览和增益维护仍不消费。观察缺失、身份冲突、来源异常或数据过期均为 UNKNOWN |
@@ -99,7 +123,7 @@ CDM 条件与派发动作身份分开。配置“增益图标不存在”应选 
 | 属性 | APL／列表 | 增益维护 | 当前未接入值 |
 |---|---|---|---|
 | 目标方式 | 仅 `auto` | `auto`、`self` | 其他定向目标 |
-| 触发方式 | `continuous`、`edge`、`combat` | 仅 `continuous` | `target` |
+| 触发方式 | `continuous`、`edge`、`target`、`combat` | 仅 `continuous` | 其他值（`target` 仅按公开目标选择代次计数，不推断目标 GUID） |
 | 使用额度范围 | `entry`、`spell` | 仅 `entry` | 其他值 |
 | 抢占当前施法／引导 | 仅 `false` | 仅 `false` | `true` |
 | 紧急规则 | 仅 `false` | 仅 `false` | `true` |
@@ -135,3 +159,10 @@ CDM 条件与派发动作身份分开。配置“增益图标不存在”应选 
 - 完整实验回归 `1916 passed, 1 skipped, 27 warnings`；末次 Qt 构建回归 `103 passed`。新增测试覆盖两种菜单一致、旧基础条件仍可编辑并保留、指定其他技能 ID 的两种编辑入口校验、冗余／冲突提示不修改原数据。既有原版 Lua 差分和旧配置回归包含在完整集合中。
 - 基线契约检查通过，166 个跟踪 Lua 文件通过 Lua 5.1 语法检查；267 个跟踪 Markdown 文件完成英文长行扫描，4 项命中均为既有代码表达式或引用链接，无新增英文自然语言段落。
 - 未修改策略求值器，不推断新的实机能力。目录缺失、目标关系未知或观察过期仍显示对应未知；没有进行真实游戏策略或输入验收。
+
+## 2026-12-25 四类信号接入验证结果
+
+- 新增测试 [`test_format10_condition_signals.py`](../tests/test_format10_condition_signals.py) 6 项与 [`test_band_selection.py`](../tests/test_band_selection.py) 4 项通过：覆盖施法时长小数秒与非法范围校验、`trigger=target` 仅 `priority`／`list` 支持、生命／资源档位区间三态与 `PUBLIC` 模式隔离、目标施法状态／可打断／时长区间语义、`enemies` 保守区间比较、`TriggerPolicyState` 每目标身份单次消费与身份未知阻断、`ListLoopRun` 按选择代次消费与切代次重新可用。
+- 更新 `test_condition_capability_registry.py`（`enemies` 状态改为 `PUBLIC`，新 8 种条件在 `priority`／`list` 可创建、`public`／`maintenance` 不可创建）与 `test_priority_preview.py`（每目标触发按公开选择周期使用，缺少选择代次保持 UNKNOWN）。
+- 项目本地 venv（`build/tek-next-qt-venv`，PySide6 6.10.1）下以 `QT_QPA_PLATFORM=offscreen` 运行实验目录全量测试：`2472 passed, 3 skipped, 1 failed`，唯一失败 `test_predispatch.py::test_cast_tail_handoff_preheats_then_fires_at_wake` 在 HEAD 基线同样失败（`2457 passed, 3 skipped, 1 failed`），属既有时序问题，与本轮改动无关；新增 `tests/test_band_range_picker_qt.py` 3 项 Qt 交互测试全部通过，`py_compile` 与基线契约检查通过。未改动 Lua、构建产物、部署文件或实机输入链。
+- 文档更新：本文件、[技术路线汇总](TECHNICAL_ROUTES.md)、[当前状态](CURRENT_STATUS.md)、[原版 APL 对照矩阵](ORIGINAL_APL_PARITY_MATRIX.md)、[APL 兼容与 CDM 身份审阅](APL_COMPATIBILITY_AND_CDM_IDENTITY_REVIEW.md)，专题说明见 [Format 10 条件信号接入说明](FORMAT10_CONDITION_SIGNALS_2026-12-25.md)。

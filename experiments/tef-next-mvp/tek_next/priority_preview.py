@@ -7,7 +7,7 @@ from maintenance_preview import evaluate_row
 from plan_model import sequence
 from strategy_preview import (action_key_conflicts, action_public_state, public_state,
                               select_direct_spell_action, runtime_dispatch_context)
-from trigger_policy import TriggerPolicyState
+from trigger_policy import TriggerPolicyState, selection_identity
 from strategy_validation import clean_behavior, clean_strategies
 from qualification_policy import UNKNOWN_PASS_FIELDS, target_mode_decision, cooldown_qualification_passes
 from skill_eligibility import unit_range_eligibility
@@ -183,7 +183,7 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
         # 2026-12-11 用户取消限制后，preempt/preemptChannel/emergency/after=exit 均为已支持的运行
         # 行为字段：抢占与紧急由 Workbench 的生命周期链消费；这里作为普通候选照常求值（与原版一致：
         # 带 preempt 的行本身仍是合法 APL 候选，抢占是额外的中止原施法能力）。
-        if (not isinstance(behavior,dict) or trigger not in ('continuous','edge','combat')
+        if (not isinstance(behavior,dict) or trigger not in ('continuous','edge','target','combat')
                 or scope not in ('entry','spell') or (trigger=='edge' and scope!='entry')
                 or (row.get('group') is not None and scope!='entry')
                 or behavior.get('after','resume') not in ('resume','exit')):
@@ -196,7 +196,8 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
         if trigger_key is None:
             trace.append({'index':index,'spellID':sid,'result':None,'reason':'触发额度运行范围未知'}); unknown.append(index); continue
         trigger_allowed,trigger_reason=trigger_policy.check(
-            trigger_key,trigger,strategy_result,observe=observe_triggers,combat=state.get('combat'))
+            trigger_key,trigger,strategy_result,observe=observe_triggers,
+            combat=state.get('combat'),target=selection_identity(state.get('target_generation')))
         if strategy_result is False:
             trace.append({'index':index,'spellID':sid,'result':False,'reason':strategy_reason or '策略条件未满足'}); continue
         if strategy_result is None:
@@ -265,15 +266,16 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
                     item={'index':index,'spellID':group_candidate.get('spellID'),'result':None,'reason':'技能组步骤按键与其他动作冲突'}
                     unknown.append(index)
                 else:
-                    dispatch={key:group_candidate[key] for key in ('dispatch_rows','dispatch_index','context_rows','target_generation','event_sequence','trigger_key','trigger') if key in group_candidate}
+                    dispatch={key:group_candidate[key] for key in ('dispatch_rows','dispatch_index','context_rows','target_generation','event_sequence','trigger_key','trigger','trigger_target') if key in group_candidate}
                     item={'index':index,'spellID':group_candidate['spellID'],'result':True,
                           'reason':'技能组首个可用步骤满足策略和公开资格','key':key,'binding':binding}
                     if candidate is None:
                         candidate={'index':index,'spellID':group_candidate['spellID'],'key':key,'binding':binding,
                                    'group':True,'group_dispatch':dispatch}
-                        if trigger in ('edge','combat'):
+                        if trigger in ('edge','target','combat'):
                             candidate.update({'trigger_key':trigger_key,'trigger':trigger,
-                                              'trigger_epoch':trigger_policy.combat_epoch if trigger=='combat' else None})
+                                              'trigger_epoch':trigger_policy.combat_epoch if trigger=='combat' else None,
+                                              'trigger_target':selection_identity(state.get('target_generation')) if trigger=='target' else None})
             elif (group_status=='WAIT' and isinstance(runner.group_run,dict)
                     and isinstance(runner.group_run.get('adopted_cast'),dict)):
                 item={'index':index,'spellID':sid,'result':True,
@@ -281,9 +283,10 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
                 if candidate is None:
                     candidate={'index':index,'spellID':sid,'group':True,
                                'group_dispatch':{'adopt_current_cast':True}}
-                    if trigger in ('edge','combat'):
+                    if trigger in ('edge','target','combat'):
                         candidate.update({'trigger_key':trigger_key,'trigger':trigger,
-                                          'trigger_epoch':trigger_policy.combat_epoch if trigger=='combat' else None})
+                                          'trigger_epoch':trigger_policy.combat_epoch if trigger=='combat' else None,
+                                          'trigger_target':selection_identity(state.get('target_generation')) if trigger=='target' else None})
             elif group_status in ('COMPLETED','NO_CANDIDATE','SKIP'):
                 item={'index':index,'spellID':sid,'result':False,'reason':group_reason or '技能组当前没有可执行步骤'}
                 terminal=runner.last_group_terminal
@@ -412,9 +415,10 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
             item['key']=action.get('key'); item['binding']=binding
             if candidate is None:
                 candidate={key:item[key] for key in ('index','spellID','key','binding')}
-                if trigger in ('edge','combat'):
+                if trigger in ('edge','target','combat'):
                     candidate.update({'trigger_key':trigger_key,'trigger':trigger,
-                                      'trigger_epoch':trigger_policy.combat_epoch if trigger=='combat' else None})
+                                      'trigger_epoch':trigger_policy.combat_epoch if trigger=='combat' else None,
+                                      'trigger_target':selection_identity(state.get('target_generation')) if trigger=='target' else None})
         if outcome is None:
             unknown.append(index)
             if not reason: reason='技能策略或公开资格未知'

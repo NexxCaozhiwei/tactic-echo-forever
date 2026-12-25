@@ -1,5 +1,16 @@
 # TEF Next／TEK Next 当前状态
 
+## 2026-12-25 四类 Format 10 条件信号接入 TEK Qt 技能策略
+
+按统一条件能力注册表接入四类实验 AP 信号：
+
+- 生命／资源／目标生命档位：新增 `health`、`resource`、`mana`、`targetHealth`（`NATIVE_VISUAL`／`OBSERVATION_ONLY`，仅 `priority`／`list` 消费，`public` 与 `maintenance` 不消费并保持未知）。
+- 目标施法／可打断／时长：新增 `targetCasting`、`targetInterruptible`、`targetCastDuration`、`targetCastRemaining`；时长允许 0–10 秒小数，区间保守三态。
+- 每目标触发 `trigger=target`：在 `priority`／`list` 启用，以公开 `目标代次` 规范化为 `SELECTION:<n>` 实现原版选择周期回退层（每周期单次消费、256 容量、身份未知阻断），不推断目标实体 GUID；GUID 优先层保持未接入。
+- `enemies` 区间计数：状态改为 `PUBLIC`，保留精确计数并新增公开区间 `enemy_bounds`，按保守三态比较。
+
+同日追加 HP／MP 档位连续多选控件（未选默认白色、选中主题高亮，点两端选中间，写回 `min`/`max`），并按 Format 10 阶梯曲线修正档位唯一归属边界（如实际 40 只属于 `[40,59]`），使滞回阈值 `0..39`／`80..100` 与各档位比较全程无 UNKNOWN。随后审计修正区间点击状态机：`QAbstractButton` 先翻转再发出 `clicked(checked)`，旧实现把点击后的集合当作点击前集合导致无法选中／扩展／缩回；现由 `band_selection.next_selection()` 按点击前选择与 `checked` 计算新区间，并在写回 `min`/`max` 时阻断 `textChanged` 回写，避免清空选择后被反向同步重新全选。新增 `tests/test_format10_condition_signals.py` 6 项、`tests/test_band_selection.py` 5 项、`tests/test_band_range_picker_qt.py` 3 项（真实 PySide6 点击／高亮／`min`/`max` 双向同步）通过，更新注册表、优先级与过时的条件数量断言（12→20）。项目本地 venv（`build/tek-next-qt-venv`，PySide6 6.10.1）在 `QT_QPA_PLATFORM=offscreen` 下全量回归 `2472 passed, 3 skipped, 1 failed`；唯一失败 `test_predispatch.py::test_cast_tail_handoff_preheats_then_fires_at_wake` 在 HEAD 基线同样失败（`2457 passed, 3 skipped, 1 failed`），属既有时序问题。`py_compile` 与基线契约检查通过；未修改 Lua、正式 TEF／TEK、构建产物或部署，离屏 Qt 测试不代表实机派发验收。详见[接入说明](FORMAT10_CONDITION_SIGNALS_2026-12-25.md)与[条件能力注册表](CONDITION_CAPABILITY_REGISTRY.md)。
+
 ## 2026-12-24 奥冲 CDM 身份变化定位（400574→400573）与原链路恢复验证
 
 按 `VERIFIED_AURA_PIPELINE.md` 复刻 CDM 四格链路到临时插件：初版按历史 `400574` 匹配报 `NO_400574(scanned=22)`；`/tefdye list` 显示奥冲 CDM 条目为 `cdmID=199342 spellID=400573`，即客户端 CDM 目录身份由 400574 变为 400573（与光环 ID 一致）。切到 400573 后，4 层奥冲下四格全部亮绿，状态 `400573 applications=SECRET secret=true|OK`，Secret 值原样交 `StatusBar:SetValue` 由原生控件染色。12-22 起退化根因确认为 CDM 身份变化，已更新 `Format10Arcane.lua`（CDM 匹配 400573 并兼容历史 400574，诊断码 8 改为 `NO_400573`）、`format10_observer.py` 与测试，部署游戏端并重建单文件工作台；待游戏内 `/reload` 后做奥冲条件派发实机复测，本次修改不自动授予派发资格。详见[实测报告](奥冲四组四层原生染色对照实测_2026-12-24.md)。

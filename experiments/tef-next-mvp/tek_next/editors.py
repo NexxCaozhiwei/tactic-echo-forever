@@ -5,8 +5,8 @@ import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog
 from plan_model import CONDITION_KINDS, sequence, set_fields, set_behavior, set_internal_cd, set_legacy, replace_group, replace_strategies
 
-KINDS={'usable':'技能可用性','range':'技能范围','distance':'目标距离','moving':'移动状态','enemies':'可见敌人数','nearbyEnemies':'范围内敌人数','auraPresence':'光环存在状态','cdmCooldown':'CDM冷却','cdmBuff':'CDM增益','cooldown':'技能冷却','combat':'战斗状态','targetType':'目标类型','learned':'已学技能','succeeded':'成功记录','lossOfControl':'自身失控','comboPoints':'连击点','arcaneBlastStacks':'奥冲层数'}
-NUMERIC={'distance','enemies','nearbyEnemies','comboPoints','arcaneBlastStacks'}
+KINDS={'usable':'技能可用性','range':'技能范围','distance':'目标距离','moving':'移动状态','enemies':'可见敌人数','nearbyEnemies':'范围内敌人数','auraPresence':'光环存在状态','cdmCooldown':'CDM冷却','cdmBuff':'CDM增益','cooldown':'技能冷却','combat':'战斗状态','targetType':'目标类型','learned':'已学技能','succeeded':'成功记录','lossOfControl':'自身失控','comboPoints':'连击点','arcaneBlastStacks':'奥冲层数','health':'自身生命档位','resource':'当前资源档位','mana':'法力档位','targetHealth':'目标生命档位','targetCasting':'目标施法状态','targetInterruptible':'目标可打断','targetCastDuration':'目标施法总时长','targetCastRemaining':'目标施法剩余时长'}
+NUMERIC={'distance','enemies','nearbyEnemies','comboPoints','arcaneBlastStacks','health','resource','mana','targetHealth','targetCastDuration','targetCastRemaining'}
 LABELS={'auto':'自动','self':'自身','friendly':'友方','enemy':'敌对','neutral':'中立','ground':'地面','none':'无目标',
         'always':'每轮','target':'每目标一次','combat':'每战斗一次','continuous':'持续推荐','edge':'条件重触发',
         'entry':'本条目','spell':'同技能共享','resume':'恢复原位置','exit':'结束原技能组',
@@ -42,7 +42,7 @@ def condition_text(c):
         if kind=='nearbyEnemies': detail+=f'，{c.get("radius", "?")} 码内'
     elif kind=='targetType': detail=LABELS.get(c.get('target'),c.get('target','未知'))
     else:
-        labels={'usable':('可用','不可用'),'range':('范围内','范围外'),'moving':('移动中','站定'),'combat':('战斗中','脱战'),'cooldown':('冷却中','可用'),'auraPresence':('存在','不存在'),'cdmCooldown':('活动','非活动'),'cdmBuff':('存在','不存在'),'learned':('已学','未学'),'succeeded':('已成功','未成功'),'lossOfControl':('存在','不存在')}
+        labels={'usable':('可用','不可用'),'range':('范围内','范围外'),'moving':('移动中','站定'),'combat':('战斗中','脱战'),'cooldown':('冷却中','可用'),'auraPresence':('存在','不存在'),'cdmCooldown':('活动','非活动'),'cdmBuff':('存在','不存在'),'learned':('已学','未学'),'succeeded':('已成功','未成功'),'lossOfControl':('存在','不存在'),'targetCasting':('施法／引导中','空闲'),'targetInterruptible':('可打断','不可打断')}
         detail=labels.get(kind,('是','否'))[0 if c.get('value',True) else 1]
         if kind=='lossOfControl': detail=LABELS.get(c.get('control','any'),'任意')+' · '+detail
         if kind in ('auraPresence','cdmCooldown','cdmBuff','learned','succeeded'): detail+=f' · ID {c.get("spellID") or "本技能"}'
@@ -189,7 +189,7 @@ class RowEditor:
             if kind=='nearbyEnemies': self.radius.line.pack(fill='x',pady=2)
         elif kind=='targetType': self.target_kind.line.pack(fill='x',pady=2)
         else:
-            labels={'usable':('可用','不可用'),'range':('范围内','范围外'),'moving':('移动中','站定'),'combat':('战斗中','脱战'),'cooldown':('冷却中','可用'),'auraPresence':('存在','不存在'),'cdmCooldown':('活动','非活动'),'cdmBuff':('存在','不存在'),'learned':('已学','未学'),'succeeded':('已成功','未成功'),'lossOfControl':('存在','不存在')}
+            labels={'usable':('可用','不可用'),'range':('范围内','范围外'),'moving':('移动中','站定'),'combat':('战斗中','脱战'),'cooldown':('冷却中','可用'),'auraPresence':('存在','不存在'),'cdmCooldown':('活动','非活动'),'cdmBuff':('存在','不存在'),'learned':('已学','未学'),'succeeded':('已成功','未成功'),'lossOfControl':('存在','不存在'),'targetCasting':('施法／引导中','空闲'),'targetInterruptible':('可打断','不可打断')}
             current=self.value.get(); yes,no=labels.get(kind,('是','否'))
             self.value.labels={'true':yes,'false':no}; self.value.reverse={yes:'true',no:'false'}; self.value.box.configure(values=(yes,no)); self.value.set(current if current in ('true','false') else 'true'); self.value.line.pack(fill='x',pady=2)
             if kind in ('auraPresence','cdmCooldown','cdmBuff','learned','succeeded'): self.spell.line.pack(fill='x',pady=2)

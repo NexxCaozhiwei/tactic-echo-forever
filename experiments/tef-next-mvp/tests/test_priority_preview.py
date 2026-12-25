@@ -282,14 +282,32 @@ def test_priority_combat_trigger_waits_outside_combat_and_is_one_per_epoch():
     assert second['candidate']['index']==1 and second['candidate']['trigger_epoch']==2
 
 
-def test_priority_target_trigger_stays_unknown_without_stable_target_identity():
+def test_priority_target_trigger_uses_public_selection_cycle_not_entity_guid():
     rows={1:{'spellID':101,'behavior':{'trigger':'target'}}}
     observed=fields([spell(101,1)]); observed['目标代次']=11
+    policy=TriggerPolicyState()
+    first=preview_priority(rows,observed,5.1,trigger_policy=policy)
+    assert first['status']=='CANDIDATE'
+    assert first['candidate']['trigger']=='target'
+    assert first['candidate']['trigger_target']=='SELECTION:11'
+    key=first['candidate']['trigger_key']
+    assert policy.succeeded(key,'target',target=first['candidate']['trigger_target'])
+    spent=preview_priority(rows,observed,5.1,trigger_policy=policy)
+    assert spent['candidate'] is None and spent['status']=='NO_CANDIDATE'
+    assert '已由精确成功回执消耗' in spent['rows'][0]['reason']
+    next_cycle=dict(observed); next_cycle['目标代次']=12
+    again=preview_priority(rows,next_cycle,5.1,trigger_policy=policy)
+    assert again['status']=='CANDIDATE' and again['candidate']['trigger_target']=='SELECTION:12'
+    # 代次只标记选择周期，不能识别回到旧目标实体；不伪造成目标 GUID 身份。
+
+
+def test_priority_target_trigger_stays_unknown_without_selection_generation():
+    rows={1:{'spellID':101,'behavior':{'trigger':'target'}}}
+    observed=fields([spell(101,1)])
     result=preview_priority(rows,observed,5.1,trigger_policy=TriggerPolicyState())
     assert result['candidate'] is None and result['status']=='UNKNOWN'
     assert result['rows'][0]['result'] is None
-    assert '触发字段取值未知' in result['rows'][0]['reason']
-    # Format 10 目标代次只能标识目标选择世代，不能识别回到旧目标后的稳定目标身份。
+    assert '目标选择周期未知' in result['rows'][0]['reason']
 
 
 def test_priority_observation_edges_use_explicit_priority_mode(monkeypatch):

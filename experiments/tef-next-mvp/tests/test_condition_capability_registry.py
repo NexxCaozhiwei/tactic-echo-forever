@@ -55,7 +55,13 @@ def test_registry_is_the_validator_and_ui_capability_source():
     assert CONDITION_CAPABILITIES['comboPoints']['classes']==('ROGUE',)
     assert CONDITION_CAPABILITIES['arcaneBlastStacks']['classes']==('MAGE',)
     assert CONDITION_CAPABILITIES['auraPresence'].get('values') is None
-    assert CONDITION_CAPABILITIES['enemies']['status']=='LIMITED'
+    assert CONDITION_CAPABILITIES['enemies']['status']=='PUBLIC'
+    for kind in ('health','resource','mana','targetHealth','targetCasting',
+                 'targetInterruptible','targetCastDuration','targetCastRemaining'):
+        assert kind in creatable_kinds('priority','MAGE')
+        assert kind in creatable_kinds('list','MAGE')
+        assert kind not in creatable_kinds('public','MAGE')
+        assert kind not in creatable_kinds('maintenance','MAGE')
     assert observation_source_allowed('cdmBuff','NATIVE_VISUAL','priority')
     assert observation_source_allowed('cdmCooldown','NATIVE_VISUAL','list')
     assert observation_source_allowed('auraPresence','NATIVE_VISUAL','priority')

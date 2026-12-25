@@ -26,10 +26,12 @@ def clean_condition(raw):
         if op is not None:
             if kind!='distance' or op not in ('lt','le','eq','ne','ge','gt') or not _number(threshold) or not 0<=threshold<=2000: raise ValueError('距离比较无效')
             out.update(op=op,threshold=threshold)
+        seconds=kind in ('targetCastDuration','targetCastRemaining')
         for key in ('min','max'):
             n=raw.get(key)
             if n is not None:
-                if not _number(n) or not 0<=n<=RANGES[kind] or (kind!='distance' and n%1!=0): raise ValueError('条件范围无效')
+                if not _number(n) or not 0<=n<=RANGES[kind] or (kind!='distance' and not seconds and n%1!=0):
+                    raise ValueError('条件范围无效')
                 out[key]=n
         if not any(k in out for k in ('min','max','op')) or ('min' in out and 'max' in out and out['min']>out['max']): raise ValueError('条件范围缺失或倒置')
     elif kind=='targetType':

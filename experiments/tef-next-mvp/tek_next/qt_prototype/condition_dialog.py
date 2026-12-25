@@ -3,6 +3,8 @@ from PySide6.QtWidgets import QComboBox, QDialog, QDialogButtonBox, QFormLayout,
 from PySide6.QtCore import Qt
 from strategy_validation import clean_condition
 from condition_capabilities import CONDITION_CAPABILITIES, kind_status, EDITOR_GROUPS, validate_editor_identity
+from band_selection import bands_for_kind
+from .band_range_picker import BandRangePicker
 
 KINDS={kind:item['name'] for kind,item in CONDITION_CAPABILITIES.items() if kind!='rangedEnemies'}
 NUMERIC={kind for kind,item in CONDITION_CAPABILITIES.items() if 'min' in item['parameters'] or 'max' in item['parameters']}
@@ -62,6 +64,11 @@ class ConditionDialog(QDialog):
         self.description=QLabel('条件按类别整理；输入名称可搜索。未知条件会原样保留，但不能在此新建。'); self.description.setWordWrap(True)
         self.value=QComboBox(); self.value.addItem('是 / 活动',True); self.value.addItem('否 / 非活动',False)
         self.minimum=QLineEdit(); self.maximum=QLineEdit(); self.radius=QComboBox()
+        self.band_picker=BandRangePicker(5)
+        self._band_syncing=False
+        self.band_picker.selection_changed.connect(self._band_selected)
+        self.minimum.textChanged.connect(lambda _text:self._sync_band_picker())
+        self.maximum.textChanged.connect(lambda _text:self._sync_band_picker())
         for n in CONDITION_CAPABILITIES['nearbyEnemies']['radius_options']: self.radius.addItem(str(n)+' 码',n)
         if isinstance(condition,dict) and condition.get('kind')=='nearbyEnemies' and condition.get('radius')==40:
             self.radius.addItem('40 码（旧配置保留；缺少观察数据）',40)
@@ -81,7 +88,8 @@ class ConditionDialog(QDialog):
         for text,value in (('敌对','enemy'),('友方','friendly'),('自身','self'),('无目标','none'),('中立','neutral')): self.target.addItem(text,value)
         self.control=QComboBox()
         for text,value in (('任意','any'),('昏迷','stun'),('恐惧','fear'),('迷惑','confuse')): self.control.addItem(text,value)
-        for name,widget in (('条件类型',self.kind),('说明',self.description),('状态',self.value),('最小值',self.minimum),('最大值',self.maximum),('范围',self.radius)): form.addRow(name,widget)
+        for name,widget in (('条件类型',self.kind),('说明',self.description),('状态',self.value),('HP／MP 区间（连续多选）',self.band_picker),('最小值',self.minimum),('最大值',self.maximum),('范围',self.radius)): form.addRow(name,widget)
+        self.band_label=form.labelForField(self.band_picker)
         form.addRow('观察 SpellID（非派发技能）',self.identity)
         self.identity_label=form.labelForField(self.identity)
         form.addRow('TEFN 观察依赖',self.dependency)
@@ -134,6 +142,28 @@ class ConditionDialog(QDialog):
         self.cdm_choice.setCurrentIndex(selected_index)
         self.selected_cdm_entry=self.cdm_choice.itemData(selected_index) if selected_index else None
         self.cdm_choice.blockSignals(False)
+    def _read_numeric(self,widget):
+        text=widget.text().strip()
+        if not text: return None
+        try:
+            number=float(text)
+            return int(number) if number.is_integer() else number
+        except ValueError:
+            return None
+    def _sync_band_picker(self):
+        if self._band_syncing: return
+        count=bands_for_kind(self.kind.currentData())
+        if count:
+            if self.band_picker.count != count: self.band_picker.rebuild(count)
+            self.band_picker.set_bounds(self._read_numeric(self.minimum),self._read_numeric(self.maximum))
+    def _band_selected(self,minimum,maximum):
+        # 写回数值时阻断 textChanged，避免同步回 picker 覆盖本次选择或清空后重新全选。
+        self._band_syncing=True
+        try:
+            self.minimum.setText('' if minimum is None else str(minimum))
+            self.maximum.setText('' if maximum is None else str(maximum))
+        finally:
+            self._band_syncing=False
     def update_fields(self):
         kind=self.kind.currentData(); form=self.layout()
         self.description.setText(DESCRIPTIONS.get(kind,'请选择一个条件类型。') if kind is not None else '条件按类别整理；输入名称可搜索。未知条件会原样保留，但不能在此新建。')
@@ -149,6 +179,12 @@ class ConditionDialog(QDialog):
         # auraPresence 采用双模：不填层数时为存在性（状态下拉），填层数时为范围判断。
         # 因此状态下拉与 min/max 同时显示，由保存逻辑按是否填写层数择一。
         value_visible=kind is not None and (kind not in NUMERIC or kind=='auraPresence') and kind!='targetType'
+        band_count=bands_for_kind(kind)
+        if band_count:
+            if self.band_picker.count != band_count: self.band_picker.rebuild(band_count)
+            self.band_picker.set_bounds(self._read_numeric(self.minimum),self._read_numeric(self.maximum))
+        self.band_picker.setVisible(band_count is not None)
+        if self.band_label: self.band_label.setVisible(band_count is not None)
         for widget,visible in ((self.value,value_visible),(self.minimum,kind in NUMERIC),(self.maximum,kind in NUMERIC),(self.radius,kind=='nearbyEnemies'),(self.identity,identity_visible),(self.cdm_choice,is_cdm),(self.cooldown_id,False),(self.cdm_category,False),(self.target,kind=='targetType'),(self.control,kind=='lossOfControl')):
             widget.setVisible(visible); form.labelForField(widget).setVisible(visible)
         self.dependency.setVisible(is_cdm); form.labelForField(self.dependency).setVisible(is_cdm)

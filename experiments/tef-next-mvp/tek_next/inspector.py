@@ -8,13 +8,14 @@ from plan_model import sequence, set_fields, set_behavior, set_internal_cd, repl
 
 CATEGORIES = {
     '技能状态': ('usable','range','cooldown','learned','succeeded'),
-    '自身状态': ('moving','combat','lossOfControl'),
-    '目标与环境': ('distance','enemies','nearbyEnemies','targetType'),
+    '自身状态': ('moving','combat','lossOfControl','health','resource','mana'),
+    '目标与环境': ('distance','enemies','nearbyEnemies','targetType','targetHealth',
+                   'targetCasting','targetInterruptible','targetCastDuration','targetCastRemaining'),
     '光环状态': ('auraPresence',),
     'CDM状态': ('cdmCooldown','cdmBuff'),
     '职业专属': ('comboPoints','arcaneBlastStacks'),
 }
-BOOLEAN_LABELS = {'usable':('可用','不可用'),'range':('范围内','范围外'),'moving':('移动中','站定'),'combat':('战斗中','脱战'),'cooldown':('冷却中','可用'),'auraPresence':('存在','不存在'),'cdmCooldown':('活动','非活动'),'cdmBuff':('存在','不存在'),'learned':('已学','未学'),'succeeded':('已成功','未成功'),'lossOfControl':('存在','不存在')}
+BOOLEAN_LABELS = {'usable':('可用','不可用'),'range':('范围内','范围外'),'moving':('移动中','站定'),'combat':('战斗中','脱战'),'cooldown':('冷却中','可用'),'auraPresence':('存在','不存在'),'cdmCooldown':('活动','非活动'),'cdmBuff':('存在','不存在'),'learned':('已学','未学'),'succeeded':('已成功','未成功'),'lossOfControl':('存在','不存在'),'targetCasting':('施法／引导中','空闲'),'targetInterruptible':('可打断','不可打断')}
 
 class Inspector(ttk.Frame):
     def __init__(self, parent, commit):
