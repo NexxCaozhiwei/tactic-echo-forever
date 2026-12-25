@@ -1,6 +1,6 @@
 # TEF 3.0.0 基线
 
-日期为2026-12-25。3.0.0 由 TEF Next／TEK Next 实验主线产品化而来，游戏内插件与桌面程序统一命名为 `Tactic Echo Forever` 与 `Tactic Echo Console`。本版继承[当前状态](../CURRENT_STATUS.md)与[技术路线汇总](../TECHNICAL_ROUTES.md)中记录的实验主线实现及未验证边界；旧 2.5.0 行为见[2.5.0 基线](../../../archive/tef-2.5.0/docs/baselines/tef/BASELINE_2.5.0.md)。
+日期为2026-12-25。3.0.0 由 TEF Next／TEK Next 实验主线产品化而来，游戏内插件与桌面程序统一命名为 `Tactic Echo Forever` 与 `Tactic Echo Console`。本版继承[当前状态](../../CURRENT_STATUS.md)与[技术路线汇总](../../TECHNICAL_ROUTES.md)中记录的实验主线实现及未验证边界；旧 2.5.0 行为见[2.5.0 基线](../../../archive/tef-2.5.0/docs/baselines/tef/BASELINE_2.5.0.md)。
 
 ## 当前行为
 
@@ -13,5 +13,5 @@
 ## 兼容与验收
 
 - 目标客户端为 Forever／Infinite 1.60.1（Interface 16001）。`/tef10probe` 命令、SavedVariables（`TEF10DB` 等）与桌面数据目录 `TEKNextQtWorkspace` 保持兼容；游戏端已部署到正式目录 `Tactic Echo Forever`，不读取旧版 `TEF_DB`。
-- 已执行全量离线回归（`2501 passed, 4 skipped, 27 warnings`，退出码 0）、35 个插件 Lua 文件的 5.1 语法检查与 277 个 Python 文件的编译检查；构建期 186 项 Qt 回归与 EXE 冒烟通过，游戏端部署校验逐文件哈希一致，具体范围见[3.0.0 迁移说明](../MIGRATION_3.0.0.md)。
+- 已执行全量离线回归（`2501 passed, 4 skipped, 27 warnings`，退出码 0）、35 个插件 Lua 文件的 5.1 语法检查与 277 个 Python 文件的编译检查；构建期 186 项 Qt 回归与 EXE 冒烟通过，游戏端部署校验逐文件哈希一致，具体范围见[3.0.0 迁移说明](../../MIGRATION_3.0.0.md)。
 - 桌面快捷方式已指向 `dist/tactic-echo-console/Tactic Echo Console/Tactic Echo Console.exe`；实机显示、点击、SendInput、施法回执与性能基线仍需用户在客户端 `/reload` 后单独验收。离线测试、构建和部署哈希不证明实机通过。

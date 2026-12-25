@@ -38,7 +38,7 @@ Tactic Echo Forever 是面向 Forever／Infinite 客户端（1.60.1，Interface 
 - 独立 EXE 构建：`一键构建Tactic Echo Console.bat`，调用 `scripts/build-tactic-echo-console.ps1`，固定产物为 `dist/tactic-echo-console/Tactic Echo Console/Tactic Echo Console.exe`，同目录附 `build_info.json` 与可选 `tools/CASCConsole`。
 - 桌面数据目录沿用 `TEKNextQtWorkspace`，保留原工作区配置与审计记录。
 
-3.0.0 已构建独立 EXE（SHA-256 `52fc1908df890d883d14a4de449f0e1e2cdeb72c9b5b771e375a72134827963a`），桌面 `Tactic Echo Console.lnk` 指向新产物，原 `TEK-Next-Qt-Workbench.exe - 快捷方式.lnk` 也已重定向到新 EXE；游戏端 `D:\Games\World of Warcraft\_forever_\Interface\AddOns\Tactic Echo Forever` 已由旧 2.5.0 更新为 3.0.0，旧版 54 文件备份于 `dist/deployment-backups/Tactic Echo Forever/3.0.0-migration-before-20261225-151132`。实机显示、点击与 SendInput 仍待用户测试。软件设置-HUD 支持键位字号 6～20 号与主图标内九方向位置；技能与资源库「动作栏技能」分类同时显示宏，独立「宏」分类保留。
+3.0.0 已构建独立 EXE（SHA-256 `52fc1908df890d883d14a4de449f0e1e2cdeb72c9b5b771e375a72134827963a`），桌面 `Tactic Echo Console.lnk` 指向新产物，原 `TEK-Next-Qt-Workbench.exe - 快捷方式.lnk` 也已重定向到新 EXE；游戏端 `D:\Games\World of Warcraft\_forever_\Interface\AddOns\Tactic Echo Forever` 已由旧 2.5.0 更新为 3.0.0，旧版 2.5.0 完整快照（150 文件，含部署前游戏端 54 文件）保存在 `archive/tef-2.5.0/Tactic Echo Forever`。实机显示、点击与 SendInput 仍待用户测试。软件设置-HUD 支持键位字号 6～20 号与主图标内九方向位置；技能与资源库「动作栏技能」分类同时显示宏，独立「宏」分类保留。
 
 ## 开发检查
 

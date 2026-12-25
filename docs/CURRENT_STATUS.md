@@ -6,7 +6,7 @@
 
 ## 2026-12-25 3.0.0 构建、快捷方式与游戏端部署
 
-按用户要求完成构建与部署：独立程序 `dist/tactic-echo-console/Tactic Echo Console/Tactic Echo Console.exe` 构建通过（186 项 Qt 回归与 `--smoke-test`，SHA-256 `ec5a6281edfe5dfc9a768f9228ad06d4ee133eedfd0fc4a448fd5a4106fd4f97`，`build_info.json` 版本 3.0.0）；桌面新建 `Tactic Echo Console.lnk` 并把原 `TEK-Next-Qt-Workbench.exe - 快捷方式.lnk` 重定向到新 EXE。游戏端 `D:\Games\World of Warcraft\_forever_\Interface\AddOns\Tactic Echo Forever` 旧 2.5.0（54 文件）已备份至 `dist/deployment-backups/Tactic Echo Forever/3.0.0-migration-before-20261225-151132`，随后替换为 3.0.0 的 38 个文件，部署校验器报告 TOC 声明 35 项缺失与不一致均为「无」。部署后全量回归 `2501 passed, 4 skipped, 27 warnings`。客户端未运行、未 `/reload`，实机显示、点击与 SendInput 待用户测试；详见[3.0.0 迁移说明](MIGRATION_3.0.0.md)与[3.0.0 基线](baselines/tef/BASELINE_3.0.0.md)。
+按用户要求完成构建与部署：独立程序 `dist/tactic-echo-console/Tactic Echo Console/Tactic Echo Console.exe` 构建通过（186 项 Qt 回归与 `--smoke-test`，SHA-256 `ec5a6281edfe5dfc9a768f9228ad06d4ee133eedfd0fc4a448fd5a4106fd4f97`，`build_info.json` 版本 3.0.0）；桌面新建 `Tactic Echo Console.lnk` 并把原 `TEK-Next-Qt-Workbench.exe - 快捷方式.lnk` 重定向到新 EXE。游戏端 `D:\Games\World of Warcraft\_forever_\Interface\AddOns\Tactic Echo Forever` 旧 2.5.0（部署前 54 文件）已与 `archive/tef-2.5.0/Tactic Echo Forever` 完整快照（150 文件）核对一致，逐字节相同的重复备份已于清理审计后移除，随后替换为 3.0.0 的 38 个文件，部署校验器报告 TOC 声明 35 项缺失与不一致均为「无」。部署后全量回归 `2501 passed, 4 skipped, 27 warnings`。客户端未运行、未 `/reload`，实机显示、点击与 SendInput 待用户测试；详见[3.0.0 迁移说明](MIGRATION_3.0.0.md)与[3.0.0 基线](baselines/tef/BASELINE_3.0.0.md)。
 
 ## 2026-12-25 实验主线产品化迁移至 3.0.0
 

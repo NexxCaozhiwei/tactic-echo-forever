@@ -44,7 +44,7 @@
 
 - 构建：`scripts/build-tactic-echo-console.ps1` 通过 186 项 Qt 回归、PyInstaller 打包与 `--smoke-test`；产物 `dist/tactic-echo-console/Tactic Echo Console/Tactic Echo Console.exe`（42,608,773 字节，含后续键位与库分类调整），SHA-256 `52fc1908df890d883d14a4de449f0e1e2cdeb72c9b5b771e375a72134827963a`，同目录 `build_info.json` 记录版本 `3.0.0`、commit `9fc8fa35a29c4408958d9878df5fe79bc6c15add` 与一致的产物哈希。旧 `dist/tef-qt` 产物保留作回退。
 - 快捷方式：桌面新建 `Tactic Echo Console.lnk` 指向新 EXE；原 `TEK-Next-Qt-Workbench.exe - 快捷方式.lnk` 同步重定向到新 EXE，避免误启动旧实验候选。
-- 游戏端插件：旧 2.5.0 目录（54 文件）先备份至 `dist/deployment-backups/Tactic Echo Forever/3.0.0-migration-before-20261225-151132`（以 `archive/tef-2.5.0/Tactic Echo Forever` 完整快照补全，共 150 文件），随后清空目标目录并部署 3.0.0 的 38 个文件；`scripts/verify_format10_deployment.py` 校验 TOC 声明 35 项，缺失与不一致均为「无」，退出码 0。
+- 游戏端插件：旧 2.5.0 目录（54 文件）部署前先备份，随后与 `archive/tef-2.5.0/Tactic Echo Forever` 完整快照核对一致（共 150 文件，逐字节相同的重复备份已于清理审计后移除），随后清空目标目录并部署 3.0.0 的 38 个文件；`scripts/verify_format10_deployment.py` 校验 TOC 声明 35 项，缺失与不一致均为「无」，退出码 0。
 - 构建与部署后全量回归 `pytest -q tests`：`2501 passed, 4 skipped, 27 warnings`；后续键位与库分类调整后为 `2515 passed, 4 skipped, 27 warnings`（退出码 0）。
 
 ## 实机验收边界
