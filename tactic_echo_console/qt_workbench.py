@@ -5,7 +5,9 @@ import os
 import sys
 from pathlib import Path
 if not getattr(sys,'frozen',False):
-    sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tek_lab'))
+    sys.path.insert(0,str(Path(__file__).resolve().parent))
+    from app_resources import repository_root
+    sys.path.insert(0,str(repository_root()/'tek_lab'))
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QWidget, QMessageBox
 from qt_instance_guard import QtInstanceGuard

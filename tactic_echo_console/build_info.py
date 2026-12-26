@@ -65,6 +65,11 @@ def build_info():
     if injected is not None:
         return {**injected, 'source': '构建期注入', 'working_tree_dirty': None}
     root = Path(__file__).resolve().parents[1]
+    try:
+        from app_resources import repository_root
+        root = repository_root()
+    except ImportError:
+        pass
     info = empty_build_info()
     info.update(_repo_info(root))
     info['source'] = '源码运行回退（无注入信息）'

@@ -60,11 +60,17 @@ def runtime_diagnostic_snapshot(workbench):
         from PySide6 import __version__ as pyside_version
     except Exception:
         pyside_version = "未知"
+    assets = getattr(workbench, "assets", None)
+    try:
+        icon_health = assets.icon_health() if assets is not None and hasattr(assets, "icon_health") else None
+    except Exception as exc:
+        icon_health = {"error": type(exc).__name__}
     return {
         "组件": "Tactic Echo Console",
         "协议": "Format 10",
         "生成时间UTC": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "构建": _repo_info(),
+        "图标资源自检": icon_health,
         "运行环境": {"Python": platform.python_version(), "PySide6": pyside_version,
                     "Windows": platform.platform(), "进程位数": 64 if sys.maxsize > 2**32 else 32},
         "观察": {"状态": status.text() if hasattr(status, "text") else "未知",

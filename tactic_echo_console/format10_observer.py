@@ -303,9 +303,13 @@ class Format10Observer:
                 fields['动作图标目录质量']='VALID' if len(self.action_icon_pages)<7 else 'COMPLETE'
                 if len(self.action_icon_pages)==7:
                     actions=fields.get('动作目录',[])
+                    # 动作目录只包含有动作的按钮（按钮号可能稀疏，如跳过 9 号），
+                    # 必须按按钮号建表，不能按列表下标对齐，否则第 9 个起全部错位。
+                    by_button={a.get('button'):a for a in actions
+                               if isinstance(a,dict) and a.get('button') is not None}
                     catalog=[]
                     for button in range(1,97):
-                        action=actions[button-1] if button-1<len(actions) and actions[button-1].get('button')==button else None
+                        action=by_button.get(button)
                         if not action: continue
                         file_id=self.action_icon_pages[(button-1)//15][(button-1)%15]
                         if 1<=file_id<=2147483647:

@@ -80,13 +80,20 @@ class AssetService(QObject):
         self._manifest_loads=0;self._queued_sync_tool=None;self._sync_active=False
         self.base_cache=Path(root)/'resource-cache'
         if Path(root).name=='TEKNextQtWorkspace':
-            repository=next((p.parent for p in Path(sys.executable).parents if p.name=='dist'),None) if getattr(sys,'frozen',False) else Path(__file__).resolve().parents[2]
+            if getattr(sys,'frozen',False):
+                repository=next((p.parent for p in Path(sys.executable).parents if p.name=='dist'),None)
+            else:
+                try:
+                    from app_resources import repository_root
+                    repository=repository_root()
+                except ImportError:
+                    repository=Path(__file__).resolve().parents[2]
             if repository and (repository/'experiments').is_dir():
                 shared=repository/'local-data/resource-cache'
                 if not shared.exists() and self.base_cache.exists(): shutil.copytree(self.base_cache,shared)
                 self.base_cache=shared
         self.cache=self.base_cache/'unverified'; self.mapping={}; self.live_icon_mapping={}; self.generation=0; self.pending=set(); self.missing=set()
-        self.resource_index_status='missing'; self._index_warned=False
+        self.resource_index_status='missing'; self._index_warned=False; self._health_signature=None
         self.live_icon_ids=[]  # 实时上报但缓存缺失的图标（如主手武器），供下次同步一并提取
         self.cross_build_icon_ids=[]  # 仅图标来源：产品相同但 build 不同的旧清单 fileDataID，不参与资格判断
         self.game_root=None; self.local_identity=None; self.manifest_identity=None; self.manifest=None; self.manifest_entries=[]; self.file_hashes={}; self.spellbook_catalogs=[]; self.performance_snapshots=[]
@@ -228,6 +235,7 @@ class AssetService(QObject):
             self.resource_audit.write('resource_index_unusable',status=self.resource_index_status,cache=str(self.cache))
         self.live_icon_mapping={}
         self.generation+=1; self.pending.clear(); self.missing.clear()
+        self._audit_icon_health()
         self.changed.emit()
     def set_game_root(self,root):
         self.game_root=Path(root) if root else None
@@ -432,7 +440,7 @@ class AssetService(QObject):
             self._index_warned=True
             self.resource_audit.write('resource_index_missing_for_mapping',status=self.resource_index_status,entries=len(mapping))
         if path: self.manifest_loaded.emit(path)
-        self.generation+=1; self.missing.clear(); self.changed.emit()
+        self.generation+=1; self.missing.clear(); self._audit_icon_health(); self.changed.emit()
         return True
     def _sync_finished(self,result):
         self._sync_active=False
@@ -448,7 +456,7 @@ class AssetService(QObject):
             self.live_icon_ids=[file_id for file_id in self.live_icon_ids if file_id not in self.file_hashes]
         if self.cross_build_icon_ids:
             self.cross_build_icon_ids=[file_id for file_id in self.cross_build_icon_ids if file_id not in self.file_hashes]
-        self.generation+=1; self.missing.clear(); self.changed.emit(); self.sync_finished.emit(result)
+        self.generation+=1; self.missing.clear(); self._audit_icon_health(); self.changed.emit(); self.sync_finished.emit(result)
     def note_live_icon(self,file_id):
         """登记实时上报的图标 ID（如主手武器），下次同步时一并提取其资源。
 
@@ -473,12 +481,51 @@ class AssetService(QObject):
         self.live_icon_mapping=mapping
         for file_id in ids: self.note_live_icon(file_id)
         if changed:
-            self.generation+=1; self.missing.clear(); self.changed.emit()
+            self.generation+=1; self.missing.clear(); self._audit_icon_health(); self.changed.emit()
         return changed
     def has_icon(self,file_id):
         """缓存里是否已有该 FileDataID 的图标（哈希索引命中或旧式单文件存在）。"""
         if type(file_id) is not int or file_id<1: return False
         return file_id in self.file_hashes or (self.cache/(str(file_id)+'.png')).is_file()
+    def _icon_status(self,file_id):
+        """单张图标能否找到可读 PNG，以及缺失属于哪一类（供自检汇总）。"""
+        if type(file_id) is not int or not 1<=file_id<=2147483647: return 'no_mapping'
+        path=cache_png_path(self.cache,file_id,self.file_hashes)
+        if path.is_file(): return 'ready'
+        return 'missing_png' if file_id in self.file_hashes else 'missing_index'
+    def icon_health(self):
+        """图标覆盖自检：按来源统计映射中可直接显示的图标及缺失原因。
+
+        mapping=清单/本地映射，live=游戏实时动作图标目录。缺失分为：
+        no_mapping（映射值为空/冲突）、missing_index（无 PNG 哈希索引）、
+        missing_png（有哈希但缓存里没有该 PNG）。诊断与启动检查共用此口径。
+        """
+        report={}
+        for source,mapping in (('mapping',self.mapping),('live',self.live_icon_mapping)):
+            counts={'total':len(mapping),'ready':0,'no_mapping':0,'missing_index':0,'missing_png':0}
+            samples=[]
+            for key,file_id in mapping.items():
+                status=self._icon_status(file_id)
+                counts[status]=counts.get(status,0)+1
+                if status!='ready' and len(samples)<20:
+                    samples.append({'key':[str(part) for part in key] if isinstance(key,tuple) else str(key),
+                                    'fileDataID':file_id if type(file_id) is int else None,'reason':status})
+            counts['missing']=counts['total']-counts['ready']; counts['samples']=samples
+            report[source]=counts
+        return report
+    def _audit_icon_health(self):
+        """覆盖情况变化时落一条审计；签名不变不重复写，避免每帧刷日志。"""
+        report=self.icon_health()
+        signature=tuple((source,part['total'],part['ready'],part['no_mapping'],part['missing_index'],part['missing_png'])
+                        for source,part in sorted(report.items()))
+        if signature==self._health_signature: return report
+        self._health_signature=signature
+        mapping=report['mapping']; live=report['live']
+        self.resource_audit.write('resource_icon_health',
+            mapping=mapping['total'],mapping_ready=mapping['ready'],missing_index=mapping['missing_index'],
+            missing_png=mapping['missing_png'],no_mapping=mapping['no_mapping'],
+            live=live['total'],live_ready=live['ready'],live_missing=live['missing'])
+        return report
     def icon_file(self,file_id):
         """按 fileDataID 直接取图标；用于游戏实时报告的主手武器图标，不经清单映射。"""
         file_id=file_id if type(file_id) is int and file_id>=1 else None

@@ -7,8 +7,12 @@ import sys
 import traceback
 from pathlib import Path
 
-ENTRY = Path(__file__).resolve().with_name('qt_workbench.py')
-REPO = Path(__file__).resolve().parents[1]
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path: sys.path.insert(0, str(SCRIPT_DIR))
+from app_resources import repository_root
+
+ENTRY = SCRIPT_DIR / 'qt_workbench.py'
+REPO = repository_root()
 LOG = REPO / 'build' / 'tek-next-qt-launcher.log'
 MODULES = ('PySide6', 'windows_capture', 'cv2', 'numpy', 'PIL')
 

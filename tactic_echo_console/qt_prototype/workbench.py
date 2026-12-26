@@ -1333,6 +1333,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         resources=self.menuBar().addMenu('本地资源'); self._action(resources,'查看当前 TEK 性能',self.show_desktop_performance); self._action(resources,'载入实验资源清单',self.load_assets); self._action(resources,'同步本插件法术书快照',self.sync_spellbook_snapshot)
         self._action(resources,'查看最近性能快照',self.show_performance_snapshot)
         self._action(resources,'设置 CASCConsole 工具',self.choose_casc_tool); self._action(resources,'同步缺失图标资源',self.sync_missing_resources); self._action(resources,'取消资源同步',self.cancel_resource_sync); self._action(resources,'转换本地 BLP',self.convert_asset)
+        self._action(resources,'图标资源自检',self.show_icon_health)
         edit=self.menuBar().addMenu('编辑'); self._action(edit,'撤销',self.undo,'Ctrl+Z'); self._action(edit,'重做',self.redo,'Ctrl+Y')
         self.hud=ObservationHud(); view=self.menuBar().addMenu('观察 HUD')
         show=self._action(view,'启用 / 隐藏游戏HUD',self.toggle_hud_visible)
@@ -2683,6 +2684,23 @@ class Workbench(ProjectTransferActions,QMainWindow):
         elif result.get('cancelled'): message='资源同步已取消；已完成项保留在本地缓存。'
         else: message=f"资源同步完成：缓存命中 {result.get('cached',0)}，新转换 {result.get('converted',0)}，重复图像 {result.get('deduplicated',0)}，失败 {failed}。"
         self.statusBar().showMessage(message,12000)
+    def show_icon_health(self):
+        health=self.assets.icon_health()
+        mapping=health.get('mapping',{}); live=health.get('live',{})
+        lines=[f"资源索引状态：{getattr(self.assets,'resource_index_status','未知')}",
+            f"当前缓存目录：{self.assets.cache}",
+            f"清单/本地映射：可直接显示 {mapping.get('ready',0)} / 共 {mapping.get('total',0)}（缺哈希索引 {mapping.get('missing_index',0)}，缺 PNG {mapping.get('missing_png',0)}，无映射 {mapping.get('no_mapping',0)}）",
+            f"实时动作图标：可直接显示 {live.get('ready',0)} / 共 {live.get('total',0)}（缺哈希索引 {live.get('missing_index',0)}，缺 PNG {live.get('missing_png',0)}）"]
+        samples=(mapping.get('samples') or [])+(live.get('samples') or [])
+        if samples:
+            lines.extend(['','缺失样例（最多 20 条）：'])
+            for item in samples: lines.append(f"{item.get('key')} → FileDataID {item.get('fileDataID')} · {item.get('reason')}")
+        else: lines.extend(['','当前映射与实时动作图标均能解析到缓存 PNG。'])
+        lines.extend(['','说明：缺哈希索引 / 缺 PNG 可用「同步缺失图标资源」补齐；无映射需游戏内重新加载插件后再同步清单。'])
+        dialog=QDialog(self); dialog.setWindowTitle('图标资源自检'); dialog.resize(760,520)
+        layout=QVBoxLayout(dialog); view=QPlainTextEdit(dialog); view.setReadOnly(True); view.setPlainText('\n'.join(lines)); layout.addWidget(view)
+        buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Close,dialog); buttons.rejected.connect(dialog.reject); buttons.accepted.connect(dialog.accept); layout.addWidget(buttons)
+        dialog.exec()
     def update_icons(self):
         for i in range(self.library_model.rowCount()):
             item=self.library_model.item(i); action=item.data(Qt.ItemDataRole.UserRole)
@@ -5367,7 +5385,12 @@ class Workbench(ProjectTransferActions,QMainWindow):
         actions=fields.get('动作目录',[]) if status in ('VALID','OBSERVING') and isinstance(fields,dict) else []
         signature=tuple((a.get('kind'),a.get('id'),a.get('name'),a.get('key')) for a in actions if isinstance(a,dict))
         if signature!=self.action_signature:
+            keys_before=tuple((a.get('id'),a.get('key')) for a in self.actions if isinstance(a,dict))
+            keys_after=tuple((a.get('id'),a.get('key')) for a in actions if isinstance(a,dict))
             self.actions=actions; self.action_signature=signature; self.refresh_library()
+            # 动作目录晚于方案列表到达时，方案行只刷新了技能库不会重绘键位列；
+            # 键位/身份真正变化时补一次当前方案行刷新，避免重启后整列显示“—”。
+            if keys_before!=keys_after and self.selected: self.refresh_rows(preserve=True)
         else:
             self.actions=actions
         if status in ('VALID','OBSERVING') and isinstance(fields,dict):

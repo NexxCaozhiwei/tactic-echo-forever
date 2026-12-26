@@ -61,6 +61,22 @@ def test_incomplete_pages_do_not_publish_partial_catalog():
     assert '动作图标目录' not in fields
 
 
+def test_sparse_action_buttons_publish_icons_by_button_number():
+    """按钮 9 空缺导致动作目录稀疏时，按钮 15/16 的实时图标仍须按按钮号对齐发布。"""
+    payload = _base()
+    payload[160 + 14 * 8:160 + 14 * 8 + 3] = (20928).to_bytes(3, 'little')
+    payload[160 + 15 * 8:160 + 15 * 8 + 3] = (20923).to_bytes(3, 'little')
+    pages = [(0, {0: 135999, 14: 135960}), (1, {0: 135926})]
+    pages += [(page, {}) for page in range(2, 7)]
+    state, _reason, fields = _observe_pages(payload, pages)
+    assert state == 'OBSERVING'
+    assert fields['动作图标目录质量'] == 'COMPLETE'
+    got = {(e['button'], e['objectID'], e['fileDataID']) for e in fields['动作图标目录']}
+    assert (1, 20356, 135999) in got
+    assert (15, 20928, 135960) in got
+    assert (16, 20923, 135926) in got
+
+
 def test_invalid_page_or_revision_or_unknown_flag_never_publishes():
     payload = _base()
     for page, icons, kwargs in (

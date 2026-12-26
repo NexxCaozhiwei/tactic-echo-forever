@@ -19,7 +19,13 @@ else:
     ROOT=Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'TEKNextLab'
 FILE = ROOT / 'workspace.json'
 if not getattr(sys, 'frozen', False):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tek_lab'))
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        from app_resources import repository_root
+        _repo_root = repository_root()
+    except ImportError:
+        _repo_root = Path(__file__).resolve().parents[1]
+    sys.path.insert(0, str(_repo_root / 'tek_lab'))
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bridge import Observer, read_tef_db, encode, collections, library, key_label
 from editors import RowEditor

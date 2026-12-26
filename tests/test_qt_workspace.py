@@ -956,6 +956,23 @@ def test_visual_refresh_keeps_library_selection_and_draft(app,tmp_path):
     assert w.current_class is None and not w.workspace.dirty
     w.observer=None; w.close()
 
+
+def test_action_catalog_late_arrival_refreshes_plan_binding_column(app,tmp_path):
+    """动作目录晚于方案列表到达时，当前方案行的键位列必须同步刷新。"""
+    import copy, queue, threading
+    w=Workbench(tmp_path,observe=False); w.browse='全部'
+    w.workspace.data={'classProfiles':{'MAGE:base':{'single':{1:{'spellID':10157,'name':'奥术智慧'}}}}}
+    w.workspace.saved=copy.deepcopy(w.workspace.data); w.refresh_plans()
+    w.select_plan(w.plan_model.index(0,0),w.plan_model.index(-1,0))
+    assert w.row_model.item(0,1).text()=='—'
+    class Observer:
+        def __init__(self): self.events=queue.Queue(); self.stop_event=threading.Event()
+    w.observer=Observer()
+    action={'kind':'spell','id':10157,'name':'奥术智慧','key':17}
+    w.observer.events.put(('OBSERVING','正常',{'职业':8,'动作目录':[action]})); w.poll()
+    assert w.row_model.item(0,1).text()!='—'
+    w.observer=None; w.close()
+
 def test_plan_toggle_updates_only_draft_and_selection_is_read_only(app,tmp_path):
     import copy
     w=Workbench(tmp_path,observe=False); w.browse='全部'
