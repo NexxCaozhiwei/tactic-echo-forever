@@ -144,7 +144,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             capture_backend=self.app_settings['capture_backend'],
             log_max_bytes=self.app_settings['log_file_size_mb']*1024*1024,
             log_retention_days=self.app_settings['log_retention_days']) if observe else None; self.assets=AssetService(self.root,self)
-        self.setWindowTitle('Tactic Echo Console · 迁移候选'); self.resize(1180,760); self.setStyleSheet(STYLE)
+        self.setWindowTitle('Tactic Echo Console'); self.resize(1180,760); self.setStyleSheet(STYLE)
         self.settings=QSettings(str(self.root/'layout.ini'),QSettings.Format.IniFormat)
         self.game_root=self.settings.value('game/root','')
         if self.game_root: self.assets.set_game_root(self.game_root)
@@ -199,7 +199,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if self.observer and self.app_settings['auto_start_observation']:
             self.observer.start()
         elif hasattr(self,'observe_action'):
-            self.observe_action.setText('启动 Format 10 观察')
+            self.observe_action.setText('启动公开状态观察')
         if self.app_settings_store.load_error:
             self.statusBar().showMessage('软件设置文件读取异常；本次使用安全默认值，保存设置后会重建',10000)
         app=QApplication.instance()
@@ -1245,8 +1245,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
         retention=self.app_settings['log_retention_days']
         expired=expired_log_paths(self.root,retention)
         if not expired:
-            self.statusBar().showMessage(f'没有超过 {retention} 天保留期的实验日志',8000); return
-        answer=QMessageBox.question(self,'清理过期实验日志',
+            self.statusBar().showMessage(f'没有超过 {retention} 天保留期的运行日志',8000); return
+        answer=QMessageBox.question(self,'清理过期运行日志',
             f'将删除 {len(expired)} 个TEK Next实验日志文件（保留最近 {retention} 天）。截图、策略工作区及其他文件不会删除。继续吗？',
             QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No)
         if answer!=QMessageBox.StandardButton.Yes: return
@@ -1337,7 +1337,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         edit=self.menuBar().addMenu('编辑'); self._action(edit,'撤销',self.undo,'Ctrl+Z'); self._action(edit,'重做',self.redo,'Ctrl+Y')
         self.hud=ObservationHud(); view=self.menuBar().addMenu('观察 HUD')
         show=self._action(view,'启用 / 隐藏游戏HUD',self.toggle_hud_visible)
-        self.observe_action=self._action(view,'启动 Format 10 观察',self.toggle_observation)
+        self.observe_action=self._action(view,'启动公开状态观察',self.toggle_observation)
         mini=QAction('简洁版（仅显示当前派发）',self); self.hud_mini=mini; mini.setCheckable(True); mini.toggled.connect(self.hud.set_mini); view.addAction(mini)
         # 删除永久隐藏的死项；hud_mini 属性保留，避免逻辑引用失效。
         for label,mode in (('标准图标HUD','standard'),('简略图标HUD','mini'),('最小图标HUD','minimal')):
@@ -1586,7 +1586,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         av.addWidget(self.advanced_area); av.addWidget(self.diagnostic_area)
         self.strategy_actions=strategy_actions; pv.addWidget(strategy_actions)
         split.addWidget(panel); split.setSizes(list(SPLIT_PANE_DEFAULT_SIZE))
-        self.statusBar().showMessage('Qt 独立工作区 · Format 10 观察 · 输入仅限手动启动的受保护实验')
+        self.statusBar().showMessage('Tactic Echo Console · 公开状态观察 · 输入受前台与保护门禁约束')
         self.enable_editor(False)
         # 构造末尾即把空策略树压到最小高度：QTreeView 默认高约 190px，
         # 未选中技能时会在右栏留下一大片空白卡片。必须初始化一次。
@@ -2888,7 +2888,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if self.maintenance_audit: self.maintenance_audit.write('maintenance_start_failed',reason=str(exc))
             self.maintenance_active=False; self.maintenance_run.stop(); self.maintenance_config=None
             if self.maintenance_lease and not self.maintenance_run.attempted: self.maintenance_lease.close()
-            self.maintenance_status.setText('增益实验未启用：'+str(exc))
+            self.maintenance_status.setText('增益任务未启用：'+str(exc))
             self.sync_dispatch_toggle()
     def arm_priority_once(self):
         try:
@@ -3519,13 +3519,13 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.maintenance_status.setText('增益维护：'+self.maintenance_run.reason)
         self.sync_dispatch_toggle()
     def clear_maintenance_lock(self):
-        if self.priority_active or self.maintenance_active or self.maintenance_run.phase=='ARMED' or self.priority_run.phase=='ARMED': self.statusBar().showMessage('请先停止当前输入实验',8000); return
+        if self.priority_active or self.maintenance_active or self.maintenance_run.phase=='ARMED' or self.priority_run.phase=='ARMED': self.statusBar().showMessage('请先停止当前输入任务',8000); return
         pending=self.maintenance_journal.exists()
         error_locked=bool(self.protection and getattr(self.protection,'error_locked',False))
         if not pending and not error_locked: self.statusBar().showMessage('没有需要人工核查的输入记录',8000); return
         if self.protection and self.protection.dispatcher.recovery_pending(): self.statusBar().showMessage('存在待恢复按键，不能解除',8000); return
         if self.maintenance_lease is None: self.maintenance_lease=MaintenanceLease()
-        if not self.maintenance_lease.acquire(): self.maintenance_status.setText('另一实验实例正在运行'); return
+        if not self.maintenance_lease.acquire(): self.maintenance_status.setText('另一 Tactic Echo Console 实例正在运行'); return
         journal_snapshot=self.maintenance_journal.snapshot() if pending else {'state':'CLEAR'}
         stage=journal_snapshot.get('state')
         outcome=journal_snapshot.get('input_outcome')
@@ -3540,7 +3540,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 outcome_detail if stage=='INPUT_UNKNOWN' else
                 '输入器可能已调用；精确结果待核查' if stage=='INPUT_CALLING' else
                 '尝试记录不可读取')
-        answer=QMessageBox.question(self,'核查待处理尝试',f'{detail}。请检查游戏状态、实验日志，并确认相关按键已经释放。手动解除不会证明旧施法成功。确定解除锁定吗？',QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No)
+        answer=QMessageBox.question(self,'核查待处理尝试',f'{detail}。请检查游戏状态、运行日志，并确认相关按键已经释放。手动解除不会证明旧施法成功。确定解除锁定吗？',QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No)
         if answer!=QMessageBox.StandardButton.Yes:
             if not self.maintenance_run.attempted: self.maintenance_lease.close()
             return
@@ -3570,7 +3570,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
     def start_observation(self):
         if self.observer is None: return
         self.observer.start(); self.observation_status='CONNECTING'; self.observation_reason='等待 Format 10 观察'
-        self.observe_action.setText('停止 Format 10 观察'); self._set_state_text('等待观察'); self.sync_hud()
+        self.observe_action.setText('停止公开状态观察'); self._set_state_text('等待观察'); self.sync_hud()
     def stop_observation(self):
         if self.observer is None: return
         self.stop_maintenance('AP 观察停止')
@@ -3584,7 +3584,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         while not self.observer.events.empty():
             try: self.observer.events.get_nowait()
             except queue.Empty: break
-        self.observe_action.setText('启动 Format 10 观察'); self._set_state_text('观察已停止'+self._identity_summary())
+        self.observe_action.setText('启动公开状态观察'); self._set_state_text('观察已停止'+self._identity_summary())
         self.observation_status='DISCONNECTED'; self.observation_reason='观察已停止'; self.sync_hud()
         if self.browse=='自动' and previous_live: self.refresh_plans(preserve=False)
         self.update_strategy_preview()
@@ -3663,12 +3663,12 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if not self.maintenance_active or self.maintenance_run.phase!='ARMED': return
         current=self.workspace.data if isinstance(self.workspace.data,dict) else {}
         if (current.get('maintenance') or {}).get('MAGE')!=self.maintenance_config:
-            self.stop_maintenance(); self.maintenance_status.setText('增益配置已修改，实验已停止'); return
+            self.stop_maintenance(); self.maintenance_status.setText('增益配置已修改，任务已停止'); return
         if not self.protection or not self.protection.started:
             self.stop_maintenance('输入保护未运行'); self.maintenance_status.setText('增益维护：输入保护未运行'); return
         log=self.maintenance_audit
         if not log or log.error or log.stopped:
-            self.stop_maintenance(); self.maintenance_status.setText('增益实验已停止：诊断日志不可用'); return
+            self.stop_maintenance(); self.maintenance_status.setText('增益任务已停止：诊断日志不可用'); return
         if self.maintenance_retry_at is not None:
             if time.monotonic()<self.maintenance_retry_at:
                 self.maintenance_status.setText('增益维护：精确回执已确认；等待状态刷新后重新评估')
@@ -3703,7 +3703,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                     self.maintenance_active=False
                     self.maintenance_status.setText('增益维护已锁定：异常后无法安全结清未调用记录')
                     self.sync_dispatch_toggle(); return
-            self.stop_maintenance(); log.write('maintenance_error',error=type(exc).__name__); self.maintenance_status.setText('增益实验已停止：内部异常 '+type(exc).__name__); return
+            self.stop_maintenance(); log.write('maintenance_error',error=type(exc).__name__); self.maintenance_status.setText('增益任务已停止：内部异常 '+type(exc).__name__); return
         detail=self.maintenance_run.diagnostic
         self.maintenance_status.setText('增益维护：'+reason+('；'+detail['category']+'：'+detail['detail'] if detail else ''))
         block=(reason,repr(detail))

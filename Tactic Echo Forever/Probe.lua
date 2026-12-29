@@ -92,14 +92,14 @@ end
 local function stop(message)
  frame:Hide(); frame:SetScript("OnUpdate",nil)
  if lab.Performance and lab.Performance.active then lab.Performance.stop() end
- if message then print("TEF Format 10："..message) end
+ if message then print("Tactic Echo Forever："..message) end
 end
 local function measured(name,fn,...)
  if lab.Performance then return lab.Performance.measure(name,fn,...) end
  return fn(...)
 end
 local function start(mode)
- if legacyLoaded()~=false then stop("旧实验插件仍加载或状态未知；请先关闭旧实验插件并重载。") return end
+ if legacyLoaded()~=false then stop("旧版插件仍加载或状态未知；请先关闭旧版插件并重载。") return end
  local cell=uiUnitsForPixels(1)
  local originX=uiUnitsForPixels(20)
  local originY=uiUnitsForPixels(20)
@@ -146,7 +146,7 @@ local function start(mode)
  payload[2232]=255 -- 零基2231：奥冲诊断码缺省未知，由 Format10Arcane.write 覆盖
  payload[2233]=255 -- 零基2232：奥冲原生按钮数缺省未知，由 Format10Arcane.write 覆盖
  frame:SetScript("OnUpdate",function(_,dt)
-  if legacyLoaded()~=false then stop("检测到旧实验插件，已停止。") return end
+  if legacyLoaded()~=false then stop("检测到旧版插件，已停止。") return end
   elapsed=elapsed+dt; lifecycleTime=lifecycleTime+dt; if elapsed<0.05 then return end; elapsed=0
   local performance=lab.Performance; local frameStarted=performance and performance.frameStart()
   sequence=sequence+1
@@ -195,7 +195,7 @@ local function start(mode)
   paintBorder()
   if performance then performance.frameEnd(frameStarted,changed) end
  end)
- frame:Show(); print(mode==0 and "TEF Format 10：模拟帧已显示，不包含真实状态或输入。" or "TEF Format 10：公开状态观察帧已启动（Ctrl+左键启停、Ctrl+右键运行设置）；派发由桌面端运行模式决定。")
+ frame:Show(); print(mode==0 and "Tactic Echo Forever：模拟帧已显示，不包含真实状态或输入。" or "Tactic Echo Forever：公开状态观察帧已启动（Ctrl+左键启停、Ctrl+右键运行设置）；派发由桌面端运行模式决定。")
 end
 SLASH_TEFFORMAT10PROBE1="/tef10probe"
 SlashCmdList.TEFFORMAT10PROBE=function(message)
@@ -206,15 +206,15 @@ SlashCmdList.TEFFORMAT10PROBE=function(message)
  elseif message=="cdmui" and lab.ObservationPanel then lab.ObservationPanel.open("cdm")
  elseif message:match("^cdm%s") and lab.Format10CDM then lab.Format10CDM.command(message:match("^cdm%s+(.+)$") or "")
  elseif message=="aura retry" and lab.Format10Aura then
-  lab.Format10Aura.retry(); print("TEF Format 10：原生光环配置已重置；下个采集周期会在脱战时重试。")
+  lab.Format10Aura.retry(); print("Tactic Echo Forever：原生光环配置已重置；下个采集周期会在脱战时重试。")
  elseif message=="spellbook status" and lab.SpellbookCatalog then
   local status=lab.SpellbookCatalog.snapshot()
-  print("TEF Format 10：法术书 "..tostring(status.status).." · 职业 "..tostring(status.class or "未知").." · 条目 "..tostring(status.count).." · "..tostring(status.reason))
+  print("Tactic Echo Forever：法术书 "..tostring(status.status).." · 职业 "..tostring(status.class or "未知").." · 条目 "..tostring(status.count).." · "..tostring(status.reason))
  elseif message:match("^perf%s") and lab.Performance then
   lab.Performance.command(message:match("^perf%s+(.+)$") or "")
  elseif message:match("^aura%s") and lab.Format10CDM then lab.Format10CDM.auraCommand(message:match("^aura%s+(.+)$") or "")
  elseif message:match("^control%s") and lab.RuntimeControls then lab.RuntimeControls.command(message:match("^control%s+(.+)$") or "")
- else print("TEF Format 10：AP 条 Ctrl+左键启停、Ctrl+右键运行设置。命令：/tef10probe start、live、stop、settings、obsui、cdmui、runtime（运行设置）、cdm list、aura list、aura retry、spellbook status、perf start|stop|status 或 control status。") end
+ else print("Tactic Echo Forever：AP 条 Ctrl+左键启停、Ctrl+右键运行设置。命令：/tef10probe start、live、stop、settings、obsui、cdmui、runtime（运行设置）、cdm list、aura list、aura retry、spellbook status、perf start|stop|status 或 control status。") end
 end
 frame:RegisterEvent("PLAYER_LOGIN")
 for _,event in ipairs({"PLAYER_TARGET_CHANGED","PLAYER_LEAVING_WORLD","PLAYER_ENTERING_WORLD","PLAYER_REGEN_ENABLED","UNIT_SPELLCAST_SENT","UNIT_SPELLCAST_START","UNIT_SPELLCAST_STOP","UNIT_SPELLCAST_SUCCEEDED","UNIT_SPELLCAST_FAILED","UNIT_SPELLCAST_FAILED_QUIET","UNIT_SPELLCAST_INTERRUPTED","UNIT_SPELLCAST_CHANNEL_START","UNIT_SPELLCAST_CHANNEL_STOP","UNIT_SPELLCAST_INTERRUPTIBLE","UNIT_SPELLCAST_NOT_INTERRUPTIBLE","ACTIONBAR_SLOT_CHANGED","ACTIONBAR_PAGE_CHANGED","SPELLS_CHANGED","UPDATE_BINDINGS","UPDATE_OVERRIDE_ACTIONBAR","UPDATE_BONUS_ACTIONBAR","UPDATE_SHAPESHIFT_FORM","UPDATE_MACROS","PLAYER_EQUIPMENT_CHANGED","BAG_UPDATE_DELAYED","ITEM_DATA_LOAD_RESULT","GET_ITEM_INFO_RECEIVED"}) do pcall(frame.RegisterEvent,frame,event) end

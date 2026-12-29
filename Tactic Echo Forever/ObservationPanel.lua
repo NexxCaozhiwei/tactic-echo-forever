@@ -322,7 +322,7 @@ local function refreshWorkspacePage(force)
   local alive,moving=stateBoolean(values,3),stateBoolean(values,5)
   local combat,targetExists=stateBoolean(values,4),stateBoolean(values,6)
   local hostile,targetAlive,casting=stateBoolean(values,7),stateBoolean(values,8),stateCast(values)
-  lines={"Format 10 设置工作台 · 公开状态只读实验",""}
+  lines={"Tactic Echo Forever · 观察配置工作台",""}
   for _,row in ipairs(statusRows({
    {"公开","实时职业",current or "未知"},
    {qv(stateLevel(values)),"等级",stateLevel(values)},
@@ -842,7 +842,7 @@ local function build()
   pcall(f.SetBackdropBorderColor,f,unpack(UI.border))
  end
  f:SetScript("OnDragStart",f.StartMoving); f:SetScript("OnDragStop",f.StopMovingOrSizing)
-  f.TitleText:SetText("TEF Next · 战术工作区")
+  f.TitleText:SetText("Tactic Echo Forever · 战术工作区")
  codec.setFontSize(f.TitleText,FONT.section)
  -- 冷白蓝标题：原版暴雪金黄 + 阴影破坏冷蓝主题，且阴影在深底上显"重影"。
  if type(f.TitleText.SetTextColor)=="function" then pcall(f.TitleText.SetTextColor,f.TitleText,unpack(UI.text)) end
@@ -853,7 +853,7 @@ local function build()
  if f.CloseButton then f.CloseButton:SetScript("OnClick",close) end
   -- 单行说明保留完整口径（含「光环／CDM 各最多 16 槽」），宽度限定在 360px
   -- 以内，与右侧主操作组（x>=404）水平分离，互不遮罩。
-  makeLabel(f,"Format 10 · 光环／CDM 各最多 16 槽 · 状态只读",24,-46,360,FONT.hint)
+  makeLabel(f,"Tactic Echo Forever · 光环／CDM 各最多 16 槽 · 状态只读",24,-46,360,FONT.hint)
  -- 右上主操作对齐原版 Studio：开启/撤销运行意图复用 RuntimeControls 现有门禁接口；
  -- 保存当前角色复用本面板 save()（含冲突校验）。不新增任何派发或写盘路径。
  local function toggleIntentFromPanel()

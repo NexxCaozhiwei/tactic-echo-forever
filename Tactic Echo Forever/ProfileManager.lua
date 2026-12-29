@@ -11,7 +11,7 @@ end
 function P.read(db,class)
  class=lab.ObservationValidator.class(class); if not class then return nil,"职业无效" end
  local ok,result,reason=pcall(function()
-  local root,valid=inspect(db); if not valid or not root then return nil,"实验配置不可用" end
+  local root,valid=inspect(db); if not valid or not root then return nil,"角色配置不可用" end
   local profiles,good=inspect(root.observationProfiles); if not good then return nil,"职业目录不可读取" end
   if not profiles then return lab.ObservationValidator.profile(lab.Config.defaultProfile(class)) end
   local raw,known=inspect(profiles[class]); if not known then return nil,"职业配置不可读取" end
@@ -25,7 +25,7 @@ function P.write(db,class,profile)
  class=lab.ObservationValidator.class(class); if not class then return false,"职业无效" end
  local clean,why=lab.ObservationValidator.profile(profile); if not clean then return false,why end
  local ok,result,reason=pcall(function()
-  local root,valid=inspect(db); if not valid or not root then return false,"实验配置不可用" end
+  local root,valid=inspect(db); if not valid or not root then return false,"角色配置不可用" end
   local profiles,known=inspect(root.observationProfiles); if not known then return false,"职业目录不可写入" end
   if not profiles then profiles={}; root.observationProfiles=profiles end
   profiles[class]=clean

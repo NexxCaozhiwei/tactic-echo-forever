@@ -63,45 +63,45 @@ local function class()
 end
 function M.command(text)
  local args={}; for part in text:gmatch("%S+") do args[#args+1]=part end
- local cls=class(); if not cls then print("TEF Format 10：职业未知，无法读取观察配置。") return end
+ local cls=class(); if not cls then print("Tactic Echo Forever：职业未知，无法读取观察配置。") return end
  local profile,why=lab.CharacterProfile.read(TEF10DB,cls)
- if not profile then print("TEF Format 10：观察配置不可读取："..tostring(why)); return end
+ if not profile then print("Tactic Echo Forever：观察配置不可读取："..tostring(why)); return end
  if args[1]=="list" then
-  print("TEF Format 10：当前角色 CDM 观察槽 "..#profile.cdm.."/16")
+  print("Tactic Echo Forever：当前角色 CDM 观察槽 "..#profile.cdm.."/16")
   for i,row in ipairs(profile.cdm) do print(i,"分类",row.category,"冷却ID",row.cooldownID,"技能ID",row.spellID or "未知",row.enabled and "启用" or "停用") end
   return
  elseif args[1]=="add" then
-  if #profile.cdm>=16 then print("TEF Format 10：CDM 槽已满。") return end
+  if #profile.cdm>=16 then print("Tactic Echo Forever：CDM 槽已满。") return end
   local category,id,spell=tonumber(args[2]),tonumber(args[3]),args[4] and tonumber(args[4]) or nil
   if not category or not id or (args[4] and not spell) then print("格式：/tef10probe cdm add 分类0-3 冷却ID [技能ID]") return end
   profile.cdm[#profile.cdm+1]={category=category,cooldownID=id,spellID=spell,enabled=true,priority=50}
  elseif args[1]=="del" then
-  local index=tonumber(args[2]); if not index or index%1~=0 or index<1 or index>#profile.cdm then print("TEF Format 10：槽位无效。") return end
+  local index=tonumber(args[2]); if not index or index%1~=0 or index<1 or index>#profile.cdm then print("Tactic Echo Forever：槽位无效。") return end
   table.remove(profile.cdm,index)
  else print("格式：/tef10probe cdm list | add 分类0-3 冷却ID [技能ID] | del 序号") return end
  local ok,reason=lab.CharacterProfile.write(cls,profile)
- if ok then elapsed=1; print("TEF Format 10：当前角色 CDM 观察配置已保存。")
- else print("TEF Format 10：配置未保存："..tostring(reason)) end
+ if ok then elapsed=1; print("Tactic Echo Forever：当前角色 CDM 观察配置已保存。")
+ else print("Tactic Echo Forever：配置未保存："..tostring(reason)) end
 end
 function M.auraCommand(text)
  local args={}; for part in text:gmatch("%S+") do args[#args+1]=part end
- local cls=class(); if not cls then print("TEF Format 10：职业未知，无法读取光环配置。") return end
+ local cls=class(); if not cls then print("Tactic Echo Forever：职业未知，无法读取光环配置。") return end
  local profile,why=lab.CharacterProfile.read(TEF10DB,cls)
- if not profile then print("TEF Format 10：光环配置不可读取："..tostring(why)); return end
+ if not profile then print("Tactic Echo Forever：光环配置不可读取："..tostring(why)); return end
  if args[1]=="list" then
-  print("TEF Format 10：当前角色自身光环槽 "..#profile.aura.."/16")
+  print("Tactic Echo Forever：当前角色自身光环槽 "..#profile.aura.."/16")
   for i,row in ipairs(profile.aura) do print(i,"技能ID",row.spellID,row.filter or "未知",row.threshold or "存在",row.enabled and "启用" or "停用") end
   return
  elseif args[1]=="add" then
-  if #profile.aura>=16 then print("TEF Format 10：光环槽已满。") return end
+  if #profile.aura>=16 then print("Tactic Echo Forever：光环槽已满。") return end
   local spell=tonumber(args[2]); local filter=args[3]; local threshold=args[4] and tonumber(args[4]) or nil
   if not spell or (filter~="HELPFUL" and filter~="HARMFUL") or (args[4] and not threshold) then print("格式：/tef10probe aura add 技能ID HELPFUL|HARMFUL [层数]") return end
   profile.aura[#profile.aura+1]={spellID=spell,unit="player",filter=filter,mode=threshold and "threshold" or "presence",threshold=threshold,enabled=true,priority=50}
  elseif args[1]=="del" then
-  local index=tonumber(args[2]); if not index or index%1~=0 or index<1 or index>#profile.aura then print("TEF Format 10：光环槽位无效。") return end
+  local index=tonumber(args[2]); if not index or index%1~=0 or index<1 or index>#profile.aura then print("Tactic Echo Forever：光环槽位无效。") return end
   table.remove(profile.aura,index)
  else print("格式：/tef10probe aura list | add 技能ID HELPFUL|HARMFUL [层数] | del 序号") return end
  local ok,reason=lab.CharacterProfile.write(cls,profile)
- if ok then elapsed=1; print("TEF Format 10：角色光环配置已保存，容器将在脱战时更新。")
- else print("TEF Format 10：配置未保存："..tostring(reason)) end
+ if ok then elapsed=1; print("Tactic Echo Forever：角色光环配置已保存，容器将在脱战时更新。")
+ else print("Tactic Echo Forever：配置未保存："..tostring(reason)) end
 end

@@ -35,7 +35,7 @@ def test_probe_is_hidden_by_default_and_refuses_simultaneous_source():
     assert lua.globals().registered['UNIT_SPELLCAST_FAILED_QUIET'] is True
     lua.execute('SlashCmdList.TEFFORMAT10PROBE("start")')
     assert lua.globals().shown is False
-    assert '旧实验插件' in lua.globals().prints[1]
+    assert '旧版插件' in lua.globals().prints[1]
 
 def test_regen_enabled_is_registered_and_retries_deferred_native_aura_configuration():
     lua=lupa.LuaRuntime(unpack_returned_tuples=True)

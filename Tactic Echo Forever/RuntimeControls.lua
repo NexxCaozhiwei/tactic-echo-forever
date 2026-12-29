@@ -145,7 +145,7 @@ local function applyDefaultGate()
 end
 function M.initialize(db)
  db=codec.public(db,"table")
- if not db then return false,"实验保存配置不可用" end
+ if not db then return false,"保存配置不可用" end
  local raw=codec.public(db.dispatchControl,"table")
  M.state=M.clean(raw)
  M.db=db
@@ -402,7 +402,7 @@ function M.buildInline(parent)
  M.panelStatus=label(root,"",0,-4,700)
  M.panelDetails=label(root,"",0,-54,700)
  checkbox("允许 TEK 派发","permission",0,-80)
- checkbox("输出 Format 10 AP 信号","signal",280,-80)
+ checkbox("输出公开状态 AP 信号","signal",280,-80)
  checkbox("自动启动（自动模式）","autoStart",0,-108)
  button("切换运行模式",280,-108,132,function()
   local order={"auto","manual","stop","semi"}; local i=1
@@ -454,9 +454,9 @@ function M.buildInline(parent)
  M.refreshPanel(); return root
 end
 function M.openPanel()
- if not M.state then print("TEF Format 10：游戏端控制尚未初始化。"); return false end
+ if not M.state then print("Tactic Echo Forever：游戏端控制尚未初始化。"); return false end
  if lab.ObservationPanel and lab.ObservationPanel.open then return lab.ObservationPanel.open("controls") end
- print("TEF Format 10：运行设置页不可用。"); return false
+ print("Tactic Echo Forever：运行设置页不可用。"); return false
 end
 function M.refreshPanel(message)
  if M.state then
@@ -541,38 +541,38 @@ function M.describe()
 end
 function M.command(args)
  local action,key,value=tostring(args or ""):match("^(%S+)%s*(%S*)%s*(.-)%s*$")
- if action=="status" or action=="" then print("TEF Format 10："..M.describe()); return end
+ if action=="status" or action=="" then print("Tactic Echo Forever："..M.describe()); return end
  if action=="intent" and key=="toggle" then
-  local ok,reason=M.set("intent",not M.state.intent); print("TEF Format 10："..(ok and "运行意图已更新。" or reason)); return
+  local ok,reason=M.set("intent",not M.state.intent); print("Tactic Echo Forever："..(ok and "运行意图已更新。" or reason)); return
  end
  if action=="permission" or action=="signal" or action=="autostart" or action=="intent" then
-  if key=="on" then value=true elseif key=="off" then value=false else print("TEF Format 10：值应为 on 或 off。"); return end
+  if key=="on" then value=true elseif key=="off" then value=false else print("Tactic Echo Forever：值应为 on 或 off。"); return end
   if action=="autostart" then key="autoStart" else key=action end
-  local ok,reason=M.set(key,value); print("TEF Format 10："..(ok and "控制已保存。" or reason)); return
+  local ok,reason=M.set(key,value); print("Tactic Echo Forever："..(ok and "控制已保存。" or reason)); return
  end
  if action=="mode" then
-  local ok,reason=M.set("mode",key); print("TEF Format 10："..(ok and "运行模式已保存。" or reason)); return
+  local ok,reason=M.set("mode",key); print("Tactic Echo Forever："..(ok and "运行模式已保存。" or reason)); return
  end
  if action=="bind" and keyFields[key] then
-  local ok,reason=M.setKey(key,value); print("TEF Format 10："..(ok and reason or "快捷键未更改："..reason)); return
+  local ok,reason=M.setKey(key,value); print("Tactic Echo Forever："..(ok and reason or "快捷键未更改："..reason)); return
  end
  if action=="unbind" and keyFields[key] then
-  local ok,reason=M.setKey(key,""); print("TEF Format 10："..(ok and reason or "快捷键未更改："..reason)); return
+  local ok,reason=M.setKey(key,""); print("Tactic Echo Forever："..(ok and reason or "快捷键未更改："..reason)); return
  end
  if action=="semi" then
-  local ok,reason=M.setSemiKey(key); print("TEF Format 10："..(ok and reason or "半自动键未更改："..reason)); return
+  local ok,reason=M.setSemiKey(key); print("Tactic Echo Forever："..(ok and reason or "半自动键未更改："..reason)); return
  end
  if action=="gate" and key=="open" then
-  local ok,reason=M.openGate(); print("TEF Format 10："..(ok and M.openGateMessage() or reason)); return
+  local ok,reason=M.openGate(); print("Tactic Echo Forever："..(ok and M.openGateMessage() or reason)); return
  end
  if action=="gate" and key=="close" then
-  local ok,reason=M.closeGate(); print("TEF Format 10："..(ok and "派发门禁已关闭，运行意图保留。" or reason)); return
+  local ok,reason=M.closeGate(); print("Tactic Echo Forever："..(ok and "派发门禁已关闭，运行意图保留。" or reason)); return
  end
- print("TEF Format 10：control status|permission on/off|signal on/off|mode auto/manual/stop/semi|autostart on/off|intent on/off/toggle|gate open/close|bind intent/open/close 按键|unbind intent/open/close|semi 按键")
+ print("Tactic Echo Forever：control status|permission on/off|signal on/off|mode auto/manual/stop/semi|autostart on/off|intent on/off/toggle|gate open/close|bind intent/open/close 按键|unbind intent/open/close|semi 按键")
 end
 for _,pair in ipairs({{"TEF10_TOGGLE_INTENT","intent"},{"TEF10_OPEN_GATE","open"},{"TEF10_CLOSE_GATE","close"}}) do
- _G["BINDING_NAME_"..pair[1]]=pair[2]=="intent" and "TEF Next：切换派发意图" or pair[2]=="open" and "TEF Next：打开派发门禁" or "TEF Next：关闭派发门禁"
+ _G["BINDING_NAME_"..pair[1]]=pair[2]=="intent" and "Tactic Echo Forever：切换派发意图" or pair[2]=="open" and "Tactic Echo Forever：打开派发门禁" or "Tactic Echo Forever：关闭派发门禁"
 end
-_G.BINDING_HEADER_TEF_NEXT="TEF Next"
+_G.BINDING_HEADER_TEF_NEXT="Tactic Echo Forever"
 _G.TEF10_RuntimeControlHotkey=function(action,state) M.hotkey(action,state) end
 return M

@@ -199,7 +199,7 @@ class SoftwareSettingsDialog(QDialog):
         self.tabs.addTab(page, "HUD")
 
     def _build_about(self, runtime):
-        page, layout = self._page("关于", "Tactic Echo Console独立实验工作台。Format 10只读观察和实验派发保持与正式TEF、TEK及TEAP v3隔离。")
+        page, layout = self._page("关于", "Tactic Echo Console 正式版工作台。公开状态观察与受保护输入遵循项目运行契约。")
         text = QPlainTextEdit()
         text.setReadOnly(True)
         text.setPlainText(json.dumps({"组件": "Tactic Echo Console", "协议": "Format 10", "构建": runtime.get("构建", {}),

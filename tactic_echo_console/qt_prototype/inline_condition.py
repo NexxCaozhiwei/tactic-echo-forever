@@ -93,7 +93,7 @@ class InlineCondition(QWidget):
         self.source_note.setVisible(False); self.root.addWidget(self.source_note)
         if kind=='auraPresence':
             status,reason=kind_status(kind,mode,class_token)
-            self.source_note.setText('数据来源：TEFN NATIVE_VISUAL／OBSERVATION_ONLY；状态：%s。不填层数＝存在性；填最小／最大层数＝按同 ID 连续阈值 1..N 聚合的层数判断。%s' % (status,reason))
+            self.source_note.setText('数据来源：游戏内 NATIVE_VISUAL／OBSERVATION_ONLY；状态：%s。不填层数＝存在性；填最小／最大层数＝按同 ID 连续阈值 1..N 聚合的层数判断。%s' % (status,reason))
         elif kind in ('cdmBuff','cdmCooldown'):
             self._update_capability_message(kind)
         else:

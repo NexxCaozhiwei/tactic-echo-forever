@@ -173,7 +173,7 @@ function M.prepare()
   ready=false; failureReason=tostring(why)
   for i=1,16 do hideSlot(i) end
   if host then host:Hide() end
-  print("TEF Format 10：原生光环配置失败，状态保持未知；脱战后可重试。")
+  print("Tactic Echo Forever：原生光环配置失败，状态保持未知；脱战后可重试。")
  else
   ready=true; failureReason=nil; if host then host:Show() end
  end

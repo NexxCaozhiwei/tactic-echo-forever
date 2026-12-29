@@ -151,7 +151,7 @@ function A.build(catalog,cdm,spellbook,plan,config)
 end
 function A.export(db,catalog,cdm,spellbook,plan,config)
  local root=codec.public(db,"table")
- if not root then return false,"实验配置不可用" end
+ if not root then return false,"角色配置不可用" end
  local manifest=A.build(catalog,cdm,spellbook,plan,config)
  local ok=pcall(function() root.assetManifest=manifest end)
  if not ok then return false,"资源目录写入失败" end

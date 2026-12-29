@@ -199,20 +199,20 @@ class ConditionDialog(QDialog):
         if kind not in ('cdmBuff','cdmCooldown') or not hasattr(self,'dependency'): return
         text=self.identity.text().strip() if hasattr(self,'identity') else ''
         if not text:
-            self.dependency.setText('需要 TEFN 当前已启用的 CDM 观察项。没有唯一匹配项时，条件可保留，但预览会是 UNKNOWN。')
+            self.dependency.setText('需要游戏内当前已启用的 CDM 观察项。没有唯一匹配项时，条件可保留，但预览会是 UNKNOWN。')
             return
         try: sid=int(text)
         except ValueError:
-            self.dependency.setText('提示框 SpellID 尚未成为有效整数；需要 TEFN 当前已启用的精确观察项。'); return
+            self.dependency.setText('提示框 SpellID 尚未成为有效整数；需要游戏内当前已启用的精确观察项。'); return
         matches=cdm_identity_candidates(sid,self.cdm_entries,kind)
         if len(matches)==1:
             entry=matches[0]
-            self.dependency.setText('已找到唯一启用的 TEFN 观察项：%s／CDM 冷却 ID %s。' % (
+            self.dependency.setText('已找到唯一启用的游戏内观察项：%s／CDM 冷却 ID %s。' % (
                 CDM_CATEGORY_NAMES[entry['category']],entry['cooldownID']))
         elif matches:
-            self.dependency.setText('TEFN 当前存在多个相同提示框 SpellID 的观察项；必须在列表中选择唯一项，否则预览为 UNKNOWN。')
+            self.dependency.setText('游戏内当前存在多个相同提示框 SpellID 的观察项；必须在列表中选择唯一项，否则预览为 UNKNOWN。')
         else:
-            self.dependency.setText('未找到唯一启用的 TEFN CDM 观察项。配置前可保存，但该条件在 AP 中保持 UNKNOWN。')
+            self.dependency.setText('未找到唯一启用的游戏内 CDM 观察项。配置前可保存，但该条件在 AP 中保持 UNKNOWN。')
     def accept_checked(self):
         kind=self.kind.currentData()
         if kind is None: QMessageBox.warning(self,'条件无效','请选择条件类型。'); return
