@@ -3,6 +3,7 @@ local codec=lab.Format10Codec
 local V=codec.VISUAL
 -- 自身／目标可驱散二态原生视觉格：候选类型与染色下推给客户端 AuraContainer，
 -- Lua 不读取 Secret 光环值；输出来源固定为 NATIVE_VISUAL／OBSERVATION_ONLY。
+-- 自身格独立于目标：SetUnit("player") 不要求目标存在，目标格才需要目标代次。
 local M={}; lab.Format10Dispel=M
 -- 经典旧世（Interface 16001）友方可驱散技能与类型，已学状态由公开法术书校验。
 local SPELLS={
@@ -25,7 +26,8 @@ local REASONS={[0]="OK",[1]="UNCONFIGURED",[2]="CLASS_UNKNOWN",[3]="NO_DISPELL_S
  [4]="NO_CONTAINER",[5]="IN_COMBAT",[6]="CONFIG_FAILED",[7]="TARGET_INVALID"}
 local host,cell=nil,0
 local bases,buttons,containers={},{},{}
-local ready,attempted,reason,typeMask=false,false,1,0
+local slotReady,slotAttempted,slotReason={false,false},{false,false},{1,1}
+local typeMask=0
 local planRevision=nil
 local function public(value,kind)
  return codec.public(value,kind)
@@ -43,7 +45,7 @@ local function position(item,index)
 end
 local function paintBase(index)
  local base=bases[index]; if not base then return end
- local c=ready and V.unmatched or V.unknown
+ local c=slotReady[index] and V.unmatched or V.unknown
  base:SetColorTexture(c[1]/255,c[2]/255,c[3]/255,1)
 end
 local function paintOverlay(texture)
@@ -84,65 +86,76 @@ local function dispelTypes()
  if mask==0 then return nil,3 end
  return include,0
 end
-local function prepare()
- if ready or attempted or not host then return end
- if not outsideCombat() then reason=5; return end
- local include,why=dispelTypes()
- if not include then reason=why; return end
- local ok,err=pcall(function()
-  local load=C_AddOns and C_AddOns.LoadAddOn or LoadAddOn
-  if type(load)~="function" then error("NO_LOADER") end
-  local loaded,loadWhy=load("Blizzard_AuraContainer")
-  if not loaded and loadWhy~="ALREADY_LOADED" then error("NO_CONTAINER") end
+local function configure(slot,include)
+ local load=C_AddOns and C_AddOns.LoadAddOn or LoadAddOn
+ if type(load)~="function" then error("NO_LOADER") end
+ local loaded,loadWhy=load("Blizzard_AuraContainer")
+ if not loaded and loadWhy~="ALREADY_LOADED" then error("NO_CONTAINER") end
+ if slot.unit=="target" then
   local targetExists=public(UnitExists("target"),"boolean")
   if targetExists~=true then error("TARGET_INVALID") end
-  for i,slot in ipairs(SLOTS) do
-   local container=CreateFrame("AuraContainer",nil,host,"CustomAuraContainerTemplate")
-   containers[i]=container
-   container:SetAllPoints(host); container:SetUnit(slot.unit)
-   local key="tef10_dispel_"..i
-   container:AddAuraSlot(key,"HARMFUL",{
-    candidateFilters={includeDispelTypes=include},
-    sortMethod=AuraContainerSortMethod.ExpirationOnly,
-    sortDirection=AuraContainerSortDirection.Reverse,
-    initializeFrame=function(button)
-     buttons[i]=button; button:EnableMouse(false); position(button,i)
-     local icon=button:GetIcon(); if icon then icon:Hide() end
-     local texture=button:CreateTexture(nil,"OVERLAY"); texture:SetAllPoints(button)
-     paintOverlay(texture)
-    end,
-   })
-   if not buttons[i] then error("NO_BUTTON") end
-   if type(container.SetAuraSlotEnabled)~="function" or type(container.UpdateAllAuras)~="function" then error("NO_SLOT") end
-   if not pcall(container.SetAuraSlotEnabled,container,key,true) then error("SLOT_FAILED") end
-   container:SetEnabled(true); container:Show(); container:UpdateAllAuras()
-  end
- end)
- if ok then
-  attempted=true; ready=true; reason=0; typeMask=0
-  for name in pairs(include) do typeMask=typeMask+(TYPE_MASK[name] or 0) end
-  for i=1,#SLOTS do paintBase(i) end
-  host:Show()
- else
-  ready=false
-  local text=tostring(err)
-  reason=text:find("NO_LOADER",1,true) and 4
-   or text:find("NO_CONTAINER",1,true) and 4
-   or text:find("TARGET_INVALID",1,true) and 7 or 6
-  if reason~=7 then attempted=true end
-  typeMask=0
-  for i=1,#SLOTS do hideSlot(i) end
-  if host then host:Hide() end
-  print("Tactic Echo Forever：可驱散原生观察配置失败，状态保持未知；脱战且有目标后可重试。")
  end
+ local i=slot.index
+ local container=CreateFrame("AuraContainer",nil,host,"CustomAuraContainerTemplate")
+ containers[i]=container
+ container:SetAllPoints(host); container:SetUnit(slot.unit)
+ local key="tef10_dispel_"..i
+ container:AddAuraSlot(key,"HARMFUL",{
+  candidateFilters={includeDispelTypes=include},
+  sortMethod=AuraContainerSortMethod.ExpirationOnly,
+  sortDirection=AuraContainerSortDirection.Reverse,
+  initializeFrame=function(button)
+   buttons[i]=button; button:EnableMouse(false); position(button,i)
+   local icon=button:GetIcon(); if icon then icon:Hide() end
+   local texture=button:CreateTexture(nil,"OVERLAY"); texture:SetAllPoints(button)
+   paintOverlay(texture)
+  end,
+ })
+ if not buttons[i] then error("NO_BUTTON") end
+ if type(container.SetAuraSlotEnabled)~="function" or type(container.UpdateAllAuras)~="function" then error("NO_SLOT") end
+ if not pcall(container.SetAuraSlotEnabled,container,key,true) then error("SLOT_FAILED") end
+ container:SetEnabled(true); container:Show(); container:UpdateAllAuras()
+end
+local function prepare()
+ if not host then return end
+ if not outsideCombat() then
+  for i=1,#SLOTS do if not slotReady[i] then slotReason[i]=5 end end
+  return
+ end
+ local include,why=dispelTypes()
+ if not include then
+  for i=1,#SLOTS do if not slotReady[i] then slotReason[i]=why end end
+  return
+ end
+ typeMask=0
+ for name in pairs(include) do typeMask=typeMask+(TYPE_MASK[name] or 0) end
+ for i,slot in ipairs(SLOTS) do
+  if not slotReady[i] and not slotAttempted[i] then
+   slotAttempted[i]=true
+   local ok,err=pcall(configure,slot,include)
+   if ok then
+    slotReady[i]=true; slotReason[i]=0; paintBase(i); bases[i]:Show()
+   else
+    slotReady[i]=false
+    local text=tostring(err)
+    slotReason[i]=text:find("NO_LOADER",1,true) and 4
+     or text:find("NO_CONTAINER",1,true) and 4
+     or text:find("TARGET_INVALID",1,true) and 7 or 6
+    if slotReason[i]==7 then slotAttempted[i]=false end
+    hideSlot(i)
+    print("Tactic Echo Forever："..slot.unit.." 可驱散原生观察配置失败，状态保持未知；脱战条件满足后可重试。")
+   end
+  end
+ end
+ if slotReady[1] or slotReady[2] then host:Show() else host:Hide() end
 end
 local function synchronize()
  if not lab.ActiveObservationPlan then return end
  local revision=lab.ActiveObservationPlan.revision
  if planRevision==revision then return end
  planRevision=revision
- ready=false; attempted=false; reason=1; typeMask=0
- for i=1,#SLOTS do hideSlot(i) end
+ for i=1,#SLOTS do slotReady[i]=false; slotAttempted[i]=false; slotReason[i]=1; hideSlot(i) end
+ typeMask=0
  if host then host:Hide() end
 end
 function M.layout(parent,size,live)
@@ -152,20 +165,21 @@ function M.layout(parent,size,live)
  end
  cell=size
  for i=1,#SLOTS do position(bases[i],i); if buttons[i] then position(buttons[i],i) end end
- if live and ready then host:Show() else host:Hide() end
+ if live and (slotReady[1] or slotReady[2]) then host:Show() else host:Hide() end
 end
 function M.retry()
- attempted=false; ready=false; reason=1; typeMask=0
- for i=1,#SLOTS do hideSlot(i) end
+ for i=1,#SLOTS do slotReady[i]=false; slotAttempted[i]=false; slotReason[i]=1; hideSlot(i) end
+ typeMask=0
  if host then host:Hide() end
 end
 function M.snapshot()
- return {ready=ready,reason=REASONS[reason] or "UNKNOWN",typeMask=typeMask,
-         slots=#SLOTS,source="NATIVE_VISUAL",quality="OBSERVATION_ONLY"}
+ return {ready=slotReady[1],reason=REASONS[slotReason[1]] or "UNKNOWN",
+         targetReady=slotReady[2],targetReason=REASONS[slotReason[2]] or "UNKNOWN",
+         typeMask=typeMask,slots=#SLOTS,source="NATIVE_VISUAL",quality="OBSERVATION_ONLY"}
 end
 function M.write(payload)
  synchronize()
- if not ready then prepare() end
+ if not slotReady[1] or not slotReady[2] then prepare() end
  local targetGeneration=0
  if payload[1991]==236 then
   targetGeneration=(payload[1992] or 0)*16777216+(payload[1993] or 0)*65536+(payload[1994] or 0)*256+(payload[1995] or 0)
@@ -174,10 +188,10 @@ function M.write(payload)
   local base=slot.base
   for j=1,15 do payload[base+j]=0 end
   payload[base+1]=slot.mark
-  payload[base+2]=ready and 1 or 0
-  payload[base+3]=ready and 1 or 0
+  payload[base+2]=slotReady[i] and 1 or 0
+  payload[base+3]=slotReady[i] and 1 or 0
   payload[base+4]=1+(slot.unit=="target" and 1 or 0)+4
-  payload[base+5]=reason
+  payload[base+5]=slotReason[i]
   payload[base+6]=math.floor(typeMask/65536)%256
   payload[base+7]=math.floor(typeMask/256)%256
   payload[base+8]=typeMask%256

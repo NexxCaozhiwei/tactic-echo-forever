@@ -181,11 +181,30 @@ def test_dispel_retries_when_target_appears_out_of_combat():
     ensure_codec(lua)
     lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)', source.read_text(encoding='utf-8'))
     lua.execute('lab.Format10Dispel.layout(object(),3,true); payload={}; lab.Format10Dispel.write(payload)')
-    assert lua.globals().lab.Format10Dispel.snapshot()['reason'] == 'TARGET_INVALID'
-    lua.execute('target_exists=true; payload={}; lab.Format10Dispel.write(payload)')
+    p = lua.globals().payload
     snap = lua.globals().lab.Format10Dispel.snapshot()
-    assert snap['reason'] == 'OK' and snap['ready'] is True
+    assert snap['ready'] is True and snap['reason'] == 'OK'
+    assert snap['targetReason'] == 'TARGET_INVALID'
+    assert [p[i] for i in range(1793, 1801)] == [217, 1, 1, 5, 0, 0, 0, 25]
+    assert [p[i] for i in range(2241, 2249)] == [218, 0, 0, 6, 7, 0, 0, 25]
+    assert lua.eval("table.concat(units, ',')") == 'player'
+    data = bytearray(int(p[i + 1] or 0) for i in range(CELLS))
+    data[18:28] = bytes((8, 60, 1, 0, 0, 0, 255, 255, 0, 161))
+    data[28] = 1
+    observer = Format10Observer()
+    for sequence in (1, 2, 3, 4):
+        _, _, fields = observer.read(
+            lua_codec_image(lua, data, 1, sequence, 1, visual={1807: tuple(VISUAL['matched'])},
+                            gamma=GAMMAS[0], size=1), 1, 1 + sequence * 0.1)
+    assert [(r['unit'], r['value'], r['reason']) for r in fields['可驱散观察']] == [
+        ('self', True, 'OK'), ('target', None, 'TARGET_INVALID'),
+    ]
+    lua.execute('target_exists=true; payload={}; lab.Format10Dispel.write(payload)')
+    p = lua.globals().payload
+    snap = lua.globals().lab.Format10Dispel.snapshot()
+    assert snap['reason'] == 'OK' and snap['targetReason'] == 'OK'
+    assert [p[i] for i in range(2241, 2249)] == [218, 1, 1, 6, 0, 0, 0, 25]
     assert lua.eval("table.concat(units, ',')") == 'player,target'
     lua.execute('combat=true; payload={}; lab.Format10Dispel.write(payload)')
-    assert lua.globals().lab.Format10Dispel.snapshot()['reason'] == 'OK'
+    assert lua.globals().lab.Format10Dispel.snapshot()['targetReason'] == 'OK'
     assert lua.eval('#units') == 2
