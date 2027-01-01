@@ -103,3 +103,30 @@ def test_lifecycle_diagnostics_do_not_become_gate_or_takeover():
         assert forbidden not in method
     capabilities = (tek / 'condition_capabilities.py').read_text(encoding='utf-8')
     assert 'interpret_observation' not in capabilities
+
+
+def test_dispel_observation_has_single_authority_and_read_only_consumers():
+    """契约6：可驱散观察由游戏端写入、桌面只读解码；来源与入口边界不得扩大。"""
+    ownership = (root / 'docs' / 'audits' / '2026-12-10' / 'STATE_OWNERSHIP.md').read_text(encoding='utf-8')
+    assert '可驱散观察（自身／目标二态）' in ownership
+    assert '游戏端 `Format10Dispel` 唯一写入原生视觉格' in ownership
+
+    dispel = (root / 'Tactic Echo Forever' / 'Format10Dispel.lua').read_text(encoding='utf-8')
+    assert 'unit="player"' in dispel and 'unit="target"' in dispel
+    assert 'container:SetUnit(slot.unit)' in dispel
+    assert 'includeDispelTypes' in dispel and 'NATIVE_VISUAL' in dispel
+    assert "source='PUBLIC'" not in dispel
+
+    from condition_capabilities import CONDITION_CAPABILITIES, observation_source_allowed
+    assert observation_source_allowed('selfDispellable', 'NATIVE_VISUAL', 'maintenance')
+    assert observation_source_allowed('selfDispellable', 'NATIVE_VISUAL', 'priority')
+    assert observation_source_allowed('targetDispellable', 'NATIVE_VISUAL', 'priority')
+    assert not observation_source_allowed('targetDispellable', 'NATIVE_VISUAL', 'maintenance')
+    assert not observation_source_allowed('selfDispellable', 'PUBLIC', 'maintenance')
+    assert CONDITION_CAPABILITIES['targetDispellable']['source_modes']['NATIVE_VISUAL'] == (
+        'public', 'priority', 'list'
+    )
+
+    for name in ('maintenance_preview.py', 'strategy_preview.py'):
+        src = (tek / name).read_text(encoding='utf-8')
+        assert "fields['可驱散观察']=" not in src

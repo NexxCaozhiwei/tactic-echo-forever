@@ -791,8 +791,9 @@ def test_condition_picker_search_groups_cover_every_supported_condition():
     # 下拉分组含职业专属条件，因此按潜行者核对全集；法师不可新建连击点。
     assert set(creatable_kinds('priority','ROGUE'))=={kind for kinds in GROUPS.values() for kind in kinds}
     assert 'comboPoints' not in creatable_kinds('priority','MAGE')
-    # 2026-12-09 为 12 种；2026-12-25 新增 8 种档位／施法条件、4 种目标详情条件与已接入的连击点，共 25 种。
-    assert len({kind for kinds in GROUPS.values() for kind in kinds})==25
+    # 2026-12-09 为 12 种；2026-12-25 新增 8 种档位／施法条件、4 种目标详情条件与已接入的连击点，共 25 种；
+    # 2027-01-01 新增自身／目标可驱散二态条件，共 27 种。
+    assert len({kind for kinds in GROUPS.values() for kind in kinds})==27
     assert 'internalCooldown' in KINDS  # 由技能属性设置，不作为普通条件新建
     dialog=ConditionDialog(None)
     assert dialog.kind.isEditable()

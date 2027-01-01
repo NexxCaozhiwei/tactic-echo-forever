@@ -7,6 +7,7 @@ for i=0,95 do for j=4,7 do visual[160+8*i+j]=true end end
 for i=0,31 do visual[960+16*i+15]=true end
 for i=1600,1689 do visual[i]=true end
 for i=1760,1791 do visual[i]=true end
+visual[1807]=true -- 自身可驱散二态视觉格
 for i=0,15 do visual[2240+16*i+15]=true end
 M.visual=visual
 -- 与 tek_lab/format10_palette.py 共用同一套 RGB 定义，跨语言测试逐项比对。

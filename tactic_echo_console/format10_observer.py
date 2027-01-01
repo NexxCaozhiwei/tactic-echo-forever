@@ -12,6 +12,8 @@ _ARCANE_DIAG={0:'OK',1:'NO_HOST',2:'PREPARE_NO_LOADER',3:'PREPARE_NO_CONTAINER',
               8:'NO_400573',9:'UNKNOWN_APPLICATIONS',10:'WAIT_RETRY',11:'SETVALUE_FAILED',
               12:'NO_AURA_CACHE',13:'FORBIDDEN_AURA_CACHE',14:'CACHE_NOT_ACCESSIBLE',15:'OTHER',
               16:'PUB_NIL',17:'PUB_ERR',18:'PUB_APPLICATIONS_UNKNOWN',19:'PUB_SETVALUE_FAILED'}
+_DISPEL_REASONS={0:'OK',1:'UNCONFIGURED',2:'CLASS_UNKNOWN',3:'NO_DISPELL_SPELL',
+                 4:'NO_CONTAINER',5:'IN_COMBAT',6:'CONFIG_FAILED',7:'TARGET_INVALID'}
 
 def visual_state(pixel):
     matches={name for name in ('matched','unmatched') for gamma in GAMMAS
@@ -421,6 +423,31 @@ class Format10Observer:
                          '质量':'OBSERVATION_ONLY' if all(type(v) is bool for v in arcane_bits) else 'UNKNOWN',
                          '诊断码':p[2231],
                          '诊断':_ARCANE_DIAG.get(p[2231])}
+        # 自身／目标可驱散二态原生视觉格：零基 1792/2240 为数据格，1807/2255 为视觉格。
+        dispel=[]
+        for unit,offset,mark,flags in (('self',1792,217,5),('target',2240,218,6)):
+            if p[offset]!=mark: continue
+            enabled=p[offset+1]; status=p[offset+2]; actual_flags=p[offset+3]; why=p[offset+4]
+            if enabled not in (0,1) or status not in (0,1) or actual_flags!=flags or why not in range(8):
+                self.reset(); return 'INVALID',description+' · 可驱散槽字段无效',None
+            if (why==0 and (enabled!=1 or status!=1)) or (why!=0 and (enabled!=0 or status!=0)):
+                self.reset(); return 'INVALID',description+' · 可驱散槽状态与原因冲突',None
+            value=None; reason=''
+            if enabled==1 and why==0:
+                gen=int.from_bytes(p[offset+8:offset+12],'big')
+                same_target=True
+                if unit=='target' and p[1990]==236:
+                    same_target=gen==int.from_bytes(p[1991:1995],'big')
+                if not same_target: reason='目标代次变化'
+                else: value=self._stable_native(('dispel',unit),visual_state(visual[offset+15]),
+                                                frame.sequence,seen_native)
+            dispel.append({'unit':unit,'value':value,'source':'NATIVE_VISUAL',
+                           'quality':'OBSERVATION_ONLY' if value is not None else 'UNKNOWN',
+                           'reason':reason or _DISPEL_REASONS.get(why,'未知'),
+                           'typeMask':int.from_bytes(p[offset+5:offset+8],'big'),
+                           'targetGeneration':int.from_bytes(p[offset+8:offset+12],'big'),
+                           'observed_at':now})
+        fields['可驱散观察']=dispel
         if p[1920] in (213,214):
             event_version=1 if p[1920]==213 else 2
             sequence=int.from_bytes(p[1921:1925],'big'); count=p[1925]

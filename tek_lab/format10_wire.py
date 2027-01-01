@@ -8,7 +8,7 @@ CHECKSUM = range(156,160)
 VISUAL_INDICES = frozenset(
     [160+8*i+j for i in range(96) for j in range(4,8)]
     + [960+16*i+15 for i in range(32)]
-    + list(range(1600,1690)) + list(range(1760,1792))
+    + list(range(1600,1690)) + list(range(1760,1792)) + [1807]
     + [2240+16*i+15 for i in range(16)]
 )
 PUBLIC_INDICES=tuple(i for i in range(CELLS) if i not in VISUAL_INDICES and i not in CHECKSUM)

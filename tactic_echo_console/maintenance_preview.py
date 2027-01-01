@@ -134,6 +134,28 @@ def aura_stack_state(observations,now):
                      'filter':next(iter(filters))}
     return result
 
+def dispel_state(observations, now):
+    """保留自身／目标可驱散二态原生视觉观察；来源与质量原样保留。"""
+    result={}
+    if not isinstance(observations,(list,tuple)) or type(now) not in (int,float) or not math.isfinite(now): return result
+    for item in observations:
+        if not isinstance(item,dict): continue
+        unit=item.get('unit')
+        if unit not in ('self','target') or unit in result: continue
+        value=item.get('value'); stamp=item.get('observed_at')
+        source=item.get('source'); quality=item.get('quality'); why=item.get('reason')
+        reason=''
+        if source!='NATIVE_VISUAL' or quality!='OBSERVATION_ONLY' or type(value) is not bool:
+            value=None; reason='可驱散视觉状态未知：'+str(why or '颜色不可确认')
+        elif type(stamp) not in (int,float) or not math.isfinite(stamp) or now<stamp or now-stamp>0.5:
+            value=None; reason='可驱散视觉观察已过期'
+        elif why not in ('OK',''):
+            value=None; reason='可驱散观察无效：'+str(why)
+        result[unit]={'value':value,'source':source if source in ('NATIVE_VISUAL','UNKNOWN') else 'UNKNOWN',
+                      'quality':quality if quality in ('OBSERVATION_ONLY','UNKNOWN') else 'UNKNOWN',
+                      'observed_at':stamp,'reason':reason}
+    return result
+
 def _bool(value):
     return value if type(value) is bool else None
 
@@ -285,6 +307,23 @@ def condition(c, row, state):
         expected=c.get('value')
         if type(expected) is not bool: return None,'光环条件值无效'
         return value==expected,'光环来源 NATIVE_VISUAL'
+    elif kind in ('selfDispellable','targetDispellable'):
+        unit='self' if kind=='selfDispellable' else 'target'
+        if state.get('allow_native_dispel') is not True:
+            return None,'可驱散来源 NATIVE_VISUAL／OBSERVATION_ONLY；当前模式未授权'
+        if mode=='maintenance' and unit=='target':
+            return None,'目标可驱散观察不进入增益维护入口'
+        record=state.get('dispel_observation',{}).get(unit)
+        if not isinstance(record,dict):
+            return None,'可驱散观察未知：缺少对应原生视觉格'
+        if record.get('source')!='NATIVE_VISUAL' or record.get('quality')!='OBSERVATION_ONLY':
+            return None,'可驱散观察未知：来源或质量不符合要求'
+        value=_bool(record.get('value'))
+        if value is None:
+            return None,'可驱散观察未知：'+str(record.get('reason') or '颜色不可确认')
+        expected=c.get('value')
+        if type(expected) is not bool: return None,'可驱散条件值无效'
+        return value==expected,'可驱散来源 NATIVE_VISUAL'
     elif kind=='targetType':
         target=state.get('target_type')
         if target is None or target is False: return None,'公开状态未知：targetType'
@@ -524,7 +563,7 @@ def evaluate_row(row,state):
             if reason: reasons.append(reason)
         group_result=_and(results) if results else (strategy['mode']=='use')
         (use if strategy['mode']=='use' else skip).append(group_result)
-    source_reasons={reason for reason in reasons if reason.startswith(('CDM 来源 ','光环来源 ','档位来源 ','施法来源 ','连击点来源 '))}
+    source_reasons={reason for reason in reasons if reason.startswith(('CDM 来源 ','光环来源 ','档位来源 ','施法来源 ','连击点来源 ','可驱散来源 '))}
     source_detail='；'.join(sorted(source_reasons))
     notes=[]
     if source_detail: notes.append(source_detail)
@@ -535,7 +574,7 @@ def evaluate_row(row,state):
     # 使用策略组间为 OR（组内仍为 AND）：任一组确定满足即通过，
     # 全部确定为 False 才拒绝，存在 UNKNOWN 且无 True 时保持未知。
     unknown_reason=next((reason for reason in reasons
-                         if not reason.startswith(('CDM 来源 ','光环来源 ','档位来源 ','施法来源 ','连击点来源 '))),'策略状态未知')
+                         if not reason.startswith(('CDM 来源 ','光环来源 ','档位来源 ','施法来源 ','连击点来源 ','可驱散来源 '))),'策略状态未知')
     if True in skip: return False,'跳过策略满足'+suffix
     if None in skip: return None,unknown_reason+suffix
     if not use or _or(use) is True: return True,'策略满足；仍需资格、优先级与运行门禁'+suffix

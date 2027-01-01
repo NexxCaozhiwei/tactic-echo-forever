@@ -24,6 +24,7 @@ ObservationManager.lua
 CharacterProfile.lua
 ActiveObservationPlan.lua
 Format10Aura.lua
+Format10Dispel.lua
 Format10Resources.lua
 Format10Casts.lua
 Format10Actions.lua

@@ -135,6 +135,7 @@ local function start(mode)
   t:ClearAllPoints(); t:SetPoint("TOPLEFT",frame,"TOPLEFT",(i%160)*cell,-math.floor(i/160)*cell); t:SetSize(cell,cell)
  end
  if lab.Format10Aura then lab.Format10Aura.layout(frame,cell,mode==1) end
+ if lab.Format10Dispel then lab.Format10Dispel.layout(frame,cell,mode==1) end
  if lab.Format10CDM then lab.Format10CDM.layout(frame,cell,mode==1) end
  if lab.Format10Resources then lab.Format10Resources.layout(frame,cell,mode==1) end
  if lab.Format10Casts then lab.Format10Casts.layout(frame,cell,mode==1) end
@@ -168,6 +169,7 @@ local function start(mode)
    if lab.Format10Arcane then measured("奥术状态观察帧",lab.Format10Arcane.update,0.05); measured("奥术诊断序列化",lab.Format10Arcane.write,payload) end
    if lab.Format10Names then measured("名称观察序列化",lab.Format10Names.write,payload) end
    if lab.Format10Events then measured("事件观察序列化",lab.Format10Events.write,payload) end
+   if lab.Format10Dispel then measured("可驱散观察序列化",lab.Format10Dispel.write,payload) end
    if lab.Format10Lifecycle then
     measured("停止宏与读条身份采集",lab.Format10Lifecycle.update,lifecycleTime)
     measured("停止宏与读条序列化",lab.Format10Lifecycle.write,payload)

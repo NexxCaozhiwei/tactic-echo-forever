@@ -1,6 +1,6 @@
 """Format 10 状态与能力表允许的原生视觉观察；策略预览不发送输入。"""
 import math
-from maintenance_preview import aura_presence_state, aura_stack_state, cdm_state, evaluate_row
+from maintenance_preview import aura_presence_state, aura_stack_state, cdm_state, dispel_state, evaluate_row
 from condition_capabilities import CLASS_TOKENS, observation_source_allowed
 from skill_eligibility import (metadata_target_profile, effect_relation,
                                player_only_effect_status, unit_range_eligibility)
@@ -480,8 +480,10 @@ def public_state(fields, now, *, mode='public', arcane_stack_hold=None, arcane_s
         'cdm_buff_reason': {}, 'cdm_cooldown_reason': {}, 'cdm_identity_reason': {},
         'aura_presence': aura_presence_state(aura_rows,now),
         'aura_stacks': aura_stacks,
+        'dispel_observation': dispel_state(fields.get('可驱散观察'),now),
         'allow_native_cdm': allow_native_cdm,
         'allow_native_aura': allow_native_aura,
+        'allow_native_dispel': observation_source_allowed('selfDispellable', 'NATIVE_VISUAL', mode),
         'evaluation_mode': mode,
         'class_token': CLASS_TOKENS.get(fields.get('职业')) if type(fields.get('职业')) is int else None,
         'target_generation': fields.get('目标代次') if type(fields.get('目标代次')) is int and 0 <= fields.get('目标代次') <= 0xffffffff else None,
