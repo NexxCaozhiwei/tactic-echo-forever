@@ -70,6 +70,9 @@ def test_non_auto_modes_never_drive_auto_start():
     (0, False, True, True, 'none'),
     (1, True, True, False, 'none'),
     (1, False, True, False, 'start'),
+    # 2027-01-01 调整：战斗未知不推断为脱战，增益维护按常规暂停／等待处理。
+    (None, True, True, False, 'pause'),
+    (None, False, True, False, 'none'),
 ])
 def test_auto_mode_maintenance_continues_and_starts_out_of_combat(combat, active, ready, paused, action):
     got, _ = dispatch_mode_auto_action('auto', combat, active, ready, paused, maintenance=True)

@@ -192,6 +192,11 @@ def test_maintenance_game_gate_allows_out_of_combat_without_intent_or_gate():
     # 战斗中仍按原游戏门禁判断。
     assert '等待进入战斗' in dispatch_game_gate(control, {'战斗': 1}, maintenance=True)
     assert '运行意图关闭' in dispatch_game_gate(control_off, {'战斗': 1}, maintenance=True)
+    # 2027-01-01 调整：战斗未知或缺失不推断为脱战，仍按常规意图与门禁复核。
+    unknown = {'战斗': None}
+    assert '运行意图关闭' in dispatch_game_gate(control_off, unknown, maintenance=True)
+    assert '等待进入战斗' in dispatch_game_gate(control, unknown, maintenance=True)
+    assert '等待进入战斗' in dispatch_game_gate(control, {}, maintenance=True)
 
 
 def test_pending_and_error_lock_never_block_readiness():

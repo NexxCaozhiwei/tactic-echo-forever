@@ -78,18 +78,20 @@ def dispatch_start_readiness(ctx: ReadinessContext):
     return True, ('APL 优先级方案' if kind == '优先级推荐' else '列表循环方案') + '：可启动'
 
 
-def dispatch_game_gate(control, fields, maintenance=False):
+def dispatch_game_gate(control, fields, maintenance=False, outside_combat_allowed=False):
     """返回游戏门禁文案；只读 fields，不改写任何本地意图。
 
     control 为 fields['游戏派发控制']，由编排层提取后传入。
-    maintenance=True 表示当前入口为增益维护：脱战时补增益／使用物品不依赖
-    游戏端自动模式的 intent／gate 状态，仍要求控制有效、许可与 AP 信号开启。
+    maintenance=True 或 outside_combat_allowed=True（APL 高级「脱战可用」）表示
+    公开战斗==0 时补增益／使用物品／脱战保护条目不依赖游戏端自动模式的 intent／gate
+    状态，仍要求控制有效、许可与 AP 信号开启；战斗未知不推断为脱战，仍按常规意图与门禁复核。
     """
     if not isinstance(control, dict) or control.get('quality') != 'VALID':
         return '未知：等待有效游戏控制状态'
     if control.get('permission') is not True: return '阻断：游戏派发许可关闭'
     if control.get('signal') is not True: return '阻断：AP 信号关闭'
-    out_of_combat_maintenance = maintenance and (not isinstance(fields, dict) or fields.get('战斗') != 1)
+    # 2027-01-01 调整：脱战判定只认可公开战斗==0；未知（含 fields 缺失）不推断为脱战。
+    out_of_combat_maintenance = (maintenance or outside_combat_allowed) and isinstance(fields, dict) and fields.get('战斗') == 0
     if not out_of_combat_maintenance:
         if control.get('intent') is not True: return '阻断：运行意图关闭'
     if control.get('mode') == 'stop': return '阻断：游戏处于停止模式'
@@ -97,7 +99,7 @@ def dispatch_game_gate(control, fields, maintenance=False):
     if not out_of_combat_maintenance and control.get('gate') != 1:
         return '阻断：等待进入战斗' if control.get('gate') == 2 else '阻断：游戏门禁关闭'
     if control.get('mode') == 'semi' and not control.get('semi_key'): return '阻断：半自动触发键未配置'
-    if (not maintenance and control.get('mode') == 'auto'
+    if (not (maintenance or outside_combat_allowed) and control.get('mode') == 'auto'
             and (not isinstance(fields, dict) or fields.get('战斗') != 1)):
         return '阻断：自动模式需要公开战斗状态'
     if out_of_combat_maintenance:
@@ -126,16 +128,18 @@ def dispatch_mode_gate(mode, semi_key=None):
     return True, MODE_LABELS.get(mode, mode) + '：本机模式放行'
 
 
-def dispatch_mode_auto_action(mode, combat, active, ready, paused, maintenance=False):
+def dispatch_mode_auto_action(mode, combat, active, ready, paused, maintenance=False, outside_combat_allowed=False):
     """自动模式的每帧动作：返回 (start / pause / none, 说明)。
 
     paused 表示本场战斗中用户手动暂停过；脱战即清除，下一场战斗重新自动启动。
-    maintenance=True 表示当前方案为增益与紧急：脱战不暂停、可在脱战时启动补增益。
+    maintenance=True 或 outside_combat_allowed=True（APL 高级「脱战可用」）表示
+    公开战斗==0 时不暂停、可启动；战斗未知不推断为脱战，按常规脱战暂停／等待处理。
     """
     if mode != 'auto':
         return 'none', ''
     if combat != 1:
-        if maintenance:
+        # 2027-01-01 调整：脱战分支只认可战斗明确为 0；未知保持常规处理。
+        if (maintenance or outside_combat_allowed) and combat == 0:
             if active:
                 return 'none', '自动模式：增益维护脱战继续'
             if paused:

@@ -416,6 +416,11 @@ def test_auto_mode_requires_combat_for_priority_but_maintenance_allows_out_of_co
     assert run.choose(fields,actions,10.2) is None and '意图' in run.reason
     fields['游戏派发控制'].update(intent=True)
     assert run.choose(fields,actions,10.2) is not None
+    # 2027-01-01 调整：战斗未知不推断为脱战；帧级校验对战斗∉{0,1} 即未知阻断，
+    # 脱战旁路（免意图／免门禁）不会在未知战斗下生效。
+    config,fields,actions=data(); fields['战斗']=None
+    run=SingleAttempt(); assert run.arm(config,'MAGE')
+    assert run.choose(fields,actions,10.2) is None and '未知' in run.reason
     # 普通 APL 自动模式脱战仍阻断，除非处于 HUD 15 秒拉怪窗口。
     _,fields,actions=data(); fields['动作目录']=actions
     fields['当前精确技能资格'][10157]=True

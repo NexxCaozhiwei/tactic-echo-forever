@@ -18,7 +18,7 @@ from skill_eligibility import unit_range_eligibility
 
 ALLOWED_FIELDS={'spellID','enabled','activity','behavior','distanceOp','cdmState','moving','cdmKind','experimentalEnemies','strategies','targetMode','name','matchIDs','kind'}
 ACTION_KINDS=('spell','macro','item')
-ALLOWED_BEHAVIOR={'emergency','after','trigger','preemptChannel','preempt','scope'}
+ALLOWED_BEHAVIOR={'emergency','after','trigger','preemptChannel','preempt','scope','outsideCombat'}
 def arcane_only_config(config):
     if not isinstance(config,dict): raise ValueError('法师增益配置未知')
     rows=sequence(config.get('rows'),16)
@@ -163,6 +163,21 @@ class SingleAttempt:
     def stop(self):
         self.phase='LOCKED' if self.attempted else 'STOPPED'; self.reason='已停止，等待精确回执' if self.attempted else '已停止'
     @staticmethod
+    def _row_outside_combat(row):
+        behavior=row.get('behavior') if isinstance(row,dict) else None
+        return isinstance(behavior,dict) and behavior.get('outsideCombat') is True
+
+    def _outside_combat_row_allowed(self):
+        """APL／列表是否含显式开启「脱战可用」的启用条目；兼容层维护入口沿用原语义。"""
+        if self.source=='maintenance': return True
+        if self.source=='priority':
+            return any(isinstance(row,dict) and row.get('enabled',True) is not False
+                       and self._row_outside_combat(row) for row in (self.rows or {}).values())
+        if self.source=='sequence':
+            return self._row_outside_combat((self.rows or {}).get(self.sequence_index))
+        return False
+
+    @staticmethod
     def _row_uses_cdm(rows):
         for row in rows.values():
             if not isinstance(row,dict): continue
@@ -199,9 +214,15 @@ class SingleAttempt:
             self.reason='游戏端控制代次无效'; return None
         if control.get('permission') is not True: self.reason='游戏端派发许可已关闭'; return None
         if control.get('signal') is not True: self.reason='游戏端 AP 信号已关闭'; return None
-        # 增益维护脱战补增益／使用物品：不依赖游戏端自动模式的运行意图与门禁状态，
+        # HUD 左键 15 秒拉怪窗口（对齐原版 OutsideCombatAllowed）内允许脱战派发普通技能；
+        # 其余自动模式脱战仍阻断，不授予任何自动进入世界的脱战输入资格。
+        pull_allowed=outside_combat_allowed() if callable(outside_combat_allowed) else bool(outside_combat_allowed)
+        outside_combat_row_allowed=self._outside_combat_row_allowed()
+        # 脱战补增益／使用物品／高级「脱战可用」条目：不依赖游戏端自动模式的运行意图与门禁状态，
         # 仍要求控制有效、许可／信号开启、非停止模式与合法模式。
-        out_of_combat_maintenance=self.source=='maintenance' and fields.get('战斗')!=1
+        # 2027-01-01 调整：脱战判定只认可公开战斗==0；未知不推断为脱战，
+        # 仍按常规意图与门禁复核。
+        out_of_combat_maintenance=(self.source=='maintenance' or outside_combat_row_allowed) and fields.get('战斗')==0
         if not out_of_combat_maintenance and control.get('intent') is not True: self.reason='游戏端运行意图未开启'; return None
         if control.get('mode')=='stop': self.reason='游戏端处于停止模式'; return None
         if control.get('mode') not in ('manual','auto','semi'): self.reason='游戏端运行模式未知'; return None
@@ -222,14 +243,19 @@ class SingleAttempt:
                     self.phase='STOPPED'; self.reason='技能组目标代次变化；阻止旧目标步骤派发'; return None
                 if self.sequence_event_sequence is None or event_baseline<self.sequence_event_sequence:
                     self.phase='STOPPED'; self.reason='技能组施法事件代次倒退；阻止派发并重新核对'; return None
-        # HUD 左键 15 秒拉怪窗口（对齐原版 OutsideCombatAllowed）内允许脱战派发普通技能；
-        # 其余自动模式脱战仍阻断，不授予任何自动进入世界的脱战输入资格。
-        pull_allowed=outside_combat_allowed() if callable(outside_combat_allowed) else bool(outside_combat_allowed)
-        # 增益维护允许非战斗状态补增益／使用物品；普通优先级与列表仍受脱战门禁约束。
-        if self.source!='maintenance' and control.get('mode')=='auto' and fields.get('战斗')!=1 and not pull_allowed:
+        # 高级「脱战可用」条目与 HUD 拉怪窗口同样允许自动模式脱战发键；其余仍受门禁约束。
+        if self.source!='maintenance' and control.get('mode')=='auto' and fields.get('战斗')!=1 and not (pull_allowed or outside_combat_row_allowed):
             self.reason='自动模式需要公开战斗状态'; return None
-        observation_rows=({self.sequence_index:self.rows.get(self.sequence_index)}
-                          if self.source=='sequence' and isinstance(self.rows,dict) else self.rows)
+        # 脱战且非 HUD 拉怪窗口时，APL 只让显式勾选「脱战可用」的条目参与候选，
+        # 避免同方案内普通攻击条目绕过脱战门禁；未知战斗状态不套用此过滤。
+        active_rows=self.rows; active_index_map={}
+        if self.source=='priority' and fields.get('战斗')==0 and not pull_allowed and outside_combat_row_allowed:
+            picked=[(i,row) for i,row in (self.rows or {}).items()
+                    if isinstance(row,dict) and row.get('enabled',True) is not False and self._row_outside_combat(row)]
+            active_rows={n:row for n,(_,row) in enumerate(picked,1)}
+            active_index_map={n:i for n,(i,_) in enumerate(picked,1)}
+        observation_rows=({self.sequence_index:active_rows.get(self.sequence_index)}
+                          if self.source=='sequence' and isinstance(active_rows,dict) else active_rows)
         needs_cdm=(self._row_uses_cdm(observation_rows)
                    or self.source=='sequence' and self._row_uses_cdm({i+1:r for i,r in enumerate(self.sequence_context_rows)}))
         records=(); metadata={}
@@ -265,7 +291,7 @@ class SingleAttempt:
                     return None
         if self.source=='priority':
             from priority_preview import preview_priority
-            report=preview_priority(self.rows,fields,now,runtime_state=runtime_state,
+            report=preview_priority(active_rows,fields,now,runtime_state=runtime_state,
                                     trigger_policy=trigger_policy,observe_triggers=False,
                                     trigger_namespace=trigger_namespace)
             candidate=report.get('candidate')
@@ -275,7 +301,7 @@ class SingleAttempt:
                 self.diagnostic={'stage':'APL 策略求值','category':'状态未知' if status=='UNKNOWN' else '条件不满足',
                                  'detail':detail,'rows':report.get('rows',[])[:16]}
                 self.reason='优先级方案：'+detail; return None
-            ordered=[(candidate['index'],self.rows[candidate['index']])]
+            ordered=[(active_index_map.get(candidate['index'],candidate['index']),active_rows[candidate['index']])]
         elif self.source=='sequence':
             from priority_preview import preview_priority
             row=self.rows.get(self.sequence_index)
@@ -305,7 +331,9 @@ class SingleAttempt:
             target_allowed,target_mode,target_note=target_mode_decision(row.get('targetMode','auto'),fields)
             if not target_allowed:
                 self.reason=target_note; return None
-            row_kind='spell'
+            row_kind=row.get('kind','spell') if self.source in ('maintenance','priority','sequence') else 'spell'
+            if row_kind not in ACTION_KINDS:
+                self.reason='条目动作类型无效'; return None
             if self.source=='maintenance':
                 if set(row)-ALLOWED_FIELDS or row.get('group') is not None or row.get('activity','any')!='any' or row.get('distanceOp','any')!='any' or row.get('moving','any')!='any' or row.get('cdmKind','none')!='none' or row.get('experimentalEnemies',False) is not False or target_mode not in ('auto','self'):
                     self.reason='条目包含尚未支持的旧版条件或目标'; return None
@@ -326,7 +354,7 @@ class SingleAttempt:
             allowed,reason=evaluate_row(row,row_state)
             if allowed is False: continue
             if allowed is not True: self.reason='条目 %s（技能 ID %s）：%s' % (index,sid,reason); return None
-            if self.source=='priority':
+            if self.source=='priority' and row_kind!='item':
                 # 普通 APL 默认只禁止明确冷却中的技能；冷却 UNKNOWN 按
                 # 2026-12-10 策略放行，但保留原始状态与诊断，不改写为就绪。
                 # 该门禁不依赖旧版 requireReady 字段，也不复用汇总资格值。

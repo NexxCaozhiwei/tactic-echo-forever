@@ -101,17 +101,20 @@ def clean_behavior(row):
     if not isinstance(row,dict): raise ValueError('条目无效')
     behavior=row.get('behavior')
     if behavior is None: return None
-    fields={'trigger','scope','emergency','after','preempt','preemptChannel'}
+    fields={'trigger','scope','emergency','after','preempt','preemptChannel','outsideCombat'}
     if not isinstance(behavior,dict) or set(behavior)-fields: raise ValueError('触发行为无效')
     trigger=behavior.get('trigger') if behavior.get('trigger') is not None else 'continuous'
     scope=behavior.get('scope') if behavior.get('scope') is not None else 'entry'
     after=behavior.get('after') if behavior.get('after') is not None else 'resume'
     if trigger not in ('continuous','edge','target','combat') or scope not in ('entry','spell') or after not in ('resume','exit'): raise ValueError('触发行为无效')
     if scope=='spell' and (trigger=='edge' or row.get('group') is not None): raise ValueError('触发范围无效')
-    for field in ('emergency','preempt','preemptChannel'):
+    for field in ('emergency','preempt','preemptChannel','outsideCombat'):
         if behavior.get(field) is not None and type(behavior[field]) is not bool: raise ValueError('触发开关无效')
     preempt=behavior.get('preempt') is True
-    return {'trigger':trigger,'scope':scope,'emergency':behavior.get('emergency') is True,'after':after,'preempt':preempt,'preemptChannel':preempt and behavior.get('preemptChannel') is True}
+    result={'trigger':trigger,'scope':scope,'emergency':behavior.get('emergency') is True,'after':after,'preempt':preempt,'preemptChannel':preempt and behavior.get('preemptChannel') is True}
+    # 仅新增开启态才写入，保持旧配置与原版行为清洗结果逐字段一致。
+    if behavior.get('outsideCombat') is True: result['outsideCombat']=True
+    return result
 
 def upgrade_legacy(raw):
     """镜像原版旧字段升级；返回副本以保护未保存草稿。"""

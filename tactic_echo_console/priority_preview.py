@@ -6,7 +6,8 @@ from offline_priority import check as check_row
 from maintenance_preview import evaluate_row
 from plan_model import sequence
 from strategy_preview import (action_key_conflicts, action_public_state, public_state,
-                              select_direct_spell_action, runtime_dispatch_context)
+                              select_direct_action, select_direct_spell_action,
+                              runtime_dispatch_context, with_item_state)
 from trigger_policy import TriggerPolicyState, selection_identity
 from strategy_validation import clean_behavior, clean_strategies
 from qualification_policy import UNKNOWN_PASS_FIELDS, target_mode_decision, cooldown_qualification_passes
@@ -102,7 +103,7 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
     actions=fields.get('动作目录') if isinstance(fields.get('动作目录'),list) else []
     by_spell={}
     for action in actions:
-        if isinstance(action,dict) and action.get('kind') in ('spell','macro') and type(action.get('id')) is int:
+        if isinstance(action,dict) and action.get('kind') in ('spell','macro','item') and type(action.get('id')) is int:
             by_spell.setdefault(action['id'],[]).append(action)
     trace=[]; candidate=None; unknown=[]
     ordered=sorted(rows.items())
@@ -170,10 +171,19 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
             trace.append({'index':index,'spellID':sid,'result':False,
                           'reason':'奥冲层数门槛：当前层数已达配置上限，本行不参与本次候选（显示/派发/预派发统一）'})
             continue
-        row,state,resolve_note=runtime_dispatch_context(actions,row,state)
+        row_kind=row.get('kind','spell')
         sid=row.get('spellID')
+        if row_kind=='item':
+            state=with_item_state(state,actions,sid)
+            row_qualifications=with_item_state(qualifications,actions,sid)
+            resolve_note=None
+        else:
+            row,state,resolve_note=runtime_dispatch_context(actions,row,state)
+            sid=row.get('spellID')
+            row_kind=row.get('kind','spell')
+            row_qualifications=qualifications
         matches=by_spell.get(sid,[])
-        action,identity_note=select_direct_spell_action(actions,sid)
+        action,identity_note=select_direct_action(actions,row_kind,sid)
         if action is None:
             reason=identity_note or ('动作身份缺失' if not matches else '精确技能没有有效绑定')
             trace.append({'index':index,'spellID':sid,'result':None,'reason':reason}); unknown.append(index); continue
@@ -306,19 +316,19 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
             target_mode=target_mode,target_relation=state.get('target_type'))
         normalized={
             'spellID':sid,
-            'known':qualifications['learned'].get(sid),
-            'usable':qualifications['usable'].get(sid),
-            'power_ok':qualifications['power_ok'].get(sid),
-            'in_range':qualifications['in_range'].get(sid),
+            'known':row_qualifications['learned'].get(sid),
+            'usable':row_qualifications['usable'].get(sid),
+            'power_ok':row_qualifications['power_ok'].get(sid),
+            'in_range':row_qualifications['in_range'].get(sid),
             'range_eligibility':range_status,
-            'target_profile':qualifications['target_profile'].get(sid),
-            'effect_relation':qualifications['effect_relation'].get(sid),
-            'self_effect_only':qualifications['self_effect_only'].get(sid),
+            'target_profile':row_qualifications['target_profile'].get(sid),
+            'effect_relation':row_qualifications['effect_relation'].get(sid),
+            'self_effect_only':row_qualifications['self_effect_only'].get(sid),
             'target_mode':target_mode,
-            'passive':qualifications['passive'].get(sid),
-            'cooldown_active':qualifications['cooldown_active'].get(sid),
+            'passive':row_qualifications['passive'].get(sid),
+            'cooldown_active':row_qualifications['cooldown_active'].get(sid),
             # 当前 AP 只给全局 LOC 类型；逐技能 LOC 冷却缺少独立公开字段。
-            'loss_control_clear':qualifications['loss_control_clear'].get(sid),
+            'loss_control_clear':row_qualifications['loss_control_clear'].get(sid),
             # 旧版 activity 条件表达的是“是否处于冷却”，复用 Format 10
             # 已验证的公开冷却状态，避免 legacy 条件永久落入 UNKNOWN。
             'active':qualifications['cooldown_active'].get(sid),
@@ -351,8 +361,8 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
             outcome=False
             reason='策略满足，但%s；继续检查下一优先级条目' % unavailable
         elif strategy_result is True and outcome is None:
-            unknown_qualifications=(('known','技能学习状态'),
-                                    ('cooldown_active','技能冷却状态'))
+            unknown_qualifications=(() if row_kind=='item' else (('known','技能学习状态'),)
+                                    )+(('cooldown_active','技能冷却状态'),)
             unknown_qualification=next((label for key,label in unknown_qualifications
                           if normalized.get(key) is None and not (key=='in_range' and sid==6603)),None)
             if unknown_qualification:
@@ -397,7 +407,7 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
             elif normalized['range_eligibility']=='FALSE': reason='当前单位超出已确认目标技能范围'
             elif strategy_result is True and outcome is None:
                 unknown_qualification=next((label for key,label in (
-                    ('known','技能学习状态'),
+                    *( () if row_kind=='item' else (('known','技能学习状态'),) ),
                     ('cooldown_active','技能冷却状态'))
                     if normalized.get(key) is None and not (key=='in_range' and sid==6603)),None)
                 reason=('公开%s未知；保留未知诊断并继续检查下一项' % unknown_qualification

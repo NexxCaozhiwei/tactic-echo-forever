@@ -39,6 +39,7 @@ def check(row,action,state,index=None):
     if strategy is False: return False
     unknown=strategy is None
     for key in ('known','usable','power_ok'):
+        if key=='known' and row.get('kind')=='item': continue
         value=action.get(key)
         if value is False: return False
         if value is not True and not unknown_qualification_passes(key,value): unknown=True

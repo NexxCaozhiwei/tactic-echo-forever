@@ -32,6 +32,8 @@ class Workspace:
         imported=decode_payload(raw['imported']) if raw.get('imported') is not None else None
         if imported is not None and not isinstance(imported,dict): raise ValueError('配置不是表')
         self.data=imported if imported is not None else empty_workspace()
+        # 3.0.0 主工作台只保留 APL 与列表方案：忽略并清空旧独立增益配置段。
+        if isinstance(self.data,dict): self.data.pop('maintenance',None)
         self.saved=copy.deepcopy(self.data); self.reference=copy.deepcopy(self.data); self.error=None
 
     def ensure_class(self,token):
@@ -65,21 +67,26 @@ class Workspace:
         temporary=Workspace(path)
         if temporary.error: raise ValueError(temporary.error)
         if temporary.data is None: raise ValueError('工作区中没有方案')
-        self.data=copy.deepcopy(temporary.data); self.reference=copy.deepcopy(temporary.data)
+        self.data=copy.deepcopy(temporary.data)
+        if isinstance(self.data,dict): self.data.pop('maintenance',None)
+        self.reference=copy.deepcopy(self.data)
 
     def import_tef(self,path):
         data=read_tef_db(path)
         if not collections(data): raise ValueError('未找到可识别的职业方案')
+        if isinstance(data,dict): data.pop('maintenance',None)
         self.data=data; self.reference=copy.deepcopy(data)
 
     @property
     def dirty(self): return self.data!=self.saved
 
-    def plans(self): return collections(self.data) if isinstance(self.data,dict) else []
+    def plans(self):
+        return [plan for plan in collections(self.data) if plan[0] != '增益与紧急'] if isinstance(self.data,dict) else []
 
     def save(self):
         if self.error: raise ValueError('工作区读取失败，已阻止覆盖：'+self.error)
         if self.data is None: raise ValueError('没有可保存的方案')
+        if isinstance(self.data,dict): self.data.pop('maintenance',None)
         self.validate_changed()
         encoded=encode(self.data); decode_payload(encoded)
         value={'version':1,'workspace_name':'Qt 工作区','imported':encoded}

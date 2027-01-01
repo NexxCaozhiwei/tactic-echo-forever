@@ -218,6 +218,9 @@ def is_mode_value_supported(field, value, mode):
         'preemptChannel': {'priority': (False, True), 'list': (False, True), 'maintenance': (False,)},
         'emergency': {'priority': (False, True), 'list': (False, True), 'maintenance': (False, True)},
         'after': {'priority': ('resume', 'exit'), 'list': ('resume', 'exit'), 'maintenance': ('resume', 'exit')},
+        # 2027-01-01 用户要求：APL／列表高级选项显式开启后，该条目允许公开脱战派发
+        # （绕过游戏端 intent／gate，仍须前台、输入保护与动作身份复核）；默认关闭。
+        'outsideCombat': {'priority': (False, True), 'list': (False, True), 'maintenance': (False, True)},
     }
     return value in supported.get(field, {}).get(mode, ())
 

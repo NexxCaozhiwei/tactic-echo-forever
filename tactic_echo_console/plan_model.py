@@ -2,7 +2,7 @@
 import copy
 import math
 
-CONDITION_KINDS={'arcaneBlastStacks','comboPoints','lossOfControl','usable','range','distance','moving','enemies','cdmCooldown','cdmBuff','auraPresence','cooldown','combat','targetType','targetClassification','targetCreatureType','targetIsPlayer','targetDead','learned','succeeded','nearbyEnemies','health','resource','mana','targetHealth','targetCasting','targetInterruptible','targetCastDuration','targetCastRemaining'}
+CONDITION_KINDS={'arcaneBlastStacks','comboPoints','lossOfControl','usable','range','distance','moving','enemies','cdmCooldown','cdmBuff','auraPresence','cooldown','combat','targetType','targetClassification','targetCreatureType','targetIsPlayer','targetDead','learned','succeeded','nearbyEnemies','health','resource','mana','targetHealth','targetCasting','targetInterruptible','targetCastDuration','targetCastRemaining','selfDispellable','targetDispellable'}
 LEGACY_FIELDS={'requireReady','moving','activity','experimentalEnemies','enemyMin','enemyMax','manaOp','manaValue','distanceOp','distanceValue','cdmKind','cdmState','cdmSpellID'}
 
 def set_legacy(row,changes):
@@ -45,13 +45,13 @@ def set_fields(row,fields):
 def set_behavior(row,changes):
     current=copy.deepcopy(row.get('behavior') or {})
     if not isinstance(current,dict): raise ValueError('触发字段格式未知')
-    allowed={'trigger','scope','emergency','after','preempt','preemptChannel'}
+    allowed={'trigger','scope','emergency','after','preempt','preemptChannel','outsideCombat'}
     if set(changes)-allowed: raise ValueError('包含不可编辑触发字段')
     current.update(changes)
     if current.get('trigger','continuous') not in ('continuous','edge','target','combat'): raise ValueError('触发方式无效')
     if current.get('scope','entry') not in ('entry','spell'): raise ValueError('额度范围无效')
     if current.get('after','resume') not in ('resume','exit'): raise ValueError('恢复方式无效')
-    for key in ('emergency','preempt','preemptChannel'):
+    for key in ('emergency','preempt','preemptChannel','outsideCombat'):
         if key in current and type(current[key]) is not bool: raise ValueError('触发开关无效')
     if current.get('scope')=='spell' and (current.get('trigger')=='edge' or row.get('group')): raise ValueError('技能组与条件重触发只能使用本条目额度')
     if current.get('preemptChannel') and not current.get('preempt'): raise ValueError('允许打断引导前须开启抢占')
