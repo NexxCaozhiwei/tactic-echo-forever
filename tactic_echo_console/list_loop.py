@@ -12,7 +12,7 @@ import time
 from offline_priority import check as check_row
 from maintenance_preview import evaluate_row
 from plan_model import sequence
-from strategy_preview import (action_key_conflicts, action_public_state, public_state,
+from strategy_preview import (action_key_conflicts, action_public_state, runtime_public_state,
                               select_direct_spell_action, runtime_dispatch_context)
 from trigger_policy import TriggerPolicyState, selection_identity
 from qualification_policy import unknown_qualification_passes, target_mode_decision, cooldown_qualification_passes
@@ -391,10 +391,7 @@ class ListLoopRun:
         return {index: used}
 
     def _state(self, fields, now, runtime_state):
-        state = public_state(fields, now,mode='list')
-        if state is not None and isinstance(runtime_state, dict):
-            state.update(runtime_state)
-        return state
+        return runtime_public_state(fields, now, mode='list', runtime_state=runtime_state)
 
     def _group_definition(self, row):
         group = row.get("group")

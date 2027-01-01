@@ -650,6 +650,27 @@ def test_group_with_unconfirmed_history_still_checks_live_parent_and_steps():
     assert not result['rows'][0].get('group_terminal')
 
 
+def test_auto_attack_follows_apl_row_order_even_when_target_selected():
+    """选中敌对存活目标且不进战斗时，6603 不再被提前到 APL 首位。"""
+    rows={1:{'spellID':101},2:{'spellID':6603}}
+    actions=[spell(101,1),spell(6603,2)]
+    for combat in (0,1):
+        observed=fields(actions)
+        observed.update({'战斗':combat,'目标存在':1,'目标敌对':1,'目标存活':1,'自动攻击状态':False})
+        result=preview_priority(rows,observed,5.1)
+        assert result['status']=='CANDIDATE'
+        assert result['candidate']['spellID']==101
+        assert result['rows'][0]['result'] is True
+        assert result['rows'][1]['result'] is True
+    # 明确把 6603 放在首位时仍按行序推荐；已确认开启则保留避免重复切换。
+    first=preview_priority({1:{'spellID':6603},2:{'spellID':101}},observed,5.1)
+    assert first['candidate']['spellID']==6603
+    observed['自动攻击状态']=True
+    confirmed=preview_priority({1:{'spellID':6603},2:{'spellID':101}},observed,5.1)
+    assert confirmed['candidate']['spellID']==101
+    assert '已公开确认启动；避免重复切换' in confirmed['rows'][0]['reason']
+
+
 def test_list_unknown_input_does_not_skip_or_advance_step():
     run=ListLoopRun();assert run.arm({1:{'spellID':101,'skipUnavailable':True},2:{'spellID':102}})
     observed=fields([spell(101,1),spell(102,2)])

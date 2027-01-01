@@ -66,9 +66,12 @@ def test_software_settings_window_exposes_eight_native_settings_pages():
     dialog = SoftwareSettingsDialog({"poll_interval_ms": 300, "capture_backend": "pillow",
         "auto_start_observation": False, "log_retention_days": 90, "log_file_size_mb": 5},
         {"运行环境": {"Python": "3.13"}, "构建": {"commit": "abc"}})
-    assert dialog.tabs.count() == 8
+    assert dialog.tabs.count() == 9
     assert dialog.values() == {"poll_interval_ms": 300, "capture_backend": "pillow",
         "auto_start_observation": False, "log_retention_days": 90, "log_file_size_mb": 5,
             "diagnostic_manual_receipt_guard":False,"predispatch_lead":0.3,
-            "post_cast_min_interval":1.5,"continue_dispatch_on_problem":True}
+            "post_cast_min_interval":1.5,"continue_dispatch_on_problem":True,
+            "auto_update_enabled":True,"auto_deploy_enabled":True}
     assert dialog.capture_backend.findData("wgc") >= 0
+    assert dialog.auto_update_enabled.isChecked() is True
+    assert dialog.auto_deploy_enabled.isChecked() is True

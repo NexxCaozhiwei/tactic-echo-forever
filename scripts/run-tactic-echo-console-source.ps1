@@ -22,11 +22,20 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 $previousPythonPath = $env:PYTHONPATH
+$localAppData = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { Join-Path $env:USERPROFILE 'AppData/Local' }
+$restartMarker = Join-Path (Join-Path $localAppData 'TEKNextQtWorkspace') 'auto-update-restart.json'
+$previousRestarted = $env:TEF_AUTO_UPDATE_RESTARTED
 try {
     $env:PYTHONPATH = if ($previousPythonPath) { "$repo;$previousPythonPath" } else { $repo }
-    # Single-instance exclusion is handled by QtInstanceGuard in the program.
-    & $python $entry @args
-    if ($LASTEXITCODE -ne 0) { throw 'Qt workbench exited with code: ' + $LASTEXITCODE }
+    for ($attempt = 0; $attempt -lt 2; $attempt++) {
+        $env:TEF_AUTO_UPDATE_RESTARTED = if ($attempt -eq 0) { $previousRestarted } else { '1' }
+        # Single-instance exclusion is handled by QtInstanceGuard in the program.
+        & $python $entry @args
+        if ($LASTEXITCODE -ne 0) { throw 'Qt workbench exited with code: ' + $LASTEXITCODE }
+        if ($attempt -eq 1 -or -not (Test-Path -LiteralPath $restartMarker)) { break }
+        Remove-Item -LiteralPath $restartMarker -Force
+    }
 } finally {
+    $env:TEF_AUTO_UPDATE_RESTARTED = $previousRestarted
     $env:PYTHONPATH = $previousPythonPath
 }

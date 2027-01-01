@@ -79,10 +79,10 @@ class ObservationHud(QWidget):
             self.recommendation_attack=attack;self._tooltip();self.update()
         self._sync_marquee_timer()
     def set_recommendation_status(self,status):
-        """推荐图标的只读显示状态角标（脱战暂停/无候选/冷却中/观察过期/攻击中），不参与派发门禁。"""
+        """推荐图标的只读显示状态角标（脱战暂停/无候选/冷却中/观察过期/攻击中），不参与派发门禁与图标绘制。"""
         status=str(status)[:12] if status else None
         if status!=self.recommendation_status:
-            self.recommendation_status=status;self._tooltip();self.update();self._sync_marquee_timer()
+            self.recommendation_status=status;self._tooltip();self.update()
     def set_details(self,*,previews=(),binding='',source='',cast_fraction=None,preview_enabled=True):
         previews=list(previews)[:2];signature=(tuple(icon.cacheKey() for icon in previews),binding,source,cast_fraction,preview_enabled)
         if signature!=getattr(self,'_details_signature',None):
@@ -91,13 +91,8 @@ class ObservationHud(QWidget):
     def dispatch_event(self,event):
         if self.visual.observe(event):self.visual_timer.start(240);self.update()
     def marquee_active(self):
-        """跑马灯生效：推荐为攻击类技能且本地处于绿灯派发中。
-
-        '攻击中' 表示开关技能已公开确认开启的持续运行态，绿灯下同样亮跑马灯。
-        """
-        return bool(getattr(self,'recommendation_attack',False) and self.lamp=='dispatch'
-                    and getattr(self,'recommendation_status',None) in (None,'攻击中')
-                    and getattr(self,'dispatch_glow_allowed',True))
+        """跑马灯生效：推荐为攻击类技能且本地处于绿灯派发中（不受状态角标影响）。"""
+        return bool(getattr(self,'recommendation_attack',False) and self.lamp=='dispatch')
     def _tick_marquee(self):
         # 相位以一圈 1.6 秒循环（40ms×40 步），更快更醒目；仅推进相位并重绘，
         # 不改任何派发/门禁状态。
@@ -247,12 +242,6 @@ class ObservationHud(QWidget):
         r=self.primary_rect();marquee_phase=getattr(self,'_marquee_phase',0.) if self.marquee_active() else None
         self._card(p,self.recommendation_icon,int(r.x()),int(r.y()),44,True,style,marquee_phase=marquee_phase)
         status=getattr(self,'recommendation_status',None)
-        # '攻击中' 表示开关技能(自动攻击等)已公开确认开启的运行态，保持正常亮度；
-        # 其余角标生效时灰化主图标，避免沿用上次推荐被误读为“正在派发”。
-        if status and status!='攻击中':
-            clip=QPainterPath();clip.addRect(QRectF(r.x()+2,r.y()+2,40,40))
-            p.save();p.setClipPath(clip)
-            p.fillRect(r,QColor(10,18,28,155));p.restore()
         if not minimal:
             if self.preview_enabled:
                 for i,icon in enumerate(self.previews):self._card(p,icon,(178+40*i) if standard else (62+46*i),12 if standard else 10,36)

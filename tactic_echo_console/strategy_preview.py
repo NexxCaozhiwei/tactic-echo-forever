@@ -659,11 +659,33 @@ def public_state(fields, now, *, mode='public', arcane_stack_hold=None, arcane_s
     return state
 
 
+def runtime_public_state(fields, now, *, mode='public', runtime_state=None, builder=None):
+    """预览、优先级求值、列表循环与单次派发复核共用的状态构造入口。
+
+    runtime_state 中的 arcane_stack_window / arcane_stack_hold 是实例级层数窗口，
+    必须参与 public_state 构造；只做 state.update 不会触发 400573 覆盖，
+    会造成「HUD 按窗口推荐奥术冲击，末次复核却因层数未知不派发」的分叉。
+    """
+    state_builder = builder or public_state
+    runtime = runtime_state if isinstance(runtime_state, dict) else {}
+    kwargs = {'mode': mode}
+    window = runtime.get('arcane_stack_window')
+    hold = runtime.get('arcane_stack_hold')
+    if window is not None:
+        kwargs['arcane_stack_window'] = window
+    elif hold is not None:
+        kwargs['arcane_stack_hold'] = hold
+    state = state_builder(fields, now, **kwargs)
+    if state is not None and runtime:
+        state.update({key: value for key, value in runtime.items()
+                      if key not in ('arcane_stack_window', 'arcane_stack_hold')})
+    return state
+
+
 def preview_row(row, fields, now, *, mode='public', runtime_state=None):
-    state = public_state(fields, now, mode=mode)
+    state = runtime_public_state(fields, now, mode=mode, runtime_state=runtime_state)
     if state is None:
         return None, '等待有效且新鲜的 Format 10 公开帧'
-    if isinstance(runtime_state, dict): state.update(runtime_state)
     if isinstance(row, dict) and row.get('kind') == 'item':
         state = with_item_state(state, fields.get('动作目录'), row.get('spellID'))
     return evaluate_row(row, state)

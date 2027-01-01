@@ -2,6 +2,7 @@
 import copy
 import json
 import math
+import os
 import queue
 import time
 import uuid
@@ -26,6 +27,10 @@ from .theme import STYLE, SPACE_XS, SPACE_SM, SPACE_MD, SPACE_LG, PRIMARY_DARK, 
 from .workspace import Workspace
 from .app_settings import AppSettingsStore
 from .software_settings import SoftwareSettingsDialog
+from .remote_worker import RemoteTask
+from app_resources import repository_root
+from auto_update import startup_sync, write_restart_request
+from plugin_deploy import local_plugin_dir, local_plugin_snapshot, compare_plugin, deploy_plugin, plugin_target
 from .diagnostics_bundle import cleanup_old_logs, expired_log_paths, export_diagnostic_bundle, runtime_diagnostic_snapshot
 from .project_transfer import ProjectTransferActions
 from input_protection import InputProtection
@@ -214,6 +219,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             threading.Thread(target=self.issue_collector.import_logs,args=(self.root,),daemon=True).start()
             from .tray import WorkbenchTray
             self.tray_controller=WorkbenchTray(self)
+            QTimer.singleShot(0,self._startup_auto_deploy)
 
     def _ensure_splitter_panes(self):
         """保证三栏都在且不会因历史 splitter 状态被挤成 0 宽。
@@ -1301,7 +1307,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
         dialog=SoftwareSettingsDialog(self.app_settings,runtime,
             game_root=self.game_root,manifest_path=self.settings.value('assets/manifest',''),hud=self.hud,
             open_logs=self.open_log_directory,export_diagnostics=self.export_diagnostics,
-            clear_logs=self.clear_expired_logs,parent=self)
+            clear_logs=self.clear_expired_logs,choose_game_root=self.choose_game_root,
+            check_updates=self.check_remote_updates,deploy_plugin=self.check_and_deploy_plugin,parent=self)
         if dialog.exec()!=dialog.DialogCode.Accepted: return
         old_backend=self.app_settings.get('capture_backend')
         try:
@@ -1327,6 +1334,136 @@ class Workbench(ProjectTransferActions,QMainWindow):
             note+='采集后端在下次观察启动时生效。'
         note+='自动观察开关在下次启动工作台时生效；日志设置作用于新日志段。'
         self.statusBar().showMessage(note,10000)
+
+    def _start_remote_task(self,action,*args,on_success=None,on_error=None,progress=False,**kwargs):
+        task=RemoteTask(action,*args,progress=progress,**kwargs)
+        if not hasattr(self,'_remote_tasks'): self._remote_tasks=set()
+        self._remote_tasks.add(task)
+        def done(result):
+            self._remote_tasks.discard(task)
+            if on_success: on_success(result)
+        def failed(message):
+            self._remote_tasks.discard(task)
+            if on_error: on_error(message)
+            else: self.statusBar().showMessage('远端操作失败：'+message,10000)
+        task.succeeded.connect(done); task.failed.connect(failed)
+        task.finished.connect(lambda:self._remote_tasks.discard(task))
+        task.start(); return task
+
+    def _start_plugin_check(self,startup):
+        error_note='插件自动检查失败：' if startup else '插件检查失败：'
+        try:
+            snapshot=local_plugin_snapshot()
+        except (OSError,ValueError,RuntimeError) as exc:
+            message=type(exc).__name__+'：'+str(exc)
+            if startup: self.statusBar().showMessage(error_note+message,10000)
+            else: QMessageBox.warning(self,'插件检查失败',message)
+            return
+        diff=compare_plugin(snapshot,plugin_target(self.game_root))
+        self._handle_local_plugin(snapshot,diff,startup)
+
+    def _startup_auto_deploy(self):
+        if not self.app_settings.get('auto_deploy_enabled',True): return
+        if os.environ.get('TEF_AUTO_UPDATE_DISABLED')=='1': return
+        if not self.game_root:
+            self.statusBar().showMessage('未设置游戏目录，已跳过插件自动部署',8000); return
+        self._start_plugin_check(startup=True)
+
+    def _handle_local_plugin(self,snapshot,diff,startup=False):
+        target=plugin_target(self.game_root)
+        version_note=('（版本 '+snapshot.version+'）') if snapshot.version else ''
+        if diff.equal:
+            if startup: self.statusBar().showMessage('插件与本地项目'+version_note+'一致（'+snapshot.commit[:7]+'）',8000)
+            else: QMessageBox.information(self,'插件一致',
+                '游戏端插件与本地项目'+version_note+'完全一致（摘要 '+snapshot.commit[:7]+'）。')
+            return
+        names=diff.missing+diff.changed+diff.extra
+        examples='、'.join(names[:6])+('…' if len(names)>6 else '')
+        detail=('本地项目插件：'+str(local_plugin_dir())+version_note+'\n'
+                '本地内容摘要：'+snapshot.commit[:7]+'\n目标目录：'+str(target)+'\n'
+                '差异：'+diff.summary()+'\n示例：'+examples+'\n\n是否立即备份并部署本地项目插件文件夹？')
+        answer=QMessageBox.question(self,'插件与本地项目不一致',detail,
+            QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No)
+        if answer!=QMessageBox.StandardButton.Yes:
+            self.statusBar().showMessage('已取消插件部署；游戏端插件未改动',8000); return
+        self._deploy_local_plugin(snapshot)
+
+    def _open_plugin_progress(self,title,total,label):
+        dialog=QProgressDialog(label,'',0,max(1,int(total)),self)
+        dialog.setWindowTitle(title)
+        dialog.setCancelButton(None)
+        dialog.setMinimumDuration(0)
+        dialog.setAutoClose(False)
+        dialog.setAutoReset(False)
+        dialog.setValue(0)
+        dialog.show()
+        return dialog
+
+    @staticmethod
+    def _close_plugin_progress(dialog):
+        dialog.close(); dialog.deleteLater()
+
+    def _run_plugin_with_progress(self,action,args,title,total,label,on_success,on_error):
+        dialog=self._open_plugin_progress(title,total,label)
+        def done(result):
+            self._close_plugin_progress(dialog)
+            on_success(result)
+        def failed(message):
+            self._close_plugin_progress(dialog)
+            on_error(message)
+        task=self._start_remote_task(action,*args,progress=True,on_success=done,on_error=failed)
+        def update(done_count,total_count,stage,detail):
+            if total_count>0:
+                dialog.setMaximum(max(1,int(total_count)))
+                dialog.setValue(min(max(0,int(done_count)),int(total_count)))
+            text=f'{stage}（{int(done_count)}/{int(total_count)}）'
+            if detail: text+=' — '+str(detail)
+            dialog.setLabelText(text)
+        task.progressed.connect(update)
+        return task
+
+    def _deploy_local_plugin(self,snapshot):
+        target=plugin_target(self.game_root)
+        total=len(snapshot.files)*2+2
+        self._run_plugin_with_progress(deploy_plugin,
+            (snapshot,target,self.root/'deploy-backups'),
+            '部署插件 · 写入',total,'正在准备部署本地项目插件…',
+            lambda result:self._finish_plugin_deploy(result,target),
+            lambda message:QMessageBox.warning(self,'插件部署失败',message))
+
+    def _finish_plugin_deploy(self,result,target):
+        backup_note=('；旧版备份：'+result['backup']) if result.get('backup') else ''
+        self.statusBar().showMessage('已部署本地项目插件 '+result['commit'][:7]+'（'+str(result['files'])+' 个文件）'+backup_note,15000)
+        QMessageBox.information(self,'插件部署完成',
+            '已部署 '+str(result['files'])+' 个文件到：\n'+str(target)+backup_note+
+            '\n\n如游戏正在运行，请重启游戏客户端以加载新插件。')
+
+    def check_remote_updates(self):
+        if os.environ.get('TEF_AUTO_UPDATE_DISABLED')=='1':
+            QMessageBox.information(self,'远端源码检查','自动更新已通过环境变量禁用。'); return
+        self.statusBar().showMessage('正在检查远端 GitHub 源码…',5000)
+        self._start_remote_task(startup_sync,repository_root(),self.root,enabled=True,
+            on_success=self._handle_update_result,
+            on_error=lambda message:self.statusBar().showMessage('远端同步异常：'+message,12000))
+
+    def _handle_update_result(self,result):
+        message=result.get('message','')
+        if result.get('restart'):
+            write_restart_request(self.root,{'from_commit':result.get('from_commit',''),
+                                             'to_commit':result.get('to_commit','')})
+            QMessageBox.information(self,'已同步远端更新',message+'\nTEC 将退出并重新启动。')
+            self.request_exit(); return
+        # 网络不可达是暂态，不弹阻塞框打断游戏与观察；仅状态栏提示并记录状态文件。
+        if result.get('status')=='offline':
+            self.statusBar().showMessage('自动更新：'+message,12000)
+            return
+        QMessageBox.information(self,'远端源码检查',message)
+
+    def check_and_deploy_plugin(self):
+        if not self.game_root:
+            QMessageBox.information(self,'插件部署','尚未设置游戏目录，请先在「文件 → 设置游戏目录」指定。'); return
+        self.statusBar().showMessage('正在比对本地项目插件…',5000)
+        self._start_plugin_check(startup=False)
 
     @staticmethod
     def _read_loop_mode(data):
@@ -1373,6 +1510,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self._action(resources,'查看最近性能快照',self.show_performance_snapshot)
         self._action(resources,'设置 CASCConsole 工具',self.choose_casc_tool); self._action(resources,'同步缺失图标资源',self.sync_missing_resources); self._action(resources,'取消资源同步',self.cancel_resource_sync); self._action(resources,'转换本地 BLP',self.convert_asset)
         self._action(resources,'图标资源自检',self.show_icon_health)
+        updates=self.menuBar().addMenu('更新与部署')
+        self._action(updates,'检查远端 GitHub 更新',self.check_remote_updates)
+        self._action(updates,'检查并部署最新插件',self.check_and_deploy_plugin)
         edit=self.menuBar().addMenu('编辑'); self._action(edit,'撤销',self.undo,'Ctrl+Z'); self._action(edit,'重做',self.redo,'Ctrl+Y')
         self.hud=ObservationHud(); view=self.menuBar().addMenu('观察 HUD')
         show=self._action(view,'启用 / 隐藏游戏HUD',self.toggle_hud_visible)

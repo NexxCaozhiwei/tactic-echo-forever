@@ -49,11 +49,12 @@ def read_build_info():
 
 
 def _repo_info(root):
+    flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
     try:
         commit = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=root, capture_output=True,
-                                text=True, timeout=2, check=True).stdout.strip()
+                                text=True, timeout=2, check=True, creationflags=flags).stdout.strip()
         dirty = bool(subprocess.run(['git', 'status', '--porcelain'], cwd=root, capture_output=True,
-                                    text=True, timeout=2, check=True).stdout.strip())
+                                    text=True, timeout=2, check=True, creationflags=flags).stdout.strip())
     except (OSError, subprocess.SubprocessError):
         return {'commit': UNKNOWN, 'working_tree_dirty': None}
     return {'commit': commit, 'working_tree_dirty': dirty}

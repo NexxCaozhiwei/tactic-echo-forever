@@ -18,6 +18,8 @@ DEFAULTS = {
     "post_cast_min_interval": 1.5,
     "continue_dispatch_on_problem": True,
     "maintenance_priority_over_apl": False,
+    "auto_update_enabled": True,
+    "auto_deploy_enabled": True,
 }
 
 
@@ -30,6 +32,10 @@ def normalize_settings(value):
         result['continue_dispatch_on_problem']=source['continue_dispatch_on_problem']
     if type(source.get('maintenance_priority_over_apl')) is bool:
         result['maintenance_priority_over_apl']=source['maintenance_priority_over_apl']
+    if type(source.get('auto_update_enabled')) is bool:
+        result['auto_update_enabled']=source['auto_update_enabled']
+    if type(source.get('auto_deploy_enabled')) is bool:
+        result['auto_deploy_enabled']=source['auto_deploy_enabled']
     poll = source.get("poll_interval_ms", DEFAULTS["poll_interval_ms"])
     if type(poll) is int and poll in (50, 100, 200, 300, 500):
         result["poll_interval_ms"] = poll

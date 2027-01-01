@@ -7,7 +7,8 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
 
 class SoftwareSettingsDialog(QDialog):
     def __init__(self, settings, runtime, *, game_root="", manifest_path="", hud=None,
-                 open_logs=None, export_diagnostics=None, clear_logs=None, parent=None):
+                 open_logs=None, export_diagnostics=None, clear_logs=None,
+                 choose_game_root=None, check_updates=None, deploy_plugin=None, parent=None):
         super().__init__(parent)
         self.setWindowTitle("TEK Next 软件设置")
         self.resize(820, 610)
@@ -18,6 +19,7 @@ class SoftwareSettingsDialog(QDialog):
         self._build_runtime(runtime)
         self._build_logs(settings, open_logs, export_diagnostics, clear_logs)
         self._build_resources(game_root, manifest_path)
+        self._build_update(settings, game_root, choose_game_root, check_updates, deploy_plugin)
         self._build_hud(hud)
         self._build_about(runtime)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
@@ -159,6 +161,40 @@ class SoftwareSettingsDialog(QDialog):
         layout.addStretch(1)
         self.tabs.addTab(page, "资源管理")
 
+    def _build_update(self, settings, game_root, choose_game_root, check_updates, deploy_plugin):
+        page, layout = self._page("更新与部署", "启动时与远端 GitHub main 分支对比并同步源码；同步仅允许干净工作树快进，不会覆盖本地未提交修改。发现更新后下载并干净退出，由启动器自动重新启动 TEC。插件部署以本地项目 Tactic Echo Forever 目录为准，与游戏目录逐文件比对，不一致时提示并先备份再替换。")
+        form = QFormLayout()
+        self.auto_update_enabled = QCheckBox("启动时同步远端 GitHub 最新源码并重启")
+        self.auto_update_enabled.setChecked(settings.get("auto_update_enabled", True) is True)
+        self.auto_deploy_enabled = QCheckBox("启动时检查并自动部署本地项目插件")
+        self.auto_deploy_enabled.setChecked(settings.get("auto_deploy_enabled", True) is True)
+        form.addRow(self.auto_update_enabled)
+        form.addRow(self.auto_deploy_enabled)
+        self.update_game_root = QLabel(str(game_root or "未设置"))
+        self.update_game_root.setWordWrap(True)
+        self.update_game_root.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        form.addRow("游戏目录", self.update_game_root)
+        layout.addLayout(form)
+        actions = QHBoxLayout()
+        self.choose_game_root_button = QPushButton("设置游戏目录…")
+        self.check_updates_button = QPushButton("立即检查远端更新")
+        self.deploy_plugin_button = QPushButton("立即检查并部署插件")
+        for button, callback in ((self.choose_game_root_button, choose_game_root),
+                                 (self.check_updates_button, check_updates),
+                                 (self.deploy_plugin_button, deploy_plugin)):
+            button.setEnabled(callable(callback))
+            if callable(callback):
+                button.clicked.connect(callback)
+            actions.addWidget(button)
+        layout.addLayout(actions)
+        note = QLabel("插件目标路径：<游戏目录>/Interface/AddOns/Tactic Echo Forever。\n"
+                      "每次部署会在 TEKNextQtWorkspace/deploy-backups 保留旧插件目录副本（最多 5 份）；"
+                      "游戏中的 WTF/SavedVariables 不受影响。冻结 EXE 不含源码仓库，源码同步会自动跳过。")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        layout.addStretch(1)
+        self.tabs.addTab(page, "更新与部署")
+
     def _build_hud(self, hud):
         page, layout = self._page("HUD", "标准、简略、最小三种图标布局；完整施法、派发和问题信息可在悬停提示查看。外观设置保存后应用并保存在 TEK Next 窗口设置中。锁定与鼠标穿透状态不改变观察或派发权限。")
         form = QFormLayout()
@@ -225,4 +261,6 @@ class SoftwareSettingsDialog(QDialog):
                 "log_file_size_mb": self.log_size.value(),
                 "predispatch_lead": round(int(self.predispatch_lead.currentData()) / 10, 1),
                 "post_cast_min_interval": round(int(self.post_cast_interval.currentData()) / 100, 2),
-                "continue_dispatch_on_problem": self.continue_on_problem.isChecked()}
+                "continue_dispatch_on_problem": self.continue_on_problem.isChecked(),
+                "auto_update_enabled": self.auto_update_enabled.isChecked(),
+                "auto_deploy_enabled": self.auto_deploy_enabled.isChecked()}

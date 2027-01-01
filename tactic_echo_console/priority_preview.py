@@ -6,6 +6,7 @@ from offline_priority import check as check_row
 from maintenance_preview import evaluate_row
 from plan_model import sequence
 from strategy_preview import (action_key_conflicts, action_public_state, public_state,
+                              runtime_public_state,
                               select_direct_action, select_direct_spell_action,
                               runtime_dispatch_context, with_item_state)
 from trigger_policy import TriggerPolicyState, selection_identity
@@ -79,7 +80,6 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
     except ValueError: return {'status':'UNKNOWN','reason':'优先级列表格式未知','candidate':None,'rows':[]}
     # 奥冲层数：18 秒窗口优先；旧 hold 缓存仅在无 window 时向后兼容透传。
     stack_window=runtime_state.get('arcane_stack_window') if isinstance(runtime_state,dict) else None
-    stack_hold=runtime_state.get('arcane_stack_hold') if isinstance(runtime_state,dict) else None
     # 统一奥冲门槛（真值口径）：显示 / 正式派发 / PENDING 重算在此声明开启后，
     # 当前 debuff 层数已达 APL 配置上限即排除奥冲行，候选自然落到下一技能。
     # 显式 excluded_spell_id（预派发前瞻口径）优先，避免两处重复裁决。
@@ -87,17 +87,10 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
             and runtime_state.get('arcane_gate_truth') is True:
         from arcane_stack_window import arcane_excluded_spell
         excluded_spell_id=arcane_excluded_spell(rows,stack_window)
-    state_kwargs={'mode':selection_mode}
-    if stack_window is not None: state_kwargs['arcane_stack_window']=stack_window
-    elif stack_hold is not None: state_kwargs['arcane_stack_hold']=stack_hold
-    state=public_state(fields,now,**state_kwargs)
+    state=runtime_public_state(fields,now,mode=selection_mode,runtime_state=runtime_state)
     if state is None: return {'status':'UNKNOWN','reason':'等待有效且新鲜的 Format 10 公开帧','candidate':None,'rows':[]}
     if not isinstance(fields,dict): return {'status':'UNKNOWN','reason':'观察字段未知','candidate':None,'rows':[]}
     state['read_only']=True; state['engine_available']=False
-    if isinstance(runtime_state,dict):
-        runtime_copy={k:v for k,v in runtime_state.items()
-                      if k not in ('arcane_stack_hold','arcane_stack_window')}
-        state.update(runtime_copy)
     trigger_policy = trigger_policy if isinstance(trigger_policy, TriggerPolicyState) else TriggerPolicyState()
     qualifications=action_public_state(fields.get('动作目录'),fields.get('技能属性目录'))
     actions=fields.get('动作目录') if isinstance(fields.get('动作目录'),list) else []
@@ -109,16 +102,10 @@ def preview_priority(rows, fields, now, runtime_state=None, trigger_policy=None,
     ordered=sorted(rows.items())
     # 自动攻击/射击/魔杖是开关键：已公开确认开启就不重复派发，避免来回切换。
     # 6603 用 IsCurrentSpell；5019/75 用动作栏公开自动重复状态。UNKNOWN 不等于 FALSE。
+    # 6603 仅按 APL 行序参与，不因选中敌对目标提前到首位；需要起手时由行序决定。
     continuous_state={6603:fields.get('自动攻击状态'),
                       5019:fields.get('射击状态'),
                       75:fields.get('自动射击状态')}
-    attack_state=continuous_state[6603]
-    if (selection_mode=='priority' and attack_state is False and fields.get('目标存在')==1
-            and fields.get('目标敌对')==1 and fields.get('目标存活')==1):
-        attack=next((pair for pair in ordered if isinstance(pair[1],dict)
-                     and pair[1].get('spellID')==6603 and pair[1].get('enabled',True) is True
-                     and pair[1].get('group') is None),None)
-        if attack: ordered=[attack]+[pair for pair in ordered if pair[0]!=attack[0]]
     for index,row in ordered:
         if not isinstance(row,dict):
             trace.append({'index':index,'result':None,'reason':'条目格式未知'}); unknown.append(index); continue
@@ -448,17 +435,9 @@ def observe_priority_edges(rows, fields, now, trigger_policy, runtime_state=None
         return
     # 重触发观察与实际求值使用相同的来源能力及状态校验，避免边沿状态分叉。
     # 奥冲层数窗口按同一口径透传，防止边沿判定与派发判定不一致。
-    stack_window=runtime_state.get('arcane_stack_window') if isinstance(runtime_state,dict) else None
-    stack_hold=runtime_state.get('arcane_stack_hold') if isinstance(runtime_state,dict) else None
-    state_kwargs={'mode':'priority'}
-    if stack_window is not None: state_kwargs['arcane_stack_window']=stack_window
-    elif stack_hold is not None: state_kwargs['arcane_stack_hold']=stack_hold
-    state=public_state(fields,now,**state_kwargs)
+    state=runtime_public_state(fields,now,mode='priority',runtime_state=runtime_state,builder=public_state)
     if state is None:
         return
-    if isinstance(runtime_state,dict):
-        state.update({k:v for k,v in runtime_state.items()
-                      if k not in ('arcane_stack_hold','arcane_stack_window')})
     trigger_policy.observe_combat(state.get('combat'))
     try: normalized=sequence(rows,16)
     except ValueError: return

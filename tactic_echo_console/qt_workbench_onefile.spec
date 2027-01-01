@@ -22,6 +22,7 @@ def _find_root(start):
 
 
 ROOT = _find_root(SPECPATH)
+PLUGIN_DIR = 'Tactic Echo Forever'
 VENDOR = os.environ.get('TEF_WGC_VENDOR', '')
 if not VENDOR or not os.path.isdir(VENDOR):
     raise RuntimeError('缺少精简版 windows_capture 供应目录；请先运行 prepare_wgc_vendor.py 并设置 TEF_WGC_VENDOR')
@@ -33,6 +34,7 @@ _DROP_BIN = ('cv2', 'qt6quick.dll', 'qt6qml.dll', 'qt6qmlmodels.dll', 'qt6pdf.dl
 _KEEP_PLUGIN = ('qwindows.dll', 'qmodernwindowsstyle.dll', 'qoffscreen.dll')
 
 _datas = [
+    (os.path.join(ROOT, PLUGIN_DIR), PLUGIN_DIR),
     (os.path.join(ROOT, 'assets', 'tray-frieren.ico'), 'assets'),
     (os.path.join(ROOT, 'assets', 'tray-frieren.png'), 'assets'),
     (os.path.join(ROOT, 'assets', 'attack_6603_default.png'), 'assets'),

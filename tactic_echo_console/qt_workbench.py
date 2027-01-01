@@ -4,9 +4,10 @@ import faulthandler
 import os
 import sys
 from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+from app_resources import repository_root
+from auto_update import startup_sync, write_restart_request
 if not getattr(sys,'frozen',False):
-    sys.path.insert(0,str(Path(__file__).resolve().parent))
-    from app_resources import repository_root
     sys.path.insert(0,str(repository_root()/'tek_lab'))
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QWidget, QMessageBox
@@ -38,7 +39,20 @@ def main():
         return 2
     try:
         with _Root() as root:
+            notice=''
+            if os.environ.get('TEF_AUTO_UPDATE_DISABLED')!='1':
+                from qt_prototype.app_settings import AppSettingsStore
+                enabled=AppSettingsStore(root/'app-settings.json').load().get('auto_update_enabled',True)
+                result=startup_sync(repository_root(),root,enabled=enabled)
+                notice=result.get('message','')
+                if result.get('restart'):
+                    write_restart_request(root,{'from_commit':result.get('from_commit',''),
+                                               'to_commit':result.get('to_commit','')})
+                    print('自动更新完成，请求启动器重新启动 TEC。',file=sys.stderr)
+                    return 0
             window=Workbench(root,observe=True); window.show()
+            if notice:
+                QTimer.singleShot(0,lambda:window.statusBar().showMessage('自动更新：'+notice,12000))
             return app.exec()
     finally:
         guard.close()

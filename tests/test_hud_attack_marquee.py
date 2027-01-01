@@ -89,7 +89,7 @@ def test_paint_with_marquee_runs_in_all_modes(app):
 
 
 def test_paint_with_status_badge_runs_in_all_modes(app):
-    """状态角标灰化时真实 paintEvent 在三种模式下均不抛异常，避免画面冻结在旧橙黄帧。"""
+    """状态角标显示时真实 paintEvent 在三种模式下均不抛异常，且不影响图标亮度。"""
     h = ObservationHud()
     h.set_recommendation(_icon(), '寒冰箭', attack=False)
     h.set_recommendation_status('脱战暂停')
@@ -261,26 +261,25 @@ def test_dispatch_glow_suppressed_out_of_combat(app, tmp_path, monkeypatch):
     w.close()
 
 
-def test_attacking_status_keeps_icon_bright_and_marquee_on(app):
-    """'攻击中' 角标表示开关技能已公开确认开启：图标保持正常亮度，绿灯下跑马灯亮。"""
+@pytest.mark.parametrize('status', [None, '攻击中', '无候选', '脱战暂停'])
+def test_status_badge_never_dims_icon_or_stops_marquee(app, status):
+    """状态角标只是只读文字，不改变自动攻击图标亮度，也不熄灭绿灯跑马灯。"""
     h = ObservationHud()
     h.set_recommendation(_icon(), '自动攻击', attack=True)
     h.set_control_state('open', True, lamp='dispatch')
-    h.set_recommendation_status('攻击中')
-    assert h.recommendation_status == '攻击中'
-    assert h.diagnostic_state()['推荐状态'] == '攻击中'
+    h.set_recommendation_status(status)
+    assert h.recommendation_status == status
+    assert h.diagnostic_state()['推荐状态'] == status
     assert h.marquee_active() is True
-    # 非绿灯（待机/停止）仍不亮跑马灯；其余角标（如脱战暂停）也继续熄灭。
+    # 非绿灯（待机/停止）仍不亮跑马灯。
     h.set_control_state('open', True, lamp='standby')
     assert h.marquee_active() is False
     h.set_control_state('open', True, lamp='dispatch')
-    h.set_recommendation_status('无候选')
-    assert h.marquee_active() is False
-    h.set_recommendation_status('攻击中')
     h.show(); app.processEvents()
     for mode in ObservationHud.SIZES:
         h.set_mode(mode)
         h._tick_marquee()
         h.update(); app.processEvents()
-        assert h.recommendation_status == '攻击中'
+        assert h.recommendation_status == status
+        assert h.marquee_active() is True
     h.close()

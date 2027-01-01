@@ -50,7 +50,7 @@ def test_outside_combat_filter_shared_by_dispatch_and_hud():
     assert not narrowed_pull and len(active_all) == 2
 
 
-def test_hud_status_overlay_distinguishes_paused_from_dispatch(app):
+def test_hud_status_badge_does_not_suppress_marquee(app):
     from qt_prototype.hud import ObservationHud
 
     hud = ObservationHud()
@@ -59,7 +59,7 @@ def test_hud_status_overlay_distinguishes_paused_from_dispatch(app):
     assert hud.marquee_active() is True
     assert hud.diagnostic_state()['推荐状态'] is None
     hud.set_recommendation_status('脱战暂停')
-    assert hud.marquee_active() is False
+    assert hud.marquee_active() is True
     assert hud.diagnostic_state()['推荐状态'] == '脱战暂停'
     hud.set_recommendation_status(None)
     assert hud.marquee_active() is True

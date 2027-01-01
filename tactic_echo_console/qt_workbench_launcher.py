@@ -3,6 +3,7 @@ import ctypes
 import io
 import os
 import runpy
+import subprocess
 import sys
 import traceback
 from pathlib import Path
@@ -10,6 +11,7 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path: sys.path.insert(0, str(SCRIPT_DIR))
 from app_resources import repository_root
+from auto_update import consume_restart_request
 
 ENTRY = SCRIPT_DIR / 'qt_workbench.py'
 REPO = repository_root()
@@ -51,13 +53,23 @@ if __name__ == '__main__':
         _alert('Qt 运行时依赖不完整，详见日志：\n' + str(LOG))
         raise SystemExit(1)
     sys.argv[0] = str(ENTRY)
+    exit_code = 0
     try:
         runpy.run_path(str(ENTRY), run_name='__main__')
     except SystemExit as exc:
-        code = exc.code
-        raise SystemExit(code if isinstance(code, int) else (0 if code is None else 1))
+        exit_code = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
     except Exception:
         detail = traceback.format_exc()
         print(detail, file=sys.stderr)
         _alert('Tactic Echo Console 工作台启动失败，详见日志：\n' + str(LOG))
         raise SystemExit(1)
+    # 自动更新完成后 TEC 已干净退出；由启动器重新拉起新进程加载同步后的源码。
+    workspace = Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'TEKNextQtWorkspace'
+    if exit_code == 0 and os.environ.get('TEF_AUTO_UPDATE_RESTARTED') != '1' \
+            and consume_restart_request(workspace):
+        env = os.environ.copy()
+        env['TEF_AUTO_UPDATE_RESTARTED'] = '1'
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]],
+                         env=env, cwd=str(REPO), close_fds=True,
+                         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    raise SystemExit(exit_code)

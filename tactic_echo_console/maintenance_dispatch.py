@@ -5,7 +5,7 @@ import copy
 import math
 from maintenance_preview import evaluate_row, cdm_state
 from strategy_preview import (action_key_conflicts, action_public_state,
-                              public_state as format10_public_state, select_direct_action,
+                              runtime_public_state, select_direct_action,
                               select_direct_spell_action, with_item_state,
                               runtime_dispatch_context)
 from plan_model import sequence
@@ -284,12 +284,11 @@ class SingleAttempt:
             if not isinstance(records,(list,tuple)) or len(records)!=metadata.get('total') or any(not isinstance(r,dict) or r.get('revision')!=metadata['revision'] for r in records):
                 self.reason='观察配置尚未完整接收'; return None
         evaluation_mode='maintenance' if self.source=='maintenance' else 'list' if self.source=='sequence' else 'priority'
-        state=format10_public_state(fields,now,mode=evaluation_mode)
+        state=runtime_public_state(fields,now,mode=evaluation_mode,runtime_state=runtime_state)
         if state is None:
             self.reason='Format 10 公开状态帧无效或过期'; return None
         allow_native_cdm=state.get('allow_native_cdm') is True
         state.update(action_public_state(actions,fields.get('技能属性目录')))
-        if isinstance(runtime_state,dict): state.update(runtime_state)
         # 使用当前配置分页重新确认 CDM 身份与完整性；公开环境条件复用同一份格式化结果。
         if needs_cdm:
             observed=cdm_state(records,now,expected_total=metadata.get('total'),

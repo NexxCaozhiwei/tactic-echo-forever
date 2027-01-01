@@ -156,6 +156,37 @@ def test_UI只读预览面板_真值门槛与HUD一致(app, tmp_path):
         w.close()
 
 
+def test_四格NULL帧_预览与末次复核共用层数窗口_不因光环层数未知阻断():
+    """回归：战斗中奥冲观察为 PUB_NIL 时，HUD 按窗口推荐奥术冲击，
+    末次复核也必须复用同一状态构造，不能报「光环层数未知：没有连续阈值观察槽」。"""
+    from condition_capabilities import CLASS_IDS
+    from maintenance_dispatch import SingleAttempt
+    from strategy_preview import runtime_public_state
+    from maintenance_preview import evaluate_row
+
+    fields = make_fields((None, None, None, None))
+    fields.update({
+        '职业': CLASS_IDS['MAGE'], '玩家存活': 1, '施法': 0,
+        '采集帧身份': {'session': 11, 'tick': 1, 'observed_at': fields['观察帧时间']},
+        '游戏派发控制': {'quality': 'VALID', 'revision': 1, 'permission': True,
+                     'signal': True, 'intent': True, 'mode': 'auto', 'gate': 1},
+        '施法事件观察': {'身份版本': 2, '序号': 1, '事件': []},
+    })
+    window = ArcaneStackWindow()
+    window.observe(fields)
+    runtime = {'arcane_stack_window': window, 'arcane_gate_truth': True}
+    now = fields['观察帧时间'] + 0.01
+    report = preview_priority(rows(), fields, now, runtime_state=runtime)
+    assert report['candidate']['spellID'] == AB
+    state = runtime_public_state(fields, now, mode='priority', runtime_state=runtime)
+    assert state['aura_stacks'][SID]['value'] == 0
+    assert evaluate_row(rows()[1], state)[0] is True
+    run = SingleAttempt()
+    assert run.arm_priority(rows(), 'MAGE')
+    decision = run.choose(fields, fields['动作目录'], now, runtime_state=runtime)
+    assert decision is not None and decision.spell_id == AB, run.reason
+
+
 @pytest.fixture(scope='module')
 def app():
     from PySide6.QtWidgets import QApplication
