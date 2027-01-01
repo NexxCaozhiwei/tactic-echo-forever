@@ -13,7 +13,7 @@ if ($LASTEXITCODE -ne 0) { throw '未找到WGC运行依赖；请执行 python -m
 $previousPythonPath=$env:PYTHONPATH
 try {
     $env:PYTHONPATH=if ($previousPythonPath) { "$repo;$previousPythonPath" } else { $repo }
-    & $python -m pytest (Join-Path $lab 'tests/test_qt_workspace.py') (Join-Path $lab 'tests/test_qt_prototype.py') (Join-Path $lab 'tests/test_qt_software_services.py') (Join-Path $lab 'tests/test_wgc_matrix_capture.py') (Join-Path $lab 'tests/test_attack_default_icon.py') (Join-Path $lab 'tests/test_casc_resources.py') (Join-Path $lab 'tests/test_resource_mapping_persistence.py') (Join-Path $lab 'tests/test_resource_sync_lifecycle.py') -q
+    & $python -m pytest (Join-Path $lab 'tests/test_qt_workspace.py') (Join-Path $lab 'tests/test_qt_software_services.py') (Join-Path $lab 'tests/test_wgc_matrix_capture.py') (Join-Path $lab 'tests/test_attack_default_icon.py') (Join-Path $lab 'tests/test_casc_resources.py') (Join-Path $lab 'tests/test_resource_mapping_persistence.py') (Join-Path $lab 'tests/test_resource_sync_lifecycle.py') (Join-Path $lab 'tests/test_data_root_migration.py') -q
 } finally {
     $env:PYTHONPATH=$previousPythonPath
 }
