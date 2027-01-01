@@ -4,9 +4,9 @@ import time
 
 from binding_codes import binding_from_token
 from maintenance_preview import evaluate_row, preview as preview_rows
-from strategy_preview import action_public_state, public_state
+from strategy_preview import action_public_state, item_public_state, public_state, with_item_state
 from plan_model import sequence
-from condition_capabilities import MAINTENANCE_SUPPORTED_CLASSES
+from condition_capabilities import CLASS_IDS
 
 
 def trace_maintenance(config, class_token, fields, now=None, runtime_state=None):
@@ -35,7 +35,9 @@ def trace_maintenance(config, class_token, fields, now=None, runtime_state=None)
             result.append({'index': index, 'spellID': None, 'status': 'UNKNOWN', 'reason': '条目格式无效'})
             continue
         spell_id = row.get('spellID')
-        strategy_result, strategy_reason = evaluate_row(row, state)
+        row_kind = row.get('kind', 'spell')
+        row_state = with_item_state(state, actions, spell_id) if row_kind == 'item' else state
+        strategy_result, strategy_reason = evaluate_row(row, row_state)
         if row.get('enabled', True) is False:
             result.append({'index': index, 'spellID': spell_id, 'status': 'DISABLED', 'reason': '条目已停用', 'strategy_result': strategy_result, 'strategy_reason': strategy_reason})
             continue
@@ -47,34 +49,49 @@ def trace_maintenance(config, class_token, fields, now=None, runtime_state=None)
             continue
 
         blockers = []
-        if class_token not in MAINTENANCE_SUPPORTED_CLASSES:
-            blockers.append('当前增益维护运行链尚未支持职业 '+str(class_token))
+        if class_token not in CLASS_IDS:
+            blockers.append('增益维护职业身份未知：' + str(class_token))
         qualifications = fields.get('当前精确技能资格')
         qualification = qualifications.get(spell_id) if isinstance(qualifications, dict) and type(spell_id) is int else None
-        action_qualifications = action_public_state(actions,fields.get('技能属性目录'))
-        qualification_components = {
-            field: action_qualifications.get(field, {}).get(spell_id) if type(spell_id) is int else None
-            for field in ('learned', 'usable', 'power_ok', 'in_range', 'passive', 'cooldown_active')
-        }
+        if row_kind == 'item':
+            item_info = item_public_state(actions, spell_id) if type(spell_id) is int else {}
+            qualification_components = {
+                'learned': None, 'usable': item_info.get('usable'), 'power_ok': item_info.get('power_ok'),
+                'in_range': item_info.get('in_range'), 'passive': None,
+                'cooldown_active': item_info.get('cooldown_active')}
+        else:
+            action_qualifications = action_public_state(actions, fields.get('技能属性目录'))
+            qualification_components = {
+                field: action_qualifications.get(field, {}).get(spell_id) if type(spell_id) is int else None
+                for field in ('learned', 'usable', 'power_ok', 'in_range', 'passive', 'cooldown_active')
+            }
         passed_unknown = []
-        matches = [a for a in actions if isinstance(a, dict) and a.get('kind') == 'spell' and a.get('id') == spell_id] if isinstance(actions, list) else []
+        if row_kind == 'item':
+            matches = [a for a in actions if isinstance(a, dict) and a.get('kind') == 'item' and a.get('id') == spell_id] if isinstance(actions, list) else []
+        else:
+            matches = [a for a in actions if isinstance(a, dict) and a.get('kind') == 'spell' and a.get('id') == spell_id] if isinstance(actions, list) else []
+            if not matches:
+                matches = [a for a in actions if isinstance(a, dict) and a.get('kind') == 'macro' and a.get('id') == spell_id] if isinstance(actions, list) else []
         if len(matches) == 1:
-            for field, label in (('learned', '技能学习状态'), ('usable', '技能可用性'), ('power_ok', '资源状态')):
+            qualification_fields = (('usable', '物品可用性'), ('power_ok', '资源状态')) if row_kind == 'item' else (
+                ('learned', '技能学习状态'), ('usable', '技能可用性'), ('power_ok', '资源状态'))
+            for field, label in qualification_fields:
                 value = qualification_components[field]
                 if value is False:
-                    blockers.append('公开技能资格未通过：' + label)
+                    blockers.append('公开物品资格未通过：' + label if row_kind == 'item' else '公开技能资格未通过：' + label)
                 elif value is not True:
                     if field in ('usable', 'power_ok'):
                         passed_unknown.append(label)
                     else:
-                        blockers.append('公开技能资格未知：' + label)
+                        blockers.append(('公开物品资格未知：' if row_kind == 'item' else '公开技能资格未知：') + label)
+            if row_kind != 'item':
+                if not passive_qualification_passes(qualification_components['passive']):
+                    blockers.append('法术书公开标记为被动技能')
+                elif qualification_components['passive'] is not False:
+                    passed_unknown.append('被动属性')
             cooldown_active = qualification_components['cooldown_active']
-            if not passive_qualification_passes(qualification_components['passive']):
-                blockers.append('法术书公开标记为被动技能')
-            elif qualification_components['passive'] is not False:
-                passed_unknown.append('被动属性')
             if not cooldown_qualification_passes(cooldown_active):
-                blockers.append('技能处于公开冷却中；默认禁止派发')
+                blockers.append('物品处于公开冷却中；默认禁止派发' if row_kind == 'item' else '技能处于公开冷却中；默认禁止派发')
             elif cooldown_active is not False:
                 passed_unknown.append('冷却状态')
         if not isinstance(fields.get('采集帧身份'), dict):
@@ -102,7 +119,8 @@ def trace_maintenance(config, class_token, fields, now=None, runtime_state=None)
                            'passed_unknown': passed_unknown,
                            'action_count': len(matches), 'key': key})
             continue
-        reason = '策略、必要学习／冷却状态、动作及唯一按键通过；仍需输入保护门禁'
+        reason = ('策略、物品可用性／冷却状态、动作及唯一按键通过；仍需输入保护门禁' if row_kind == 'item'
+                  else '策略、必要学习／冷却状态、动作及唯一按键通过；仍需输入保护门禁')
         if passed_unknown:
             reason += '；资格未知按约束放行：' + '、'.join(passed_unknown)
         result.append({'index': index, 'spellID': spell_id, 'status': 'READY_FOR_GATES',

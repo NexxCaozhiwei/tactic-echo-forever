@@ -95,3 +95,16 @@ def test_trace_uses_same_local_cast_history_as_maintenance_preview():
     ready=trace_maintenance(config,'MAGE',observed,10.1,
                             runtime_state={'internal_cooldown_ready':{(10157,3):True}})
     assert ready['rows'][0]['strategy_result'] is True
+
+
+def test_trace_supports_item_rows_for_all_classes():
+    observed=fields()
+    observed['采集帧身份']={'session':1,'tick':1,'observed_at':10.0}
+    observed['动作目录']=[{'kind':'item','id':50001,'key':7,
+        'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}]
+    config={'enabled':True,'rows':{1:{'kind':'item','spellID':50001,'strategies':{
+        1:{'mode':'use','conditions':{1:{'kind':'usable','value':True}}}}}}}
+    report=trace_maintenance(config,'ROGUE',observed,10.1)
+    assert report['rows'][0]['status']=='READY_FOR_GATES'
+    assert report['rows'][0]['qualification_components']['usable'] is True
+    assert report['priority']['status']=='CANDIDATE'

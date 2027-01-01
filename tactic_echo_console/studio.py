@@ -10,13 +10,14 @@ import time
 import uuid
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog, simpledialog
+from app_resources import data_root
 
 if os.environ.get('TEK_NEXT_WORKSPACE'):
     ROOT=Path(os.environ['TEK_NEXT_WORKSPACE'])
 elif getattr(sys,'frozen',False) and 'Candidate' in Path(sys.executable).stem:
     ROOT=Path(sys.executable).resolve().parent/'candidate-data'
 else:
-    ROOT=Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'TEKNextLab'
+    ROOT=data_root('TacticEchoLab', 'TEKNextLab')
 FILE = ROOT / 'workspace.json'
 if not getattr(sys, 'frozen', False):
     sys.path.insert(0, str(Path(__file__).resolve().parent))

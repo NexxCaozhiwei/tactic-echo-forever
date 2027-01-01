@@ -6,6 +6,7 @@ import tempfile
 import time
 import uuid
 from pathlib import Path
+from app_resources import data_root
 
 TERMINAL={'SUCCEEDED','FAILED','NOT_SENT','NO_START_TIMEOUT','ACTION_ACTIVE','UNCONFIRMED','REVIEWED_UNKNOWN'}
 REVIEW_STAGES={'INPUT_CALLING','INPUT_UNKNOWN'}
@@ -28,7 +29,7 @@ INPUT_OUTCOMES={
 
 class PendingJournal:
     def __init__(self,path=None):
-        root=Path(os.environ.get('LOCALAPPDATA',str(Path.home()))) / 'TEKNextLab'
+        root=data_root('TacticEchoLab', 'TEKNextLab')
         self.path=Path(path) if path is not None else root/'maintenance-pending-v1.json'
         self.last_request_id=None
         # 未确认记录独立归档：在线账本只保留最近若干条，其余完整追加到这里。
@@ -130,7 +131,7 @@ class PendingJournal:
         if not isinstance(active,dict) or active.get('status')!='PENDING':
             return {'state':'CLEAR'}
         return {key:active.get(key) for key in
-                ('request_id','stage','source','spellID','row_index','session','tick',
+                ('request_id','stage','source','spellID','action_kind','row_index','session','tick',
                  'input_outcome','input_reason') if key in active} | {'state':active.get('stage')}
 
     def exists(self):
@@ -141,6 +142,7 @@ class PendingJournal:
     @staticmethod
     def _record(decision,request_id):
         return {'request_id':request_id,'status':'PENDING','stage':'PREPARED','spellID':decision.spell_id,
+                'action_kind':getattr(decision,'action_kind','spell'),
                 'row_index':decision.row_index,
                 'token':decision.token,'session':decision.session,'tick':decision.tick,
                 'observed_at':decision.observed_at,'control_revision':decision.control_revision,

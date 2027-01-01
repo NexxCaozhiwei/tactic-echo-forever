@@ -392,22 +392,82 @@ def test_game_dispatch_controls_are_required_and_fail_closed():
     fields.pop('游戏派发控制')
     assert run.choose(fields,actions,10.2) is None and '未知' in run.reason
     for patch,reason in (({'quality':'UNKNOWN'},'未知'),({'permission':False},'许可'),
-                         ({'signal':False},'信号'),({'intent':False},'意图'),
-                         ({'gate':0},'门禁已关闭'),({'gate':2},'等待进入战斗'),
-                         ({'mode':'stop'},'停止模式'),({'mode':'semi'},'半自动')):
+                         ({'signal':False},'信号'),({'mode':'stop'},'停止模式'),({'mode':'semi'},'半自动')):
         config,fields,actions=data(); fields['游戏派发控制'].update(patch)
         run=SingleAttempt(); assert run.arm(config,'MAGE')
         assert run.choose(fields,actions,10.2) is None and reason in run.reason
+    # 战斗中 intent／gate 仍严格阻断。
+    for patch,reason in (({'intent':False},'意图'),({'gate':0},'门禁已关闭'),({'gate':2},'等待进入战斗')):
+        config,fields,actions=data(); fields['战斗']=1; fields['游戏派发控制'].update(patch)
+        run=SingleAttempt(); assert run.arm(config,'MAGE')
+        assert run.choose(fields,actions,10.2) is None and reason in run.reason
 
-def test_auto_mode_requires_combat_but_manual_mode_allows_out_of_combat_maintenance():
-    config,fields,actions=data(); fields['游戏派发控制']['mode']='auto'
+def test_auto_mode_requires_combat_for_priority_but_maintenance_allows_out_of_combat():
+    # 增益维护脱战时补增益／使用物品：不依赖游戏端自动模式的运行意图与门禁状态。
+    for patch in ({'mode':'auto','intent':False,'gate':2},
+                  {'mode':'auto','intent':False,'gate':0},
+                  {'mode':'auto','intent':True,'gate':1},
+                  {'mode':'manual','intent':True,'gate':1}):
+        config,fields,actions=data(); fields['游戏派发控制'].update(patch)
+        run=SingleAttempt(); assert run.arm(config,'MAGE')
+        assert run.choose(fields,actions,10.2) is not None, (patch,run.reason)
+    config,fields,actions=data(); fields['战斗']=1; fields['游戏派发控制'].update(mode='auto',intent=False,gate=1)
     run=SingleAttempt(); assert run.arm(config,'MAGE')
-    assert run.choose(fields,actions,10.2) is None and '公开战斗状态' in run.reason
-    # 仅 HUD 左键 15 秒拉怪窗口内授权脱战先手；窗口外仍阻断。
-    assert run.choose(fields,actions,10.2,outside_combat_allowed=lambda:False) is None
-    assert run.choose(fields,actions,10.2,outside_combat_allowed=lambda:True) is not None
-    fields['战斗']=1
+    assert run.choose(fields,actions,10.2) is None and '意图' in run.reason
+    fields['游戏派发控制'].update(intent=True)
     assert run.choose(fields,actions,10.2) is not None
+    # 普通 APL 自动模式脱战仍阻断，除非处于 HUD 15 秒拉怪窗口。
+    _,fields,actions=data(); fields['动作目录']=actions
+    fields['当前精确技能资格'][10157]=True
+    fields['游戏派发控制'].update(mode='auto',intent=True,gate=1)
+    rows={1:{'spellID':10157,'enabled':True,'strategies':{1:{'mode':'use','conditions':{1:{'kind':'combat','value':False}}}}}}
+    run=SingleAttempt(); assert run.arm_priority(rows,'MAGE')
+    assert run.choose(fields,actions,10.2) is None and '公开战斗状态' in run.reason
+    assert run.choose(fields,actions,10.2,outside_combat_allowed=lambda:True) is not None
+
+def test_maintenance_accepts_all_classes_and_rejects_unknown_class():
+    config,fields,actions=data(); fields['职业']=4
+    run=SingleAttempt(); assert run.arm(config,'ROGUE') and run.class_token=='ROGUE'
+    decision=run.choose(fields,actions,10.2)
+    assert decision is not None and decision.spell_id==10157
+    run=SingleAttempt(); assert not run.arm(config,'UNKNOWN') and '职业身份未知' in run.reason
+    run=SingleAttempt(); assert not run.arm(config,'')
+    config,fields,actions=data(); fields['职业']=8
+    run=SingleAttempt(); assert run.arm(config,'ROGUE')
+    assert run.choose(fields,actions,10.2) is None and '未知' in run.reason
+
+def test_maintenance_item_row_uses_item_identity_and_qualification():
+    config={'enabled':True,'rows':{1:{'kind':'item','spellID':50001,'enabled':True,'name':'治疗药水',
+        'strategies':{1:{'mode':'use','conditions':{1:{'kind':'combat','value':False}}}}}}}
+    _,fields,actions=data()
+    fields['游戏派发控制'].update(mode='auto',intent=False,gate=2)
+    item={'kind':'item','id':50001,'key':7,'name':'治疗药水',
+          'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True,'loss_control_clear':True}}
+    actions.append(item)
+    run=SingleAttempt(); assert run.arm(config,'MAGE')
+    decision=run.choose(fields,actions,10.2)
+    assert decision is not None and decision.spell_id==50001 and decision.action_kind=='item'
+    assert run.seal(decision) and run.attempted_action_kind=='item'
+    item['public_state']['cooldown_ready']=False
+    run=SingleAttempt(); assert run.arm(config,'MAGE')
+    assert run.choose(fields,actions,10.2) is None and '冷却' in run.reason
+    item['public_state'].update(cooldown_ready=True,usable=False)
+    assert run.choose(fields,actions,10.2) is None and '未通过' in run.reason
+    actions.pop()
+    assert run.choose(fields,actions,10.2) is None and '物品' in run.reason
+
+def test_maintenance_macro_row_binds_macro_action_and_rejects_unknown_kind():
+    config,fields,actions=data()
+    config['rows'][1]={'spellID':10157,'kind':'macro','enabled':True,'name':'奥术智慧',
+        'strategies':{1:{'mode':'use','conditions':{1:{'kind':'cdmBuff','value':False,'spellID':10157}}}}}
+    actions=[{'kind':'macro','id':10157,'key':7,'learned':True,
+              'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}]
+    run=SingleAttempt(); assert run.arm(config,'MAGE')
+    decision=run.choose(fields,actions,10.2)
+    assert decision is not None and decision.action_kind=='macro' and decision.spell_id==10157
+    config['rows'][1]['kind']='bogus'
+    run=SingleAttempt(); assert run.arm(config,'MAGE')
+    assert run.choose(fields,actions,10.2) is None and '动作类型无效' in run.reason
 
 def test_semi_auto_requires_physical_trigger_ticket_and_consumes_it_before_send():
     from types import SimpleNamespace

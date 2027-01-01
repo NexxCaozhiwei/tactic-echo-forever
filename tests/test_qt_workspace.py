@@ -1426,22 +1426,36 @@ def test_existing_unsupported_condition_and_40_yard_radius_are_visibly_preserved
     legacy=ConditionDialog(None,{'kind':'arcaneBlastStacks','min':1,'max':2},mode='priority',class_token='MAGE')
     assert legacy.description.text().find('没有接入公开 AP 字段')>=0
 
-def test_maintenance_scope_is_explicit_and_non_mage_cannot_start(app,tmp_path):
+def test_maintenance_scope_covers_all_classes(app,tmp_path,monkeypatch):
     import copy
+    from types import SimpleNamespace
+    import qt_prototype.workbench as module
     from maintenance_dispatch import SingleAttempt
     config={'enabled':True,'rows':{1:{'spellID':25780,'enabled':True}}}
-    run=SingleAttempt(); assert not run.arm(config,'ROGUE')
-    assert '仅支持法师' in run.reason
+    run=SingleAttempt(); assert run.arm(config,'ROGUE') and run.class_token=='ROGUE'
+    assert not run.arm(config,'UNKNOWN') and '职业身份未知' in run.reason
     data={'maintenance':{'ROGUE':copy.deepcopy(config)}}
     w=Workbench(tmp_path,observe=False); w.workspace.data=copy.deepcopy(data); w.workspace.saved=copy.deepcopy(data)
     w.current_class='ROGUE'; w.browse='ROGUE'; w.refresh_plans(); w.workspace.saved=copy.deepcopy(w.workspace.data)
     index=next(i for i,plan in enumerate(w.plans) if plan[0]=='增益与紧急')
-    assert '仅法师可运行' in w.plan_model.item(index).text()
+    assert '仅法师' not in w.plan_model.item(index).text()
     w.plan_tree.setCurrentIndex(w.plan_model.index(index,0))
     ready,reason=w._dispatch_start_readiness()
-    assert not ready and '仅支持法师' in reason
+    assert ready and '可启动' in reason, reason
+    class FakeProtection:
+        def __init__(self): self.started=False
+        def start(self): self.started=True; return True
+        def stop(self): self.started=False; return True,'stopped'
+        def preflight(self,binding): return None,'fake'
+    class FakeLease:
+        def acquire(self): return True
+        def close(self): pass
+    monkeypatch.setattr(module,'InputProtection',FakeProtection)
+    monkeypatch.setattr(module,'MaintenanceLease',FakeLease)
     w.arm_maintenance()
-    assert not w.maintenance_active and '仅支持实时法师职业' in w.maintenance_status.text()
+    assert w.maintenance_active and w.maintenance_run.phase=='ARMED'
+    assert w.maintenance_run.class_token=='ROGUE'
+    w.stop_maintenance('测试结束')
     w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
 
 def test_advanced_apl_and_group_settings_edit_existing_fields(app,tmp_path):
@@ -1468,6 +1482,113 @@ def test_advanced_apl_and_group_settings_edit_existing_fields(app,tmp_path):
     saved=w.workspace.data['classProfiles']['MAGE:base']['single'][1]['group']
     assert saved['exit']=='next' and saved['maintain'] is False and saved['adoptCurrentCast'] is False
     w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
+
+def test_qt_maintenance_library_adds_items_and_macros_for_rogue(app,tmp_path):
+    data={'maintenance':{'ROGUE':{'enabled':False,'rows':{}}}}
+    w=Workbench(tmp_path,observe=False); w.current_class='ROGUE'; w.browse='ROGUE'
+    w.workspace.data=copy.deepcopy(data); w.workspace.saved=copy.deepcopy(data); w.refresh_plans()
+    w.actions=[{'kind':'item','id':50001,'name':'治疗药水','key':7,'button':1,
+                'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}},
+               {'kind':'macro','id':133,'name':'火球宏','key':6,'button':2,'learned':True,
+                'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}]
+    index=next(i for i,plan in enumerate(w.plans) if plan[0]=='增益与紧急')
+    w.plan_tree.setCurrentIndex(w.plan_model.index(index,0))
+    w.library_source.setCurrentIndex(w.library_source.findData('全部'))
+    w.refresh_library()
+    def library_index(kind, action_id):
+        for row in range(w.library_model.rowCount()):
+            action=w.library_model.item(row).data(Qt.ItemDataRole.UserRole)
+            if isinstance(action,dict) and action.get('kind')==kind and action.get('id')==action_id:
+                return w.library_model.index(row,0)
+        raise AssertionError((kind,action_id))
+    w.add_library_skill(library_index('item',50001))
+    item_row=w.workspace.data['maintenance']['ROGUE']['rows'][1]
+    assert item_row=={'kind':'item','spellID':50001,'name':'治疗药水','enabled':True,
+                      'strategies':{1:{'mode':'use','conditions':{1:{'kind':'usable','value':True}}}}}
+    w.add_library_skill(library_index('macro',133))
+    macro_row=w.workspace.data['maintenance']['ROGUE']['rows'][2]
+    assert macro_row['spellID']==133 and macro_row.get('kind','spell')=='spell'
+    w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
+
+
+def test_qt_maintenance_item_dispatches_out_of_combat_and_defers_receipt(app,tmp_path,monkeypatch):
+    import queue, threading, time
+    from types import SimpleNamespace
+    import qt_prototype.workbench as module
+    config={'enabled':True,'rows':{1:{'kind':'item','spellID':50001,'enabled':True,'strategies':{
+        1:{'mode':'use','conditions':{1:{'kind':'usable','value':True}}}}}}}
+    fields={'采集帧身份':{'session':3,'tick':41,'observed_at':time.monotonic(),'bounds':(0,0,100,100)},
+            '观察帧时间':time.monotonic(),'环境观察原始页':{0:0,10:0},
+            '职业':4,'玩家存活':1,'战斗':0,'施法':0,'目标存在':0,
+            '施法事件观察':{'序号':7,'事件':[],'身份版本':2},
+            '游戏派发控制':{'quality':'VALID','permission':True,'signal':True,
+                           'mode':'manual','intent':False,'gate':2,'revision':1},
+            '动作目录':[{'kind':'item','id':50001,'key':7,'button':1,
+                         'public_state':{'usable':True,'power_ok':True,'in_range':True,'cooldown_ready':True}}]}
+    fields['技能属性目录']={}
+    class Protection:
+        def __init__(self):
+            self.started=False; self.sent=[]
+            self.guard=SimpleNamespace(epoch=lambda:0)
+            self.dispatcher=SimpleNamespace(recovery_pending=lambda:False,dispatch=self.dispatch)
+        def dispatch(self,plan): self.sent.append(plan); return SimpleNamespace(sent=True,reason='fake_sent')
+        def start(self): self.started=True; return True
+        def stop(self): self.started=False; return True,'fake_stopped'
+        def observe_frame(self,*args,**kwargs): return True
+        def preflight(self,binding): return object(),'fake_preflight'
+        def recheck(self,permit): return True,'fake_recheck'
+    class Lease:
+        def acquire(self): return True
+        def close(self): pass
+    class Journal:
+        def __init__(self): self.active=None; self.deferred=[]
+        def unconfirmed_spell_ids(self): return {d['request_id'] for d in self.deferred}
+        def exists(self): return self.active is not None
+        def seal(self,decision,request_id=None): self.active=request_id or 'maintenance'; return True
+        def mark_input_calling(self,request_id): return self.active==request_id
+        def mark_input_outcome(self,request_id,outcome,reason): return self.active==request_id
+        def resolve(self,request_id,status,receipt):
+            if self.active!=request_id: return False
+            self.active=None; return True
+        def defer_unconfirmed(self,request_id,reason,evidence):
+            self.deferred.append({'request_id':request_id,'reason':reason,'action_kind':'item'})
+            if self.active==request_id: self.active=None
+            return True
+        def clear(self): return True
+    protection=Protection()
+    monkeypatch.setattr(module,'InputProtection',lambda:protection)
+    monkeypatch.setattr(module,'MaintenanceLease',Lease)
+    monkeypatch.setattr(module,'PendingJournal',Journal)
+    w=Workbench(tmp_path,observe=False); w.dispatch_mode='manual'
+    w.workspace.data={'maintenance':{'ROGUE':copy.deepcopy(config)}}
+    w.workspace.saved=copy.deepcopy(w.workspace.data)
+    w.current_class='ROGUE'; w.browse='ROGUE'; w.refresh_plans()
+    w.workspace.saved=copy.deepcopy(w.workspace.data)
+    index=next(i for i,plan in enumerate(w.plans) if plan[0]=='增益与紧急')
+    w.plan_tree.setCurrentIndex(w.plan_model.index(index,0))
+    w.maintenance_start.click()
+    assert w.maintenance_run.phase=='ARMED' and w.maintenance_active
+    class Observer:
+        def __init__(self): self.events=queue.Queue(); self.stop_event=threading.Event(); self.latest=('OBSERVING','正常',fields); self.thread=None
+        def stop(self): self.stop_event.set()
+    stamp=time.monotonic()
+    fields['采集帧身份']['observed_at']=stamp; fields['观察帧时间']=stamp
+    w.observer=Observer(); w.observer.events.put(w.observer.latest); w.poll()
+    assert w.maintenance_run.phase=='LOCKED' and w.maintenance_input_sent and len(protection.sent)==1
+    assert w.maintenance_run.attempted_action_kind=='item'
+    first_request=w.maintenance_request_id
+    item_stamp=time.monotonic(); item_fields=copy.deepcopy(fields)
+    item_fields['采集帧身份'].update(tick=42,observed_at=item_stamp); item_fields['观察帧时间']=item_stamp
+    w.observer.latest=('OBSERVING','正常',item_fields); w.observer.events.put(w.observer.latest); w.poll()
+    assert w.maintenance_journal.deferred and w.maintenance_journal.deferred[0]['request_id']==first_request
+    assert w.maintenance_request_id!=first_request
+    assert w.maintenance_active and w.maintenance_run.phase=='ARMED' and not w.maintenance_input_sent
+    assert w.maintenance_retry_at is not None and w.maintenance_retry_at>=item_stamp
+    assert '物品输入已发送' in w.maintenance_status.text() and '750 毫秒' in w.maintenance_status.text()
+    assert len(protection.sent)==1
+    w.stop_maintenance('测试完成')
+    w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
+
 
 def test_qt_maintenance_remains_armed_until_exact_cast_receipt(app,tmp_path,monkeypatch):
     import copy, queue, threading, time

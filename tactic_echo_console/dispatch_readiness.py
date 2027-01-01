@@ -48,9 +48,9 @@ def dispatch_start_readiness(ctx: ReadinessContext):
         return False, '实时职业未知或与所选方案不匹配'
     if kind == '增益与紧急':
         if class_token not in MAINTENANCE_SUPPORTED_CLASSES:
-            return False, '增益维护当前仅支持法师；其他职业配置只保留，不可启动'
-        current = (ctx.workspace_data.get('maintenance') or {}).get('MAGE') if isinstance(ctx.workspace_data, dict) else None
-        saved = (ctx.workspace_saved.get('maintenance') or {}).get('MAGE')
+            return False, '增益维护方案职业未知，不可启动'
+        current = (ctx.workspace_data.get('maintenance') or {}).get(class_token) if isinstance(ctx.workspace_data, dict) else None
+        saved = (ctx.workspace_saved.get('maintenance') or {}).get(class_token)
         if current != saved: return False, '增益草稿与已保存配置不一致'
         if not isinstance(current, dict) or current.get('enabled') is not True:
             return False, '增益维护未启用'
@@ -78,23 +78,30 @@ def dispatch_start_readiness(ctx: ReadinessContext):
     return True, ('APL 优先级方案' if kind == '优先级推荐' else '列表循环方案') + '：可启动'
 
 
-def dispatch_game_gate(control, fields):
+def dispatch_game_gate(control, fields, maintenance=False):
     """返回游戏门禁文案；只读 fields，不改写任何本地意图。
 
     control 为 fields['游戏派发控制']，由编排层提取后传入。
+    maintenance=True 表示当前入口为增益维护：脱战时补增益／使用物品不依赖
+    游戏端自动模式的 intent／gate 状态，仍要求控制有效、许可与 AP 信号开启。
     """
     if not isinstance(control, dict) or control.get('quality') != 'VALID':
         return '未知：等待有效游戏控制状态'
     if control.get('permission') is not True: return '阻断：游戏派发许可关闭'
     if control.get('signal') is not True: return '阻断：AP 信号关闭'
-    if control.get('intent') is not True: return '阻断：运行意图关闭'
+    out_of_combat_maintenance = maintenance and (not isinstance(fields, dict) or fields.get('战斗') != 1)
+    if not out_of_combat_maintenance:
+        if control.get('intent') is not True: return '阻断：运行意图关闭'
     if control.get('mode') == 'stop': return '阻断：游戏处于停止模式'
     if control.get('mode') not in ('manual', 'auto', 'semi'): return '未知：游戏模式无效'
-    if control.get('gate') != 1:
+    if not out_of_combat_maintenance and control.get('gate') != 1:
         return '阻断：等待进入战斗' if control.get('gate') == 2 else '阻断：游戏门禁关闭'
     if control.get('mode') == 'semi' and not control.get('semi_key'): return '阻断：半自动触发键未配置'
-    if control.get('mode') == 'auto' and (not isinstance(fields, dict) or fields.get('战斗') != 1):
+    if (not maintenance and control.get('mode') == 'auto'
+            and (not isinstance(fields, dict) or fields.get('战斗') != 1)):
         return '阻断：自动模式需要公开战斗状态'
+    if out_of_combat_maintenance:
+        return '已放行；增益维护脱战补增益／使用物品仍须魔兽前台、输入保护与动作身份复核'
     return '已放行；普通派发仅在采集对应的魔兽窗口为前台时发键'
 
 
@@ -119,14 +126,23 @@ def dispatch_mode_gate(mode, semi_key=None):
     return True, MODE_LABELS.get(mode, mode) + '：本机模式放行'
 
 
-def dispatch_mode_auto_action(mode, combat, active, ready, paused):
+def dispatch_mode_auto_action(mode, combat, active, ready, paused, maintenance=False):
     """自动模式的每帧动作：返回 (start / pause / none, 说明)。
 
     paused 表示本场战斗中用户手动暂停过；脱战即清除，下一场战斗重新自动启动。
+    maintenance=True 表示当前方案为增益与紧急：脱战不暂停、可在脱战时启动补增益。
     """
     if mode != 'auto':
         return 'none', ''
     if combat != 1:
+        if maintenance:
+            if active:
+                return 'none', '自动模式：增益维护脱战继续'
+            if paused:
+                return 'none', '自动模式：本场战斗已手动暂停'
+            if not ready:
+                return 'none', '自动模式：本地就绪不足'
+            return 'start', '自动模式：脱战且本地就绪，开始增益维护'
         return ('pause', '自动模式：脱战暂停') if active else ('none', '自动模式：等待进入战斗')
     if paused:
         return 'none', '自动模式：本场战斗已手动暂停'

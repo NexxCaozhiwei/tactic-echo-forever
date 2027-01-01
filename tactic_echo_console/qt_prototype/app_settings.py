@@ -16,6 +16,7 @@ DEFAULTS = {
     "log_file_size_mb": 2,
     "predispatch_lead": 0.3,
     "continue_dispatch_on_problem": True,
+    "maintenance_priority_over_apl": False,
 }
 
 
@@ -26,6 +27,8 @@ def normalize_settings(value):
         result['diagnostic_manual_receipt_guard']=source['diagnostic_manual_receipt_guard']
     if type(source.get('continue_dispatch_on_problem')) is bool:
         result['continue_dispatch_on_problem']=source['continue_dispatch_on_problem']
+    if type(source.get('maintenance_priority_over_apl')) is bool:
+        result['maintenance_priority_over_apl']=source['maintenance_priority_over_apl']
     poll = source.get("poll_interval_ms", DEFAULTS["poll_interval_ms"])
     if type(poll) is int and poll in (50, 100, 200, 300, 500):
         result["poll_interval_ms"] = poll

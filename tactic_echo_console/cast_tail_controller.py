@@ -96,7 +96,9 @@ class CastTailController:
             self.last_reason = '尾部候选触发方式不是已知评估方式'
             return None
         remaining = cast.end_ms / 1000.0 - now
-        if not math.isfinite(remaining) or remaining <= 0 or remaining > self.lead:
+        # wakeAt 由 end_ms/1000.0 - lead 算出；浮点减法在到达 wakeAt 时可能让
+        # remaining 比 lead 大 1e-16 量级，须留容差否则精确到点帧会被误拒。
+        if not math.isfinite(remaining) or remaining <= 0 or remaining > self.lead + 1e-9:
             self.last_reason = '原施法剩余时间不在尾部窗口'
             return None
         if cast.observed_at is None or now < cast.observed_at:
