@@ -32,7 +32,7 @@ def test_native_dispel_slots_encode_and_observer_roundtrip():
       base_colors={}; overlay_colors={}
       function issecretvalue(v) return false end
       function InCombatLockdown() return false end
-      function UnitClass(unit) return "PALADIN" end
+      function UnitClass(unit) return "圣骑士", "PALADIN", 2 end
       function UnitExists(unit) return true end
       C_SpellBook={IsSpellKnown=function(id,unit) return known[id] or false end}
       C_AddOns={LoadAddOn=function() return true end}

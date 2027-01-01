@@ -71,7 +71,8 @@ local function spellKnown(id)
  return false
 end
 local function dispelTypes()
- local class=public(select(2,pcall(UnitClass,"player")),"string")
+ local ok,_,english=pcall(UnitClass,"player")
+ local class=ok and public(english,"string") or nil
  if not class or not lab.Config or not lab.Config.classes[class] then return nil,2 end
  local include,mask={},0
  for id,types in pairs(SPELLS) do
