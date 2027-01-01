@@ -89,7 +89,6 @@ local function prepare()
  if not outsideCombat() then reason=5; return end
  local include,why=dispelTypes()
  if not include then reason=why; return end
- attempted=true
  local ok,err=pcall(function()
   local load=C_AddOns and C_AddOns.LoadAddOn or LoadAddOn
   if type(load)~="function" then error("NO_LOADER") end
@@ -120,7 +119,7 @@ local function prepare()
   end
  end)
  if ok then
-  ready=true; reason=0; typeMask=0
+  attempted=true; ready=true; reason=0; typeMask=0
   for name in pairs(include) do typeMask=typeMask+(TYPE_MASK[name] or 0) end
   for i=1,#SLOTS do paintBase(i) end
   host:Show()
@@ -130,6 +129,7 @@ local function prepare()
   reason=text:find("NO_LOADER",1,true) and 4
    or text:find("NO_CONTAINER",1,true) and 4
    or text:find("TARGET_INVALID",1,true) and 7 or 6
+  if reason~=7 then attempted=true end
   typeMask=0
   for i=1,#SLOTS do hideSlot(i) end
   if host then host:Hide() end

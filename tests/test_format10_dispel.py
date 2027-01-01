@@ -145,3 +145,47 @@ def test_dispel_condition_boundaries_in_priority_list_and_maintenance():
     priority = public_state(fields, now, mode='priority')
     assert condition({'kind': 'targetDispellable', 'value': False}, {'spellID': 4987}, priority) == (True, '可驱散来源 NATIVE_VISUAL')
     assert condition({'kind': 'selfDispellable', 'value': None}, {'spellID': 4987}, state)[0] is None
+
+
+def test_dispel_retries_when_target_appears_out_of_combat():
+    lua = lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute('''
+      lab={Config={classes={PALADIN=true}}}; units={}; target_exists=false; combat=false
+      function issecretvalue(v) return false end
+      function InCombatLockdown() return combat end
+      function UnitClass(unit) return "圣骑士", "PALADIN", 2 end
+      function UnitExists(unit) return target_exists end
+      C_SpellBook={IsSpellKnown=function(id,unit) return id==4987 end}
+      C_AddOns={LoadAddOn=function() return true end}
+      AuraContainerSortMethod={ExpirationOnly=1}; AuraContainerSortDirection={Reverse=1}
+      function object()
+       local f={}
+       function f:SetAllPoints() end; function f:EnableMouse() end; function f:Show() end; function f:Hide() end
+       function f:ClearAllPoints() end; function f:SetPoint() end; function f:SetSize() end
+       function f:SetColorTexture() end
+       function f:SetUnit(u) units[#units+1]=u end
+       function f:SetEnabled() end; function f:SetAuraSlotEnabled() end; function f:UpdateAllAuras() end
+       function f:GetIcon() return nil end
+       function f:CreateTexture()
+        local t={}; function t:SetAllPoints() end; function t:ClearAllPoints() end
+        function t:SetPoint() end; function t:SetSize() end; function t:Show() end; function t:Hide() end
+        function t:SetColorTexture() end
+        return t
+       end
+       function f:AddAuraSlot(name,filter,options) options.initializeFrame(object()) end
+       return f
+      end
+      function CreateFrame() return object() end
+    ''')
+    source = root / 'Tactic Echo Forever' / 'Format10Dispel.lua'
+    ensure_codec(lua)
+    lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)', source.read_text(encoding='utf-8'))
+    lua.execute('lab.Format10Dispel.layout(object(),3,true); payload={}; lab.Format10Dispel.write(payload)')
+    assert lua.globals().lab.Format10Dispel.snapshot()['reason'] == 'TARGET_INVALID'
+    lua.execute('target_exists=true; payload={}; lab.Format10Dispel.write(payload)')
+    snap = lua.globals().lab.Format10Dispel.snapshot()
+    assert snap['reason'] == 'OK' and snap['ready'] is True
+    assert lua.eval("table.concat(units, ',')") == 'player,target'
+    lua.execute('combat=true; payload={}; lab.Format10Dispel.write(payload)')
+    assert lua.globals().lab.Format10Dispel.snapshot()['reason'] == 'OK'
+    assert lua.eval('#units') == 2
