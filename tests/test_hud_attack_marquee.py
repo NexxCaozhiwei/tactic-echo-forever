@@ -88,6 +88,19 @@ def test_paint_with_marquee_runs_in_all_modes(app):
     h.close()
 
 
+def test_paint_with_status_badge_runs_in_all_modes(app):
+    """状态角标灰化时真实 paintEvent 在三种模式下均不抛异常，避免画面冻结在旧橙黄帧。"""
+    h = ObservationHud()
+    h.set_recommendation(_icon(), '寒冰箭', attack=False)
+    h.set_recommendation_status('脱战暂停')
+    h.show(); app.processEvents()
+    for mode in ObservationHud.SIZES:
+        h.set_mode(mode)
+        h.update(); app.processEvents()
+        assert h.recommendation_status == '脱战暂停'
+    h.close()
+
+
 def test_diagnostic_exposes_marquee(app):
     """诊断状态暴露攻击推荐与跑马灯，便于验收不靠肉眼。"""
     h = ObservationHud()

@@ -246,7 +246,8 @@ class ObservationHud(QWidget):
         status=getattr(self,'recommendation_status',None)
         if status:
             # 状态角标生效时灰化主图标，避免沿用上次推荐被误读为“正在派发”。
-            p.save();p.setClipPath(QPainterPath(QRectF(r.x()+2,r.y()+2,40,40)))
+            clip=QPainterPath();clip.addRect(QRectF(r.x()+2,r.y()+2,40,40))
+            p.save();p.setClipPath(clip)
             p.fillRect(r,QColor(10,18,28,155));p.restore()
         if not minimal:
             if self.preview_enabled:
