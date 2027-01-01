@@ -40,7 +40,8 @@ class HudRecommendation:
         self.report = None
         self.time = None
 
-    def refresh(self, fields, now, context, rows, runtime, policy, namespace, runner=None, runtime_owned=False):
+    def refresh(self, fields, now, context, rows, runtime, policy, namespace, runner=None, runtime_owned=False,
+                outside_combat_allowed=False):
         """只读求值；`runtime_owned=True` 表示调用方已为本帧单独构造 runtime，可直接读取。
 
         调用方自建且不再复用的 runtime 不必再复制一次；默认仍复制，保证预览器
@@ -54,6 +55,8 @@ class HudRecommendation:
         # 观察状态用帧身份。内容相同的新字典不会失去推荐，帧改变则必然重算。
         key = (context,
                fields.get('目标代次') if isinstance(fields, dict) else None,
+               fields.get('战斗') if isinstance(fields, dict) else None,
+               bool(outside_combat_allowed),
                _frame_stamp(fields) if isinstance(fields, dict) else None,
                repr(rows),
                _usage_stamp(runtime),
@@ -62,7 +65,9 @@ class HudRecommendation:
             return self.report
         runtime_state = runtime if runtime_owned and isinstance(runtime, dict) else copy.deepcopy(runtime)
         if runner is None:
-            report = preview_priority(rows, fields, now, runtime_state=runtime_state,
+            from maintenance_dispatch import outside_combat_priority_rows
+            effective_rows, _, _ = outside_combat_priority_rows(rows, fields, outside_combat_allowed)
+            report = preview_priority(effective_rows, fields, now, runtime_state=runtime_state,
                 trigger_policy=copy.deepcopy(policy), trigger_namespace=namespace, observe_triggers=False)
         else:
             cloned = copy.deepcopy(runner)

@@ -31,7 +31,7 @@ class ObservationHud(QWidget):
         self.display_mode='standard';self.mini=False;self.scale=1.;self.locked=False;self.passthrough=False;self.drag=None
         self.hover=False;self.pressed=False;self._press=None;self._moved=False
         self.performance=None;self.mode='未知';self.run_state='已停止';self.cast='未知';self.dispatch='未派发';self.issue='无'
-        self.standard_lines=();self.compact_line='';self.recommendation_icon=QIcon();self.recommendation_name='无推荐';self.recommendation_attack=False
+        self.standard_lines=();self.compact_line='';self.recommendation_icon=QIcon();self.recommendation_name='无推荐';self.recommendation_attack=False;self.recommendation_status=None
         self.previews=[];self.binding='';self.source='';self.preview_enabled=True;self.cast_fraction=None
         self.show_binding=True;self.command_glow=True;self.command_press=True
         self.keycap_font_size=self.KEYCAP_FONT_SIZE;self.keycap_position='top_left'
@@ -51,7 +51,7 @@ class ObservationHud(QWidget):
                 'standby':'蓝灯：待命，进入战斗即按当前方案派发（含脱战待机、关门待机）'}[self.lamp]
     def _tooltip(self):
         game={'off':'意图关闭','waiting':'意图开启，门禁等待','open':'意图开启，门禁开放','unknown':'未知／过期'}[self.game_state]
-        self.setToolTip('\n'.join((*self.standard_lines,f'推荐：{self.recommendation_name}',f'完整键位：{self.binding or "无"}',
+        self.setToolTip('\n'.join((*self.standard_lines,f'推荐：{self.recommendation_name}'+(f'（{self.recommendation_status}）' if self.recommendation_status else ''),f'完整键位：{self.binding or "无"}',
             f'方案：{self.source}',f'状态点：{self._dot_meaning()}；游戏端：{game}',
             '左键：红→蓝（待命）、蓝→绿（开 15 秒开放窗口并立即派发，未进战超时回蓝）、绿保持并立即派发；右键：任意灯→红（硬停止，始终不派发）；Ctrl+左键：红→蓝、蓝／绿→红；Ctrl+右键：唤起工作台至前台。',
             '三档灯完全由本机状态决定，蓝灯=待命进战派发、绿灯=派发中、红灯=不派发；游戏门禁上报仅作诊断，不再影响点色。')))
@@ -78,6 +78,11 @@ class ObservationHud(QWidget):
             self.recommendation_icon=icon;self.recommendation_name=name
             self.recommendation_attack=attack;self._tooltip();self.update()
         self._sync_marquee_timer()
+    def set_recommendation_status(self,status):
+        """推荐图标的只读显示状态角标（脱战暂停/无候选/冷却中/观察过期），不参与派发门禁。"""
+        status=str(status)[:12] if status else None
+        if status!=self.recommendation_status:
+            self.recommendation_status=status;self._tooltip();self.update();self._sync_marquee_timer()
     def set_details(self,*,previews=(),binding='',source='',cast_fraction=None,preview_enabled=True):
         previews=list(previews)[:2];signature=(tuple(icon.cacheKey() for icon in previews),binding,source,cast_fraction,preview_enabled)
         if signature!=getattr(self,'_details_signature',None):
@@ -87,7 +92,7 @@ class ObservationHud(QWidget):
         if self.visual.observe(event):self.visual_timer.start(240);self.update()
     def marquee_active(self):
         """跑马灯生效：推荐为攻击类技能且本地处于绿灯派发中。"""
-        return bool(getattr(self,'recommendation_attack',False) and self.lamp=='dispatch')
+        return bool(getattr(self,'recommendation_attack',False) and self.lamp=='dispatch' and not getattr(self,'recommendation_status',None))
     def _tick_marquee(self):
         # 相位以一圈 1.6 秒循环（40ms×40 步），更快更醒目；仅推进相位并重绘，
         # 不改任何派发/门禁状态。
@@ -108,7 +113,7 @@ class ObservationHud(QWidget):
         return {'完整键位':self.binding,'显示缩写':format_hud_binding(self.binding),'游戏状态点':self.game_state,
                 'Qt本地意图':self.local_active,'单点状态':self.lamp,
                 '请求脉冲':self.visual.active,'请求类型':self.visual.kind if self.visual.active else None,
-                '攻击推荐':getattr(self,'recommendation_attack',False),'跑马灯':self.marquee_active(),
+                '攻击推荐':getattr(self,'recommendation_attack',False),'推荐状态':getattr(self,'recommendation_status',None),'跑马灯':self.marquee_active(),
                 '键位字号':self.keycap_font_size,'键位位置':self.keycap_position}
     def set_visual_options(self,*,binding=None,glow=None,press=None):
         if binding is not None:self.show_binding=bool(binding)
@@ -230,6 +235,11 @@ class ObservationHud(QWidget):
             p.setBrush(Qt.BrushStyle.NoBrush);p.setPen(QPen(border if style['color'] else QColor('#233b50'),1));p.drawRoundedRect(QRectF(1.5,1.5,w-3,h-3),7,7)
         r=self.primary_rect();marquee_phase=getattr(self,'_marquee_phase',0.) if self.marquee_active() else None
         self._card(p,self.recommendation_icon,int(r.x()),int(r.y()),44,True,style,marquee_phase=marquee_phase)
+        status=getattr(self,'recommendation_status',None)
+        if status:
+            # 状态角标生效时灰化主图标，避免沿用上次推荐被误读为“正在派发”。
+            p.save();p.setClipPath(QPainterPath(QRectF(r.x()+2,r.y()+2,40,40)))
+            p.fillRect(r,QColor(10,18,28,155));p.restore()
         if not minimal:
             if self.preview_enabled:
                 for i,icon in enumerate(self.previews):self._card(p,icon,(178+40*i) if standard else (62+46*i),12 if standard else 10,36)
@@ -254,7 +264,7 @@ class ObservationHud(QWidget):
         # 点色只由工作台三档状态机驱动，不再依赖游戏门禁读数与新鲜度，蓝灯始终可见。
         dot=LAMP_COLORS[self.lamp];p.setBrush(QColor(dot));p.setPen(QColor('#101b28'));p.drawEllipse(QRectF(r.x()+4,r.y()+34,7,7))
         if standard:
-            self._text(p,self.recommendation_name,QRectF(56,7,116,20),9,bold=True);self._text(p,self.run_state,QRectF(56,30,116,18),8,color=dot)
+            self._text(p,(status+' · ' if status else '')+self.recommendation_name,QRectF(56,7,116,20),9,bold=True);self._text(p,self.run_state,QRectF(56,30,116,18),8,color=dot)
             self._text(p,self.cast,QRectF(6,58,248,16),8);self._text(p,self.source,QRectF(6,74,248,15),8,color='#b7c9dc');self._text(p,self.issue,QRectF(6,90,248,16),8,color='#efc277')
         p.setPen(QColor('#78b9df'));p.setBrush(QColor('#142939'));p.drawRoundedRect(self.mode_rect(),2,2);p.drawLine(w-8,5,w-4,5);p.drawLine(w-8,7,w-4,7);p.end()
         if self.performance:self.performance.record('TEK HUD绘制毫秒',(time.perf_counter()-started)*1000)

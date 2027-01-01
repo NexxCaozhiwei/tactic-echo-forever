@@ -54,14 +54,22 @@ class SoftwareSettingsDialog(QDialog):
         selected = settings.get("predispatch_lead", 0.3)
         selected_tenths = round(float(selected) * 10) if type(selected) in (int, float) else 3
         self.predispatch_lead.setCurrentIndex(max(0, self.predispatch_lead.findData(selected_tenths)))
+        self.post_cast_interval = QComboBox()
+        for hundredths, label in ((0, "关闭"), (75, "0.75 秒"), (100, "1.0 秒"), (150, "1.5 秒"), (200, "2.0 秒")):
+            self.post_cast_interval.addItem(label, hundredths)
+        selected_interval = settings.get("post_cast_min_interval", 1.5)
+        interval_hundredths = round(float(selected_interval) * 100) if type(selected_interval) in (int, float) else 150
+        self.post_cast_interval.setCurrentIndex(max(0, self.post_cast_interval.findData(interval_hundredths)))
         self.continue_on_problem = QCheckBox("问题只记录不暂停派发（实验口径）")
         self.continue_on_problem.setChecked(settings.get("continue_dispatch_on_problem", True) is True)
         form.addRow("工作台界面刷新", self.poll_interval)
         form.addRow("启动行为", self.auto_observe)
         form.addRow("预派发提前量", self.predispatch_lead)
+        form.addRow("施放后最小间隔", self.post_cast_interval)
         form.addRow("问题处理", self.continue_on_problem)
         layout.addLayout(form)
         note = QLabel("预派发只在当前施法剩余时间不大于所选值时尝试下一跳，且只消费第十版公开精确读条身份。已发出的按键会继续跟踪精确回执，不因前一条施法失败而撤销。\n"
+                      "施放后最小间隔按本机发键时间抑制 GCD 内的重复空按，不作为游戏冷却或 GCD 真值；停止宏与物理输入保护不受影响。\n"
                       "勾选“问题只记录不暂停派发”后，内部异常、审计记录失败、回执未知等实验问题会独立记录并继续下一轮；手动暂停、自动模式脱战、停止观察与物理输入保护仍按原规则生效。")
         note.setWordWrap(True)
         layout.addWidget(note)
@@ -216,4 +224,5 @@ class SoftwareSettingsDialog(QDialog):
                 "log_retention_days": int(self.retention.currentData()),
                 "log_file_size_mb": self.log_size.value(),
                 "predispatch_lead": round(int(self.predispatch_lead.currentData()) / 10, 1),
+                "post_cast_min_interval": round(int(self.post_cast_interval.currentData()) / 100, 2),
                 "continue_dispatch_on_problem": self.continue_on_problem.isChecked()}

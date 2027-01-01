@@ -130,3 +130,18 @@ def test_dispel_observation_has_single_authority_and_read_only_consumers():
     for name in ('maintenance_preview.py', 'strategy_preview.py'):
         src = (tek / name).read_text(encoding='utf-8')
         assert "fields['可驱散观察']=" not in src
+
+
+def test_post_cast_throttle_timestamp_is_local_input_pacing_only():
+    """契约7：发键节流时间戳仅由输入结果回调写入，不成为观察真值或账本状态。"""
+    ownership = (root / 'docs' / 'audits' / '2026-12-10' / 'STATE_OWNERSHIP.md').read_text(encoding='utf-8')
+    assert '发键节流时间戳（本机输入节奏参数）' in ownership
+    assert '_last_input_call_at' in WORKBENCH
+    assert WORKBENCH.count('_last_input_call_at=') == 4  # 初始化 + 三处输入结果回调
+    assert '_last_input_call_at=time.monotonic()' in WORKBENCH
+    assert 'last_input_call_at=self._last_input_call_at' in WORKBENCH
+    assert "fields['_last_input_call_at']" not in WORKBENCH
+    dispatch = (tek / 'maintenance_dispatch.py').read_text(encoding='utf-8')
+    body = dispatch.split('def attempt_once(', 1)[1].split('\ndef ', 1)[0].split('):', 1)[1]
+    assert 'last_input_call_at' in body and 'min_cast_interval' in body
+    assert 'last_input_call_at=' not in body  # 只读参数，不回写

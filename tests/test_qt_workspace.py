@@ -105,10 +105,10 @@ def test_global_dispatch_toggle_starts_and_stops_the_selected_plan(app,tmp_path)
     w.workspace.saved=__import__('copy').deepcopy(w.workspace.data); w.close()
 
 def test_unresolved_attempt_never_blocks_runtime_readiness(app,tmp_path):
-    """全部豁免口径：账本未决输入只独立留证，不再阻挡任何派发入口的就绪。
+    """UNCONFIRMED 全豁免；调用阶段不明属输入异常保护，按钮态与 arm_* 一致。
 
-    用户明确要求“永远不要因为输入回执这种事情暂停派发”。未决记录仍然存在
-    （exists() 为真、可查证），但就绪判定与按钮启用不再因它而锁死。
+    用户明确要求“永远不要因为输入回执这种事情暂停派发”，领域就绪判定保持全豁免；
+    但 INPUT_CALLING 属调用阶段不明的系统保护例外，按钮同步禁用并给出准确文案。
     """
     import copy
     from maintenance_journal import PendingJournal
@@ -129,9 +129,9 @@ def test_unresolved_attempt_never_blocks_runtime_readiness(app,tmp_path):
     ready,reason=w._dispatch_start_readiness()
     assert ready is True
     assert '待人工核查' not in reason and '回执待定' not in reason
-    assert w.dispatch_toggle.isEnabled()
-    assert '不可启动' not in w.dispatch_toggle.text()
-    # 同一条未决记录也不阻挡列表循环入口。
+    assert not w.dispatch_toggle.isEnabled()
+    assert '输入异常保护' in w.dispatch_toggle.toolTip()
+    # 同一条保护记录对列表循环入口同样同步禁用按钮态。
     sequence_rows={1:{'spellID':10157,'enabled':True}}
     w.workspace.data['classProfiles']={'MAGE:base':{'single':sequence_rows}}
     w.workspace.data['selectedPlans']['manual']='single'
@@ -139,6 +139,7 @@ def test_unresolved_attempt_never_blocks_runtime_readiness(app,tmp_path):
     w.workspace.saved=copy.deepcopy(w.workspace.data)
     w.selected=('列表循环','MAGE:base','single',sequence_rows); w.sync_dispatch_toggle()
     assert w._dispatch_start_readiness()[0] is True
+    assert not w.dispatch_toggle.isEnabled()
     w.workspace.saved=copy.deepcopy(w.workspace.data); w.close()
 
 def test_priority_single_attempt_observes_exact_cast_identity_but_keeps_lock(app,tmp_path):
@@ -1593,6 +1594,7 @@ def test_qt_priority_executes_skill_group_steps_under_exact_receipts(app,tmp_pat
     protection=Protection(); monkeypatch.setattr(module,'InputProtection',lambda:protection)
     monkeypatch.setattr(module,'MaintenanceLease',Lease); monkeypatch.setattr(module,'PendingJournal',Journal)
     w=Workbench(tmp_path,observe=False)
+    w.app_settings['post_cast_min_interval']=0.0  # 本用例专测技能组精确回执，关闭 GCD 节流
     w.current_class='MAGE'
     stamp=time.monotonic()
     group={'name':'两步组','rounds':1,'steps':{1:{'spellID':101},2:{'spellID':202}},
@@ -1919,7 +1921,7 @@ def test_hud_uses_running_saved_plan_during_receipt_wait(app,tmp_path):
     w.priority_retry_at=9999999999
     captures=[]
     class Recommendation:
-        def refresh(self,fields,now,identity,selected_rows,*args):
+        def refresh(self,fields,now,identity,selected_rows,*args,**kwargs):
             captures.append(copy.deepcopy(selected_rows))
             return {'status':'CANDIDATE','candidate':{'spellID':10157},'rows':[]}
     w.hud_recommendation=Recommendation()

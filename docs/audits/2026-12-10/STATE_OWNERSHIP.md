@@ -24,15 +24,18 @@ Next 同时存在游戏端控制区、Python 进程内状态、磁盘账本三�
 | 9 | 回执批次解释 | `ReceiptMatcher.observe()` 是唯一写入权威；`interpret_observation()` 为只读解释 | `Workbench.tick_priority/tick_sequence`、生命周期诊断面板 | AMBIGUOUS／精确终态／新一轮请求 | 让解释函数改写 matcher、账本、运行意图或把其他技能事件当作接管 |
 | 10 | 输入保护诊断 | `InputProtection.diagnostics()` 为只读快照来源 | 生命周期诊断面板、派发就绪提示 | 监控停止／人工输入变化／异常锁定 | 用诊断文案替代 preflight/recheck 门禁，或据此自动暂停运行意图 |
 | 11 | 可驱散观察（自身／目标二态） | 游戏端 `Format10Dispel` 唯一写入原生视觉格；`Format10Observer` 为帧级只读解码权威 | `maintenance_preview`、`strategy_preview`、`workbench` 只读消费 | 目标切换／死亡／失去目标、会话与代次变化、职业身份变化、颜色不稳定或过期（>0.5 秒）、脱战重配失败 | Lua 读取 Secret 值推断真假、把 `NATIVE_VISUAL` 改标 `PUBLIC`、把目标格放进增益维护入口、用目标代次充当每目标额度或把未知当作无驱散 |
+| 12 | 发键节流时间戳（本机输入节奏参数） | `Workbench` 的 `after_input_call` 回调唯一写入 `_last_input_call_at`（仅输入接口调用结果落地时） | `attempt_once` 单次入口只读判定 | 进程重启；软件设置变更即时生效 | 把它当作公开施法或 GCD 真值、写回观察帧或账本、用于停止宏或其他非施放输入路径 |
 
 ## 3. 契约测试（`tests/test_state_ownership_contract.py`）
 
-固化五条可判定规则：
+固化七条可判定规则：
 1. **门控只读账本**：派发就绪判定只调用 `journal.exists()`，不得写入/清除账本；诊断副本问题数不参与派发就绪。
 2. **运行意图单一权威**：游戏门禁判定只读取 `latest_fields['游戏派发控制']`，不改写任何本地意图字段；本地派发开关与游戏意图分离表达。
 3. **只读快照不回写**：`hud_recommendation` 与 `IssueCollector.snapshot()` 为只读，消费方不产生权威状态变更。
 4. **回执解释只读**：`interpret_observation()` 只读取回执批次和 matcher 快照；`Workbench` 仍是编排权威，解释结果不得反向改写 matcher 或账本。
 5. **诊断不成为门禁**：生命周期诊断面板只读消费 `InputProtection.diagnostics()` 与 `foreign_cast_observed`；其他技能事件只标注“非本次输入归因”，不得自动暂停运行意图或扩大自动输入。
+6. **可驱散观察单一权威**：游戏端 `Format10Dispel` 写入原生视觉格，桌面 `Format10Observer` 为帧级只读解码权威；不得把 `NATIVE_VISUAL` 伪装为 `PUBLIC`，不得把目标格放进增益维护入口或用目标代次充当每目标额度。
+7. **发键节流时间戳不成为观察真值**：`_last_input_call_at` 仅由 `Workbench` 的输入结果回调写入，作为 `attempt_once` 的本机输入节奏参数；不得写回观察帧、账本或运行意图，也不得用于停止宏等其他输入路径。
 
 ## 4. 新增/修改状态的流程（写入约束）
 

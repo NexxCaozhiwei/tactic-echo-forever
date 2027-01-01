@@ -127,6 +127,24 @@ def decision_difference(expected,actual):
     if expected.event_baseline is not None and expected.event_baseline!=actual.event_baseline: return '施法事件序号在派发前已变化'
     return None
 
+
+def outside_combat_priority_rows(rows, fields, pull_allowed):
+    """APL 脱战行级过滤的单一事实源：返回 (有效行, 原索引映射, 是否收窄)。
+
+    仅公开战斗==0、非 HUD 15 秒拉怪窗口且方案含启用「脱战可用」条目时收窄，
+    与 SingleAttempt.choose 和 HudRecommendation.refresh 共享，避免推荐与派发分叉。
+    """
+    if not isinstance(fields, dict) or fields.get('战斗') != 0 or pull_allowed:
+        return rows, {}, False
+    picked = [(i, row) for i, row in (rows or {}).items()
+              if isinstance(row, dict) and row.get('enabled', True) is not False
+              and SingleAttempt._row_outside_combat(row)]
+    if not picked:
+        return rows, {}, False
+    return ({n: row for n, (_, row) in enumerate(picked, 1)},
+            {n: i for n, (i, _) in enumerate(picked, 1)}, True)
+
+
 class SingleAttempt:
     """保存当前候选；精确成功才推进，未确认结果可重试当前候选。"""
     def __init__(self):
@@ -166,6 +184,7 @@ class SingleAttempt:
     def _row_outside_combat(row):
         behavior=row.get('behavior') if isinstance(row,dict) else None
         return isinstance(behavior,dict) and behavior.get('outsideCombat') is True
+
 
     def _outside_combat_row_allowed(self):
         """APL／列表是否含显式开启「脱战可用」的启用条目；兼容层维护入口沿用原语义。"""
@@ -249,11 +268,8 @@ class SingleAttempt:
         # 脱战且非 HUD 拉怪窗口时，APL 只让显式勾选「脱战可用」的条目参与候选，
         # 避免同方案内普通攻击条目绕过脱战门禁；未知战斗状态不套用此过滤。
         active_rows=self.rows; active_index_map={}
-        if self.source=='priority' and fields.get('战斗')==0 and not pull_allowed and outside_combat_row_allowed:
-            picked=[(i,row) for i,row in (self.rows or {}).items()
-                    if isinstance(row,dict) and row.get('enabled',True) is not False and self._row_outside_combat(row)]
-            active_rows={n:row for n,(_,row) in enumerate(picked,1)}
-            active_index_map={n:i for n,(i,_) in enumerate(picked,1)}
+        if self.source=='priority':
+            active_rows,active_index_map,_=outside_combat_priority_rows(self.rows,fields,pull_allowed)
         observation_rows=({self.sequence_index:active_rows.get(self.sequence_index)}
                           if self.source=='sequence' and isinstance(active_rows,dict) else active_rows)
         needs_cdm=(self._row_uses_cdm(observation_rows)
@@ -479,9 +495,19 @@ class SingleAttempt:
 
 def attempt_once(run,fields,actions,now,protection,latest,clock,audit,runtime_state=None,before_send=None,
                  trigger_policy=None,trigger_namespace=None,after_input_call=None,cast_expected=None,
-                 outside_combat_allowed=False):
+                 outside_combat_allowed=False,last_input_call_at=None,min_cast_interval=0.0):
     """封存一次身份后才调用独立输入实例；失败与未知均锁定，不推测成功。"""
     run.diagnostic=None
+    # 施放后最小间隔：在入口单次判定，不改 choose 的三次一致性语义，也不触碰游戏观察真值。
+    try: interval=float(min_cast_interval)
+    except (TypeError,ValueError): interval=0.0
+    if (math.isfinite(interval) and interval>0 and last_input_call_at is not None
+            and type(now) in (int,float) and math.isfinite(now)
+            and type(last_input_call_at) in (int,float) and math.isfinite(last_input_call_at)
+            and 0<=now-last_input_call_at<interval):
+        run.diagnostic={'stage':'发键节流','category':'输入节奏保护',
+                        'detail':'距上次发键不足 %.2f 秒，等待 GCD 后重评' % interval}
+        return None,'施放后最小间隔抑制：距上次发键不足 %.2f 秒' % interval
     initial=run.choose(fields,actions,now,runtime_state=runtime_state,trigger_policy=trigger_policy,
                        trigger_namespace=trigger_namespace,cast_expected=cast_expected,
                        outside_combat_allowed=outside_combat_allowed)

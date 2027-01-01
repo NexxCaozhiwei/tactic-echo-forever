@@ -15,6 +15,7 @@ DEFAULTS = {
     "log_retention_days": 30,
     "log_file_size_mb": 2,
     "predispatch_lead": 0.3,
+    "post_cast_min_interval": 1.5,
     "continue_dispatch_on_problem": True,
     "maintenance_priority_over_apl": False,
 }
@@ -49,6 +50,11 @@ def normalize_settings(value):
         rounded = round(float(lead), 1)
         if 0.1 <= rounded <= 0.5 and abs(rounded - float(lead)) < 1e-9:
             result["predispatch_lead"] = rounded
+    interval = source.get("post_cast_min_interval")
+    if type(interval) in (int, float) and math.isfinite(interval):
+        rounded = round(float(interval), 2)
+        if 0.0 <= rounded <= 3.0 and abs(rounded - float(interval)) < 1e-9:
+            result["post_cast_min_interval"] = rounded
     return result
 
 

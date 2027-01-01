@@ -34,10 +34,13 @@ def dispatch_start_readiness(ctx: ReadinessContext):
     """返回 (可启动, 原因)；判断顺序与文案与原 workbench._dispatch_start_readiness 完全一致。"""
     if ctx.maintenance_active: return True, '持续增益维护已手动启动'
     if ctx.priority_active: return True, '派发已启动'
-    # 实验口径（全部豁免）：账本 pending（回执未决）与输入异常锁定（error_locked）
+    # 实验口径（全部豁免）：UNCONFIRMED 回执未决与输入异常锁定（error_locked）
     # 只作为独立留证/诊断记录，不再作为启动或继续派发的门禁。用户已明确要求
     # “永远不要因为输入回执这种事情暂停派发”。真实的暂停语义只保留用户主动
     # 停止/暂停、运行模式（stop/脱战）、职业与配置不匹配等正确性前提。
+    # journal_exists 中仅部分发送/接口异常/调用阶段不明/记录损坏属输入异常保护，
+    # 由 input_exception_protection 精确区分；UNCONFIRMED 前置仍全豁免，
+    # 编排层 sync_dispatch_toggle 与 arm_* 同步为禁用态与一致文案。
     if ctx.workspace_error: return False, '工作区读取失败'
     if ctx.workspace_dirty: return False, '草稿未保存，请先保存工作区'
     if not isinstance(ctx.workspace_saved, dict): return False, '工作区尚未保存'
@@ -113,6 +116,21 @@ def dispatch_game_gate(control, fields, maintenance=False, outside_combat_allowe
 # 游戏端门禁常开后，intent/gate/mode 退化为静态许可，不再表达"什么时候跑"。
 # 下面的纯函数只判断本机编排策略，不读游戏端控制区、不写任何状态。
 # ---------------------------------------------------------------------------
+def input_exception_protection(snapshot):
+    """区分输入异常保护与 UNCONFIRMED 豁免：只阻断部分发送/接口异常/阶段不明/记录损坏。
+
+    `INTERFACE_ACCEPTED_GAME_PENDING` 表示接口已接受、游戏回执未知，按用户决定不阻断。
+    """
+    if not isinstance(snapshot, dict):
+        return False
+    state = snapshot.get('state')
+    if state in ('UNREADABLE', 'INPUT_CALLING'):
+        return True
+    if state == 'INPUT_UNKNOWN':
+        return snapshot.get('input_outcome') != 'INTERFACE_ACCEPTED_GAME_PENDING'
+    return False
+
+
 DISPATCH_MODES = ('auto', 'semi', 'manual', 'stop')
 MODE_LABELS = {'auto': '自动启停', 'semi': '半自动', 'manual': '手动', 'stop': '停止'}
 

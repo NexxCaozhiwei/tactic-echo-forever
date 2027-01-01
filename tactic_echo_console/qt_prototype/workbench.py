@@ -31,7 +31,8 @@ from .project_transfer import ProjectTransferActions
 from input_protection import InputProtection
 from tek_io.physical_input import SemiAutoTrigger
 from dispatch_readiness import (ReadinessContext, dispatch_start_readiness, dispatch_game_gate,
-                                DISPATCH_MODES, MODE_LABELS, dispatch_mode_gate, dispatch_mode_auto_action)
+                                DISPATCH_MODES, MODE_LABELS, dispatch_mode_gate, dispatch_mode_auto_action,
+                                input_exception_protection)
 from maintenance_dispatch import SingleAttempt, attempt_once, public_cast_identity
 from preemption_controller import PreemptionController, FOLLOWUP_WINDOW
 from cast_tail_controller import CastTailController
@@ -97,6 +98,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
         # 或APL暂时无候选时沿用，避免显示层在技能图标与职业图标之间来回跳。仅在
         # 新的明确候选到达时更新；存储层名称/图标目录本身已是只增不覆盖。
         self._last_recommendation=None  # (spell_id, name, attack, icon)
+        # 仅由输入结果回调写入的本机发键节流时间戳，不写回观察帧或账本。
+        self._last_input_call_at=None
         self._spell_name_dirty=False
         # 启动后只做一次：首帧动作栏可用时自动校准并保存工作区。
         self._startup_workspace_synced=False
@@ -380,13 +383,24 @@ class Workbench(ProjectTransferActions,QMainWindow):
         elif action=='pause':
             if self.priority_active and not outside_combat_row_allowed: self.pause_priority(reason)
 
+    def _input_exception_protection(self):
+        """只读判断是否存在输入异常保护；INTERFACE_ACCEPTED_GAME_PENDING 豁免。"""
+        exists=getattr(self.maintenance_journal,'exists',None)
+        if callable(exists) and not exists(): return False
+        reader=getattr(self.maintenance_journal,'snapshot',None)
+        if callable(reader): return input_exception_protection(reader())
+        return bool(exists()) if callable(exists) else False
+
     def sync_dispatch_toggle(self,journal_exists=None):
         # journal_exists 由 _poll_once 传入本帧已取的本地副本；无参调用仍自行读取，兼容既有入口。
         if not hasattr(self,'dispatch_toggle'): return
-        pending=self.maintenance_journal.exists() if journal_exists is None else journal_exists
+        pending=self._input_exception_protection() if journal_exists is None else bool(journal_exists)
         ready,reason=self._dispatch_start_readiness(pending)
-        # 全部豁免口径：账本 pending 与 error_locked 都不再作为门禁/等待提示，
-        # 领域判定已移除这两类阻断；这里不再注入“等待回执/暂不派发”措辞。
+        # UNCONFIRMED 与 error_locked 全豁免；仅输入异常保护由 arm_* 保留阻断，
+        # 按钮态同步禁用，避免显示“可启动”后点击抛错。
+        if pending:
+            ready=False
+            reason='输入异常保护：存在部分发送、接口异常或记录损坏，需人工核查解锁'
         mode_ok,mode_reason=dispatch_mode_gate(self.dispatch_mode,self._dispatch_semi_key_value())
         selected_kind=self.selected[0] if self.selected else None
         priority_active=bool(self.priority_active)
@@ -403,9 +417,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if isinstance(detail,str) and detail.startswith(prefix): detail=detail[len(prefix):]
             short_state='运行中：'+kind+(' · '+detail if detail else '')
             tooltip='暂停当前派发并保留运行进度；使用“继续派发”恢复。'
-        # 全部豁免口径：pending（回执未决）与 error_locked 都不再阻断启动、也不再
-        # 显示“等待回执/已锁定/不可启动”。这两类只作独立留证与诊断记录，按钮按
-        # 正常方案走下面的可启动分支；用户已明确要求任何问题都不暂停派发。
+        # UNCONFIRMED 与 error_locked 只作独立留证与诊断记录，不阻断启动；
+        # 输入异常保护由上方 pending 统一同步为禁用态，与 arm_* 的阻断一致。
         elif selected_kind=='列表循环':
             resume=(self.sequence_paused_config is not None and self.selected and
                 self.sequence_paused_config[:3]==(self.selected[1].split(':')[0],self.selected[2],self.selected[3]))
@@ -583,8 +596,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if self.priority_active:
             kind='列表循环' if self.dispatch_kind=='sequence' else 'APL优先级'
             return '运行中 · '+kind
-        pending=snapshot.get('state')
-        if pending in ('INPUT_CALLING','INPUT_UNKNOWN','UNREADABLE'): return '待核查锁定'
+        if input_exception_protection(snapshot): return '输入异常保护'
         if self.protection and getattr(self.protection,'error_locked',False): return '异常锁定'
         if self.sequence_paused_config is not None: return '已暂停 · 列表循环'
         if self.priority_paused_config is not None: return '已暂停 · APL优先级'
@@ -741,6 +753,24 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 class_token=self.current_class or self.historical_class
                 self.hud.set_recommendation(self.assets.class_icon(class_token),
                                             '职业图标' if class_token else '推荐未知',attack=False)
+        rec_status=None
+        if self.priority_active:
+            if not fresh:
+                rec_status='观察过期'
+            elif recommendation_status not in ('CANDIDATE','NO_CANDIDATE'):
+                rec_status='沿用推荐'
+            elif recommendation_status=='NO_CANDIDATE':
+                if (self.dispatch_mode=='auto' and isinstance(fields,dict) and fields.get('战斗')==0
+                        and not self._hud_pull_window_open()):
+                    rec_status='脱战暂停'
+                else:
+                    last_sid=self._last_recommendation[0] if self._last_recommendation else None
+                    actions=fields.get('动作目录',[]) if isinstance(fields,dict) else []
+                    last_action=next((a for a in actions if isinstance(a,dict) and a.get('id')==last_sid),None)
+                    rec_status=('冷却中' if ((last_action or {}).get('visual') or {}).get('冷却已就绪') is False
+                                else '无候选')
+        rec_status_setter=getattr(self.hud,'set_recommendation_status',None)
+        if callable(rec_status_setter): rec_status_setter(rec_status)
         preview_ids=[]
         for item in report.get('rows',[]):
             other=item.get('spellID')
@@ -804,7 +834,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
         identity=(token,scene,kind,fields.get('目标代次'),fields.get('采集帧身份'))
         # 末位 True 表示 runtime 由本帧单独构造，HUD 直接读取，不再复制一份。
         return self.hud_recommendation.refresh(fields,now,identity,rows,runtime,
-            self.priority_trigger_policy,(token,scene,'apl'),runner,True)
+            self.priority_trigger_policy,(token,scene,'apl'),runner,True,
+            outside_combat_allowed=self._hud_pull_window_open())
 
     def save_hud_mode(self,mode):
         self.settings.setValue('hud/mode',mode); self.settings.sync()
@@ -2887,7 +2918,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         try:
             if self.priority_active: raise ValueError('优先级派发已经启动')
             self.dispatch_kind='priority'
-            if self.maintenance_journal.exists(): raise ValueError('存在输入结果未知的待核查尝试；请先检查日志并人工解除锁定')
+            if self._input_exception_protection(): raise ValueError('输入异常保护：存在部分发送、接口异常或记录损坏；请先检查日志并人工解除锁定')
             if self.workspace.error or self.workspace.dirty or not isinstance(self.workspace.saved,dict): raise ValueError('请先保存工作区草稿，再启动优先级派发')
             if not self.selected or self.selected[0]!='优先级推荐': raise ValueError('请先选择优先级推荐方案')
             _,class_ref,scene,rows=self.selected; class_token=class_ref.split(':')[0]
@@ -2958,7 +2989,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.sync_dispatch_toggle()
     def arm_sequence(self):
         try:
-            if self.maintenance_journal.exists(): raise ValueError('存在输入结果未知的待核查尝试；请先检查日志并手动解除锁定')
+            if self._input_exception_protection(): raise ValueError('输入异常保护：存在部分发送、接口异常或记录损坏；请先检查日志并人工解除锁定')
             if self.priority_active: raise ValueError('已有派发运行正在启动')
             self.dispatch_kind='sequence'
             if self.workspace.error or self.workspace.dirty or not isinstance(self.workspace.saved,dict): raise ValueError('请先保存工作区草稿，再启动列表循环')
@@ -3818,6 +3849,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             return persist_before_input_call(journal,log,request_id,'predispatch_input_calling',
                 row_index=dec.row_index,spellID=dec.spell_id,group=group)
         def after_input_call(outcome,detail):
+            self._last_input_call_at=time.monotonic()
             return persist_input_outcome(journal,log,request_id,'predispatch_input_outcome',
                 outcome,detail,row_index=run.attempted_row_index,
                 spellID=run.attempted_spell_id,group=group)
@@ -3833,7 +3865,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 before_send=before_send,after_input_call=after_input_call,
                 trigger_policy=None if group else self.priority_trigger_policy,
                 trigger_namespace=None if group else (class_token,self.priority_config[1],'apl'),
-                cast_expected=cast_expected,outside_combat_allowed=self._hud_pull_window_open)
+                cast_expected=cast_expected,outside_combat_allowed=self._hud_pull_window_open,
+                last_input_call_at=self._last_input_call_at,
+                min_cast_interval=self.app_settings.get('post_cast_min_interval',1.5))
         except Exception as exc:
             if run.attempted and not run.external_call_started:
                 settle_not_called_attempt(run,journal,request_id,'预派发期间异常且输入器未调用')
@@ -4600,6 +4634,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 'priority_input_calling',row_index=decision.row_index,
                 group_index=self.priority_group_index,spellID=decision.spell_id)
         def after_input_call(outcome,detail):
+            self._last_input_call_at=time.monotonic()
             return persist_input_outcome(self.maintenance_journal,log,self.priority_request_id,
                 'priority_input_outcome',outcome,detail,row_index=self.priority_row_index,
                 group_index=self.priority_group_index,spellID=self.priority_run.attempted_spell_id)
@@ -4752,7 +4787,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
                                        trigger_policy=self.priority_trigger_policy if self.dispatch_kind=='priority' else None,
                                        trigger_namespace=(self.priority_config[0],self.priority_config[1],'apl')
                                        if self.dispatch_kind=='priority' and self.priority_config else None,
-                                       cast_expected=cast_tail_expected,outside_combat_allowed=self._hud_pull_window_open)
+                                       cast_expected=cast_tail_expected,outside_combat_allowed=self._hud_pull_window_open,
+                                       last_input_call_at=self._last_input_call_at,
+                                       min_cast_interval=self.app_settings.get('post_cast_min_interval',1.5))
         except Exception as exc:
             if self.priority_run.attempted and not self.priority_run.external_call_started:
                 if not settle_not_called_attempt(self.priority_run,self.maintenance_journal,
@@ -4954,6 +4991,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             return persist_before_input_call(self.maintenance_journal,log,self.priority_request_id,
                 'list_input_calling',index=decision.row_index,spellID=decision.spell_id)
         def after_input_call(outcome,detail):
+            self._last_input_call_at=time.monotonic()
             return persist_input_outcome(self.maintenance_journal,log,self.priority_request_id,
                 'list_input_outcome',outcome,detail,index=self.priority_row_index,
                 spellID=self.priority_run.attempted_spell_id)
@@ -4961,7 +4999,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
             result,reason=attempt_once(self.priority_run,fields,actions,time.monotonic(),self.protection,
                 self._latest_observation,time.monotonic,audit,
                 runtime_state=runtime,before_send=before_send,after_input_call=after_input_call,
-                outside_combat_allowed=self._hud_pull_window_open)
+                outside_combat_allowed=self._hud_pull_window_open,
+                last_input_call_at=self._last_input_call_at,
+                min_cast_interval=self.app_settings.get('post_cast_min_interval',1.5))
         except Exception as exc:
             if self.priority_run.attempted and not self.priority_run.external_call_started:
                 if not settle_not_called_attempt(self.priority_run,self.maintenance_journal,
@@ -5111,7 +5151,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         # 再取本帧账本状态，避免下次启动被“待人工核查”永久挡住。
         if self._auto_defer_stale_pending():
             pass
-        journal_pending=self.maintenance_journal.exists()
+        journal_pending=self._input_exception_protection()
         if not self.observer or self.observer.stop_event.is_set():
             self.sync_dispatch_toggle(journal_pending); return
         try: status,reason,fields=self.observer.events.get_nowait()
