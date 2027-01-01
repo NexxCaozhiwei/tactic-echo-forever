@@ -33,7 +33,7 @@ class ObservationHud(QWidget):
         self.performance=None;self.mode='未知';self.run_state='已停止';self.cast='未知';self.dispatch='未派发';self.issue='无'
         self.standard_lines=();self.compact_line='';self.recommendation_icon=QIcon();self.recommendation_name='无推荐';self.recommendation_attack=False;self.recommendation_status=None
         self.previews=[];self.binding='';self.source='';self.preview_enabled=True;self.cast_fraction=None
-        self.show_binding=True;self.command_glow=True;self.command_press=True
+        self.show_binding=True;self.command_glow=True;self.command_press=True;self.dispatch_glow_allowed=True
         self.keycap_font_size=self.KEYCAP_FONT_SIZE;self.keycap_position='top_left'
         self.visual=HudVisualState(clock);self.game_state='unknown';self.local_active=False
         # 本地三档状态点：红(off)/蓝(standby)/绿(dispatch)，由工作台 hud_lamp 直接驱动。
@@ -92,7 +92,9 @@ class ObservationHud(QWidget):
         if self.visual.observe(event):self.visual_timer.start(240);self.update()
     def marquee_active(self):
         """跑马灯生效：推荐为攻击类技能且本地处于绿灯派发中。"""
-        return bool(getattr(self,'recommendation_attack',False) and self.lamp=='dispatch' and not getattr(self,'recommendation_status',None))
+        return bool(getattr(self,'recommendation_attack',False) and self.lamp=='dispatch'
+                    and not getattr(self,'recommendation_status',None)
+                    and getattr(self,'dispatch_glow_allowed',True))
     def _tick_marquee(self):
         # 相位以一圈 1.6 秒循环（40ms×40 步），更快更醒目；仅推进相位并重绘，
         # 不改任何派发/门禁状态。
@@ -105,14 +107,20 @@ class ObservationHud(QWidget):
         elif not active and self._marquee_running:
             self.marquee_timer.stop();self._marquee_running=False
         # 灯态或推荐变化都经这里同步定时器（在 set_control_state/set_recommendation 调用）
+    def set_dispatch_glow_allowed(self,allowed):
+        """派发外框显示门禁：仅本机派发运行态且非脱战暂停时允许橙黄外框；只影响绘制。"""
+        allowed=bool(allowed)
+        if allowed!=self.dispatch_glow_allowed:
+            self.dispatch_glow_allowed=allowed;self._sync_marquee_timer();self.update()
     def visual_style(self):
-        active=self.visual.active
+        active=self.visual.active and self.dispatch_glow_allowed
         return {'active':active,'color':COLORS[self.visual.kind] if active and self.command_glow else None,
                 'offset':2 if active and self.command_press else 0,'overlay':.22 if self.pressed else .12 if self.hover else .025}
     def diagnostic_state(self):
         return {'完整键位':self.binding,'显示缩写':format_hud_binding(self.binding),'游戏状态点':self.game_state,
                 'Qt本地意图':self.local_active,'单点状态':self.lamp,
                 '请求脉冲':self.visual.active,'请求类型':self.visual.kind if self.visual.active else None,
+                '派发外框允许':self.dispatch_glow_allowed,
                 '攻击推荐':getattr(self,'recommendation_attack',False),'推荐状态':getattr(self,'recommendation_status',None),'跑马灯':self.marquee_active(),
                 '键位字号':self.keycap_font_size,'键位位置':self.keycap_position}
     def set_visual_options(self,*,binding=None,glow=None,press=None):

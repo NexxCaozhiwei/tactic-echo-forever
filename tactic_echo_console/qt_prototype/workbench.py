@@ -796,6 +796,13 @@ class Workbench(ProjectTransferActions,QMainWindow):
             preview_enabled=self.settings.value('hud/preview',True,type=bool))
         self.hud_controller.sync(fields,fresh)
         self.hud.set_snapshot(mode,self._hud_run_state(snapshot),cast,dispatch,issue)
+        # 橙黄派发外框只在本机派发运行态、观察新鲜且非脱战暂停时出现；
+        # 脱战（HUD 15 秒拉怪窗口除外）一律熄灭，避免沿用最后一帧脉冲颜色。
+        glow_allowed=bool(self.priority_active or self.maintenance_active) and fresh
+        if glow_allowed and isinstance(fields,dict) and fields.get('战斗')==0 and not self._hud_pull_window_open():
+            glow_allowed=False
+        glow_setter=getattr(self.hud,'set_dispatch_glow_allowed',None)
+        if callable(glow_setter): glow_setter(glow_allowed)
 
     def _hud_recommendation_report(self,fields,now):
         from hud_recommendation import HudRecommendation

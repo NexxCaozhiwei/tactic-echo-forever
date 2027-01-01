@@ -207,3 +207,42 @@ def test_hud_recommendation_falls_back_to_class_only_when_never_confirmed(app, t
     assert seen[-1][0] == '职业图标'
     w.hud = real_hud
     w.close()
+
+
+def test_dispatch_glow_suppressed_out_of_combat(app, tmp_path, monkeypatch):
+    """橙黄派发外框只在战斗中或 HUD 拉怪窗口出现；脱战暂停时不再沿用最后一帧脉冲。"""
+    from qt_prototype.workbench import Workbench
+    from hud_visual_state import COLORS
+    import time
+
+    w = Workbench(tmp_path, observe=False)
+    w.observation_status = 'VALID'
+    w.priority_active = True
+    w.latest_fields = {'观察帧时间': time.monotonic(), '战斗': 0}
+    w._hud_recommendation_report = lambda f, now: {
+        'status': 'NO_CANDIDATE', 'candidate': None, 'rows': []}
+    monkeypatch.setattr(w, '_hud_pull_window_open', lambda: False)
+    # 即使脉冲状态仍为真，脱战暂停也不得绘制橙黄外框
+    w.hud.dispatch_event({'event': 'priority_input_outcome', 'request_id': 'r-glow',
+                          'input_outcome': 'INTERFACE_ACCEPTED_GAME_PENDING'})
+    assert w.hud.visual.active
+    w.sync_hud()
+    assert w.hud.visual_style()['color'] is None
+    assert w.hud.diagnostic_state()['派发外框允许'] is False
+
+    # HUD 15 秒拉怪窗口：脱战也允许派发外框
+    monkeypatch.setattr(w, '_hud_pull_window_open', lambda: True)
+    w.sync_hud()
+    assert w.hud.visual_style()['color'] == COLORS['ordinary']
+
+    # 战斗中：正常允许
+    monkeypatch.setattr(w, '_hud_pull_window_open', lambda: False)
+    w.latest_fields = {'观察帧时间': time.monotonic(), '战斗': 1}
+    w.sync_hud()
+    assert w.hud.visual_style()['color'] == COLORS['ordinary']
+
+    # 观察过期：不得沿用派发外框
+    w.latest_fields = {'观察帧时间': time.monotonic() - 5, '战斗': 1}
+    w.sync_hud()
+    assert w.hud.visual_style()['color'] is None
+    w.close()
