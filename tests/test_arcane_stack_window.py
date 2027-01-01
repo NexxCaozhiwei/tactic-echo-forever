@@ -225,3 +225,30 @@ def test_到期清零后四格仍报高层_视为新debuff重开窗口():
     window.observe(make_fields((True, True, True, True), 118.1))
     assert window.value() == 4
     assert window.current()['window_start'] == 118.1
+
+
+def test_到期点四格UNKNOWN_仍按帧时间硬清零_不会永久沿用4层():
+    """四格 UNKNOWN 时到期判断不能失效，否则 0-4 配置下奥冲会被永久门槛排除。"""
+    from arcane_stack_window import arcane_excluded_spell
+    rows = {
+        1: {'spellID': AB, 'enabled': True,
+            'strategies': {1: {'mode': 'use', 'conditions': {1: {'kind': 'auraPresence',
+                 'spellID': SID, 'min': 0, 'max': 4}}}}},
+    }
+    window = ArcaneStackWindow()
+    window.observe(make_fields((True, False, False, False), 100.0))  # 开窗
+    window.observe(make_fields((True, True, True, True), 110.0))     # 4 层
+    assert window.value() == 4
+    assert arcane_excluded_spell(rows, window) == AB
+    # 四格在 18 秒前变 UNKNOWN，战斗中沿用 4 层
+    window.observe(make_fields((None, None, None, None), 115.0, combat=1))
+    assert window.value() == 4
+    assert window.current()['window_start'] == 100.0
+    # 到期点四格仍为 UNKNOWN：必须按帧时间硬清零
+    window.observe(make_fields((None, None, None, None), 118.0, combat=1))
+    assert window.value() == 0
+    assert window.current()['window_start'] is None
+    window.observe(make_fields((None, None, None, None), 119.0, combat=1))
+    assert window.value() == 0
+    assert arcane_excluded_spell(rows, window) is None
+    assert arcane_excluded_spell(rows, window, prediction=True, reading_spell_id=None) is None

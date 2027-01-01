@@ -65,7 +65,10 @@ class ArcaneStackWindow:
         """用一帧字段更新窗口状态。返回当前层数（0..4）。"""
         if not isinstance(fields, dict):
             return 0
-        bits, stamp, frame = self._bits(fields)
+        bits, _, _ = self._bits(fields)
+        # 帧时间与会话身份取自帧本身，不能依赖四格质量：四格 UNKNOWN 时
+        # _bits 返回 None，若用其 stamp 判断 18 秒到期，会让高层状态永久沿用。
+        frame = fields.get('采集帧身份')
         session = frame.get('session') if isinstance(frame, dict) else None
         if session is not None and self._frame_session is not None and session != self._frame_session:
             # 会话切换：清空窗口与层数，重新计数。
@@ -73,6 +76,7 @@ class ArcaneStackWindow:
         if session is not None:
             self._frame_session = session
         self._combat = self._combat_of(fields)
+        stamp = fields.get('观察帧时间')
         now = stamp if type(stamp) in (int, float) and math.isfinite(stamp) else None
 
         # 窗口到期优先：第 18 秒无条件清零，无论四格报什么（4/10）。
@@ -106,6 +110,8 @@ class ArcaneStackWindow:
                 self._stack = 0
             if self._combat is False:
                 self._window_start = None
+            if now is not None:
+                self._stamp = now
         return self._stack
 
     def value(self):
