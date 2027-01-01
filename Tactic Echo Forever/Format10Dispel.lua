@@ -26,7 +26,7 @@ local REASONS={[0]="OK",[1]="UNCONFIGURED",[2]="CLASS_UNKNOWN",[3]="NO_DISPELL_S
  [4]="NO_CONTAINER",[5]="IN_COMBAT",[6]="CONFIG_FAILED",[7]="TARGET_INVALID"}
 local host,cell=nil,0
 local bases,buttons,containers={},{},{}
-local slotReady,slotAttempted,slotReason={false,false},{false,false},{1,1}
+local slotReady,slotAttempted,slotReason,printedReason={false,false},{false,false},{1,1},{0,0}
 local typeMask=0
 local planRevision=nil
 local function public(value,kind)
@@ -131,19 +131,27 @@ local function prepare()
  for name in pairs(include) do typeMask=typeMask+(TYPE_MASK[name] or 0) end
  for i,slot in ipairs(SLOTS) do
   if not slotReady[i] and not slotAttempted[i] then
-   slotAttempted[i]=true
-   local ok,err=pcall(configure,slot,include)
-   if ok then
-    slotReady[i]=true; slotReason[i]=0; paintBase(i); bases[i]:Show()
+   -- 无目标是正常状态：不建容器、不打印，出现目标后下一帧自动补配。
+   if slot.unit=="target" and public(UnitExists("target"),"boolean")~=true then
+    slotReason[i]=7; printedReason[i]=0
    else
-    slotReady[i]=false
-    local text=tostring(err)
-    slotReason[i]=text:find("NO_LOADER",1,true) and 4
-     or text:find("NO_CONTAINER",1,true) and 4
-     or text:find("TARGET_INVALID",1,true) and 7 or 6
-    if slotReason[i]==7 then slotAttempted[i]=false end
-    hideSlot(i)
-    print("Tactic Echo Forever："..slot.unit.." 可驱散原生观察配置失败，状态保持未知；脱战条件满足后可重试。")
+    slotAttempted[i]=true
+    local ok,err=pcall(configure,slot,include)
+    if ok then
+     slotReady[i]=true; slotReason[i]=0; printedReason[i]=0; paintBase(i); bases[i]:Show()
+    else
+     slotReady[i]=false
+     local text=tostring(err)
+     slotReason[i]=text:find("NO_LOADER",1,true) and 4
+      or text:find("NO_CONTAINER",1,true) and 4
+      or text:find("TARGET_INVALID",1,true) and 7 or 6
+     if slotReason[i]==7 then slotAttempted[i]=false end
+     hideSlot(i)
+     if slotReason[i]~=7 and printedReason[i]~=slotReason[i] then
+      printedReason[i]=slotReason[i]
+      print("Tactic Echo Forever："..slot.unit.." 可驱散原生观察配置失败，状态保持未知；脱战条件满足后可重试。")
+     end
+    end
    end
   end
  end
@@ -154,7 +162,7 @@ local function synchronize()
  local revision=lab.ActiveObservationPlan.revision
  if planRevision==revision then return end
  planRevision=revision
- for i=1,#SLOTS do slotReady[i]=false; slotAttempted[i]=false; slotReason[i]=1; hideSlot(i) end
+ for i=1,#SLOTS do slotReady[i]=false; slotAttempted[i]=false; slotReason[i]=1; printedReason[i]=0; hideSlot(i) end
  typeMask=0
  if host then host:Hide() end
 end
@@ -168,7 +176,7 @@ function M.layout(parent,size,live)
  if live and (slotReady[1] or slotReady[2]) then host:Show() else host:Hide() end
 end
 function M.retry()
- for i=1,#SLOTS do slotReady[i]=false; slotAttempted[i]=false; slotReason[i]=1; hideSlot(i) end
+ for i=1,#SLOTS do slotReady[i]=false; slotAttempted[i]=false; slotReason[i]=1; printedReason[i]=0; hideSlot(i) end
  typeMask=0
  if host then host:Hide() end
 end

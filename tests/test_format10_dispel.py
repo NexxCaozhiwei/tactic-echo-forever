@@ -150,7 +150,8 @@ def test_dispel_condition_boundaries_in_priority_list_and_maintenance():
 def test_dispel_retries_when_target_appears_out_of_combat():
     lua = lupa.LuaRuntime(unpack_returned_tuples=True)
     lua.execute('''
-      lab={Config={classes={PALADIN=true}}}; units={}; target_exists=false; combat=false
+      lab={Config={classes={PALADIN=true}}}; units={}; prints={}; target_exists=false; combat=false
+      function print(...) prints[#prints+1]=table.concat({...},' ') end
       function issecretvalue(v) return false end
       function InCombatLockdown() return combat end
       function UnitClass(unit) return "圣骑士", "PALADIN", 2 end
@@ -188,6 +189,8 @@ def test_dispel_retries_when_target_appears_out_of_combat():
     assert [p[i] for i in range(1793, 1801)] == [217, 1, 1, 5, 0, 0, 0, 25]
     assert [p[i] for i in range(2241, 2249)] == [218, 0, 0, 6, 7, 0, 0, 25]
     assert lua.eval("table.concat(units, ',')") == 'player'
+    lua.execute('for _=1,10 do payload={}; lab.Format10Dispel.write(payload) end')
+    assert lua.eval('#prints') == 0
     data = bytearray(int(p[i + 1] or 0) for i in range(CELLS))
     data[18:28] = bytes((8, 60, 1, 0, 0, 0, 255, 255, 0, 161))
     data[28] = 1
@@ -208,3 +211,4 @@ def test_dispel_retries_when_target_appears_out_of_combat():
     lua.execute('combat=true; payload={}; lab.Format10Dispel.write(payload)')
     assert lua.globals().lab.Format10Dispel.snapshot()['targetReason'] == 'OK'
     assert lua.eval('#units') == 2
+    assert lua.eval('#prints') == 0
