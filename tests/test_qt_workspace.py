@@ -2652,6 +2652,31 @@ def test_qt_auto_attack_no_longer_registers_live_icon(app,tmp_path):
     assert not any(c[0]=='icon_file' for c in w.assets.calls)
     w.close()
 
+def test_qt_hud_confirmed_auto_attack_shows_attacking_badge(app,tmp_path):
+    """已公开确认开启的自动攻击走托底显示，角标为'攻击中'而非'无候选'。"""
+    import time
+    from PySide6.QtGui import QIcon
+    class FakeAssets:
+        def icon(self,category,object_id,*a,**k): return QIcon()
+        def icon_file(self,file_id): return QIcon()
+        def default_attack_icon(self): return QIcon()
+        def class_icon(self,token): return QIcon()
+        def close(self): return True
+    w=Workbench(tmp_path,observe=False)
+    w.assets=FakeAssets()
+    w.observation_status='VALID'
+    w.priority_active=True
+    w.latest_fields={'观察帧时间':time.monotonic()}
+    w._hud_recommendation_report=lambda f,now:{'status':'NO_CANDIDATE','candidate':None,
+        'rows':[{'spellID':6603,'result':False,'reason':'本目标自动攻击已公开确认启动；避免重复切换'}]}
+    w.sync_hud()
+    assert w.hud.recommendation_status=='攻击中'
+    # 普通无候选仍标'无候选'，不借托底语义。
+    w._hud_recommendation_report=lambda f,now:{'status':'NO_CANDIDATE','candidate':None,'rows':[]}
+    w.sync_hud()
+    assert w.hud.recommendation_status=='无候选'
+    w.close()
+
 def test_qt_hud_no_recommendation_uses_last_known_class_icon_when_frame_is_stale(app,tmp_path):
     import time
     from PySide6.QtGui import QIcon

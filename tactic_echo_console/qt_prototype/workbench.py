@@ -760,7 +760,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
             elif recommendation_status not in ('CANDIDATE','NO_CANDIDATE'):
                 rec_status='沿用推荐'
             elif recommendation_status=='NO_CANDIDATE':
-                if (self.dispatch_mode=='auto' and isinstance(fields,dict) and fields.get('战斗')==0
+                if _confirmed_continuous is not None:
+                    # 托底显示：自动攻击等开关技能已公开确认开启，属运行中而非无候选。
+                    rec_status='攻击中'
+                elif (self.dispatch_mode=='auto' and isinstance(fields,dict) and fields.get('战斗')==0
                         and not self._hud_pull_window_open()):
                     rec_status='脱战暂停'
                 else:

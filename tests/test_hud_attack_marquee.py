@@ -259,3 +259,28 @@ def test_dispatch_glow_suppressed_out_of_combat(app, tmp_path, monkeypatch):
     w.sync_hud()
     assert w.hud.visual_style()['color'] is None
     w.close()
+
+
+def test_attacking_status_keeps_icon_bright_and_marquee_on(app):
+    """'攻击中' 角标表示开关技能已公开确认开启：图标保持正常亮度，绿灯下跑马灯亮。"""
+    h = ObservationHud()
+    h.set_recommendation(_icon(), '自动攻击', attack=True)
+    h.set_control_state('open', True, lamp='dispatch')
+    h.set_recommendation_status('攻击中')
+    assert h.recommendation_status == '攻击中'
+    assert h.diagnostic_state()['推荐状态'] == '攻击中'
+    assert h.marquee_active() is True
+    # 非绿灯（待机/停止）仍不亮跑马灯；其余角标（如脱战暂停）也继续熄灭。
+    h.set_control_state('open', True, lamp='standby')
+    assert h.marquee_active() is False
+    h.set_control_state('open', True, lamp='dispatch')
+    h.set_recommendation_status('无候选')
+    assert h.marquee_active() is False
+    h.set_recommendation_status('攻击中')
+    h.show(); app.processEvents()
+    for mode in ObservationHud.SIZES:
+        h.set_mode(mode)
+        h._tick_marquee()
+        h.update(); app.processEvents()
+        assert h.recommendation_status == '攻击中'
+    h.close()
