@@ -7,7 +7,8 @@ CLASS_IDS = {
     'DRUID': 11, 'DEMONHUNTER': 12, 'EVOKER': 13,
 }
 CLASS_TOKENS = {value: key for key, value in CLASS_IDS.items()}
-MAINTENANCE_SUPPORTED_CLASSES = ('MAGE',)
+# 2026-12-25 用户要求：增益维护对全部职业开放；保留常量名兼容既有调用点。
+MAINTENANCE_SUPPORTED_CLASSES = tuple(CLASS_IDS)
 PUBLIC_OBSERVATION_MODES = ('public', 'priority', 'list', 'maintenance')
 NATIVE_VISUAL_STRATEGY_MODES = ('priority', 'list')
 

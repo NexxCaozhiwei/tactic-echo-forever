@@ -107,6 +107,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.protection=None; self.maintenance_run=SingleAttempt(); self.maintenance_config=None; self.maintenance_lease=None; self.maintenance_audit=None; self.maintenance_journal=PendingJournal(); self.maintenance_last_block=None
         self.maintenance_active=False; self.maintenance_receipt=ReceiptMatcher(); self.maintenance_request_id=None
         self.maintenance_receipt_epoch=None; self.maintenance_receipt_state=None; self.maintenance_input_sent=False; self.maintenance_retry_at=None
+        # 增益全局优先于APL/列表的可选层：与APL共用保护与账本，仅在APL空闲且增益明确可用时插入一次尝试。
+        self.maintenance_layer_active=False; self.maintenance_layer_attempt=False; self.maintenance_layer_blocking=False
+        self.maintenance_layer_pending_start=False
         self.priority_run=SingleAttempt(); self.priority_config=None; self.priority_audit=None; self.priority_last_block=None
         self.priority_receipt=ReceiptMatcher(); self.priority_request_id=None; self.priority_receipt_epoch=None; self.priority_receipt_state=None; self.priority_input_sent=False
         self.priority_active=False; self.priority_retry_at=None; self.priority_usage_counts={}; self.priority_row_index=None
@@ -275,7 +278,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
         # 领域判断已抽到 dispatch_readiness 服务；这里只从只读公开帧取控制区。
         fields=self.latest_fields
         control=fields.get('游戏派发控制') if isinstance(fields,dict) else None
-        return dispatch_game_gate(control,fields)
+        maintenance=bool(getattr(self,'maintenance_active',False)
+                         or getattr(self,'maintenance_layer_active',False) or getattr(self,'maintenance_layer_attempt',False)
+                         or (getattr(self,'selected',None) and self.selected[0]=='增益与紧急'))
+        return dispatch_game_gate(control,fields,maintenance=maintenance)
 
     def _dispatch_semi_key_value(self):
         return self.dispatch_semi_key if self.dispatch_mode=='semi' else None
@@ -330,7 +336,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.toggle_dispatch(True)
 
     def _drive_auto_mode(self,fields,journal_pending=False):
-        """自动启动模式：进战斗自动开始，脱战暂停并保留进度。"""
+        """自动启动模式：进战斗自动开始；脱战暂停普通派发，增益维护脱战继续补增益／用物品。"""
         if self.dispatch_mode!='auto': return
         # HUD Ctrl+左键的 Stop 意图是硬停止：未再次点击恢复前，自动模式不得重新 arm。
         if self.hud_intent_stopped: return
@@ -345,14 +351,18 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.hud_gate_standby=False; self.hud_single_shot=False
             self.auto_paused=False
         active=bool(self.maintenance_active or self.priority_active)
+        combined_requested=bool(self.selected and self.selected[0] in ('优先级推荐','列表循环')
+            and isinstance(self.selected[1],str)
+            and self._maintenance_priority_configured(self.selected[1].split(':')[0]))
+        combined=bool(self.maintenance_layer_active or self.maintenance_layer_attempt or combined_requested)
+        maintenance=bool(self.maintenance_active or (self.selected and self.selected[0]=='增益与紧急') or combined)
         if combat!=self.auto_last_combat:
             self.auto_last_combat=combat; self.auto_paused=False
-            if combat!=1 and active:
-                if self.maintenance_active: self.stop_maintenance('自动模式：脱战暂停')
-                else: self.pause_priority('自动模式：脱战暂停')
+            if combat!=1 and self.priority_active and not combined:
+                self.pause_priority('自动模式：脱战暂停')
             return
         ready,_=self._dispatch_start_readiness(journal_pending)
-        action,reason=dispatch_mode_auto_action('auto',combat,active,ready,self.auto_paused)
+        action,reason=dispatch_mode_auto_action('auto',combat,active,ready,self.auto_paused,maintenance=maintenance)
         if action=='start':
             kind=self.selected[0] if self.selected else None
             try:
@@ -362,8 +372,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
             except Exception as exc:
                 self.statusBar().showMessage('自动启动失败：'+str(exc),5000)
         elif action=='pause':
-            if self.maintenance_active: self.stop_maintenance(reason)
-            elif self.priority_active: self.pause_priority(reason)
+            if self.priority_active and not combined: self.pause_priority(reason)
+            elif self.maintenance_active and not maintenance: self.stop_maintenance(reason)
 
     def sync_dispatch_toggle(self,journal_exists=None):
         # journal_exists 由 _poll_once 传入本帧已取的本地副本；无参调用仍自行读取，兼容既有入口。
@@ -395,8 +405,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
             detail=self.sequence_status.text() if self.dispatch_kind=='sequence' else self.priority_status.text()
             prefix='列表循环派发：' if self.dispatch_kind=='sequence' else '优先级派发：'
             if isinstance(detail,str) and detail.startswith(prefix): detail=detail[len(prefix):]
-            short_state='运行中：'+kind+(' · '+detail if detail else '')
-            tooltip='暂停当前派发并保留运行进度；使用“继续派发”恢复。'
+            short_state='运行中：'+kind+(' · 增益优先' if self.maintenance_layer_active else '')+(' · '+detail if detail else '')
+            tooltip=('暂停当前派发并保留运行进度；使用“继续派发”恢复。'+(('当前启用增益优先于APL：有明确可用增益时先补增益，再执行'+kind+'。') if self.maintenance_layer_active else ''))
         # 全部豁免口径：pending（回执未决）与 error_locked 都不再阻断启动、也不再
         # 显示“等待回执/已锁定/不可启动”。这两类只作独立留证与诊断记录，按钮按
         # 正常方案走下面的可启动分支；用户已明确要求任何问题都不暂停派发。
@@ -581,6 +591,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if self.maintenance_active: return '运行中 · 增益维护'
         if self.priority_active:
             kind='列表循环' if self.dispatch_kind=='sequence' else 'APL优先级'
+            if self.maintenance_layer_active: kind+=' · 增益优先'
             return '运行中 · '+kind
         pending=snapshot.get('state')
         if pending in ('INPUT_CALLING','INPUT_UNKNOWN','UNREADABLE'): return '待核查锁定'
@@ -957,12 +968,12 @@ class Workbench(ProjectTransferActions,QMainWindow):
                     self.hud_gate_standby=False
             elif combat==0 and time.monotonic()-gate.get('started',0)>=self.HUD_GATE_PULL_WINDOW:
                 self._clear_hud_gate_round('等待进战超时')
-                if self._hud_round_active(): self.toggle_dispatch(False)
+                if self._hud_round_active() and not self.maintenance_active: self.toggle_dispatch(False)
                 self.hud_gate_standby=False
                 self.statusBar().showMessage('临时开门轮次：15 秒内未进战，已关闭回蓝灯待命',4000)
         elif gate.get('state')=='combat' and combat==0:
             self._clear_hud_gate_round('脱战关闭轮次')
-            if self._hud_round_active(): self.toggle_dispatch(False)
+            if self._hud_round_active() and not self.maintenance_active: self.toggle_dispatch(False)
             self.hud_gate_standby=False
             self.statusBar().showMessage('临时开门轮次：已脱战，派发回到待机',4000)
 
@@ -1386,6 +1397,13 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.dispatch_mode_combo.currentIndexChanged.connect(self.set_dispatch_mode)
         self.dispatch_mode_combo.blockSignals(False)
         top.addWidget(self.dispatch_mode_combo)
+        self.maintenance_priority_check=QCheckBox('增益优先于APL')
+        self.maintenance_priority_check.setToolTip('勾选后，运行优先级APL或列表循环时先评估当前职业已启用的增益维护：有明确可用增益先插入一次增益尝试，增益未知或无需维护时继续APL；已发出的APL输入先等回执结清，不中途打断。')
+        self.maintenance_priority_check.blockSignals(True)
+        self.maintenance_priority_check.setChecked(bool(self.app_settings.get('maintenance_priority_over_apl',False)))
+        self.maintenance_priority_check.blockSignals(False)
+        self.maintenance_priority_check.toggled.connect(self.set_maintenance_priority_enabled)
+        top.addWidget(self.maintenance_priority_check)
         self.semi_key_combo=QComboBox(); self.semi_key_combo.setObjectName('dispatchSemiKey')
         self.semi_key_combo.blockSignals(True)
         self.semi_key_combo.addItem('半自动键：未设置',None)
@@ -1654,11 +1672,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 if kind in ('列表循环','优先级推荐'): name=self.workspace.data['planNames'][cls.split(':')[0]][source].get(scene) or name
             except (KeyError,TypeError,AttributeError): pass
             short_kind={'优先级推荐':'APL','列表循环':'列表','增益与紧急':'增益'}.get(kind,kind)
-            if kind=='增益与紧急' and cls.split(':')[0] not in MAINTENANCE_SUPPORTED_CLASSES:
-                short_kind+='（仅法师可运行）'
             item=QStandardItem(f'{self._plan_mark(kind,cls,scene)}{short_kind} · {name} ({len(rows)})')
-            support=('；当前仅法师接入增益维护运行链，其他职业配置保留但不能启动' if
-                     kind=='增益与紧急' and cls.split(':')[0] not in MAINTENANCE_SUPPORTED_CLASSES else '')
+            support=''
             item.setToolTip(f'{kind} · {cls} · {scene} · 浏览方案；切换浏览不会启动输入'+support)
             item.setData(i,Qt.ItemDataRole.UserRole); self.plan_model.appendRow(item)
         self.plan_title.setText('请选择方案'); self.refresh_library(); self._sync_loop_mode()
@@ -1912,8 +1927,6 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if kind=='增益与紧急':
                 config=(self.workspace.data.get('maintenance') or {}).get(cls.split(':')[0],{}); enabled=config.get('enabled',False)
                 state='启用' if enabled is True else '停用' if enabled is False else '未知'
-                if cls.split(':')[0] not in MAINTENANCE_SUPPORTED_CLASSES:
-                    state+=' · 仅保留，当前职业不可运行'
             else:
                 source='manual' if kind=='列表循环' else 'apl'; enabled=(self.workspace.data.get('enabledPlans') or {}).get(source,{})
                 selected=(self.workspace.data.get('selectedPlans') or {}).get(source,'single')
@@ -1956,19 +1969,22 @@ class Workbench(ProjectTransferActions,QMainWindow):
             condition_index=self._condition_index_for_path(restore_condition)
             if condition_index.isValid(): self.strategy_tree.setCurrentIndex(condition_index)
     def _display_skill_name(self,row):
-        sid=row.get('spellID'); explicit=row.get('name')
+        sid=row.get('spellID'); explicit=row.get('name'); is_item=row.get('kind')=='item'
         if explicit and explicit!='名称未知': return explicit
         for action in self.actions:
             if (isinstance(action,dict) and action.get('id')==sid
+                    and (action.get('kind')=='item' if is_item else action.get('kind') in ('spell','macro'))
                     and action.get('name') and action.get('name')!='名称未知'):
                 return action['name']
         for index in range(self.library_model.rowCount()):
             action=self.library_model.item(index).data(Qt.ItemDataRole.UserRole)
-            if (isinstance(action,dict) and action.get('kind')=='spell'
-                    and action.get('source') in ('actionbar_spell','spellbook','plan')
+            if (isinstance(action,dict)
+                    and (action.get('kind')=='item' if is_item else action.get('kind')=='spell')
+                    and action.get('source') in (('item',) if is_item else ('actionbar_spell','macro','spellbook','plan'))
                     and action.get('id')==sid and action.get('name')
                     and action.get('name')!='名称未知'):
                 return action['name']
+        if is_item: return '物品 '+str(sid)
         # 固化目录兜底：行内无 name、当前帧与库都取不到时，反查历史观察目录。
         catalog_name=get_spell_name_catalog().name_of(sid)
         if catalog_name: return catalog_name
@@ -1977,7 +1993,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
         sid=row.get('spellID'); group=row.get('group'); group_name=group.get('name') if isinstance(group,dict) else None
         is_group=isinstance(group,dict)
         is_step=bool(parent) and len(path)==2
-        binding=next((key_label(x.get('key')) for x in self.actions if x.get('id')==sid and key_label(x.get('key'))),None)
+        is_item=row.get('kind')=='item'
+        binding=next((key_label(x.get('key')) for x in self.actions
+                      if x.get('id')==sid and (x.get('kind')=='item' if is_item else x.get('kind') in ('spell','macro'))
+                      and key_label(x.get('key'))),None)
         # 技能表保持首列顶格（图标贴左），因此不能靠缩进表达层级。改用文本标识 + 字重 + 颜色
         # 三通道区分：父行显示组名/步骤数/轮数并加粗主色，子步骤用序号与缩进符号并着次要色；
         # 普通技能行维持『名称 / ID』原格式不变。这样既满足顶格，又能一眼看出技能组层级。
@@ -2000,7 +2019,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if is_group or is_step:
             font=items[0].font(); font.setBold(is_group); items[0].setFont(font)
             items[0].setForeground(QColor(PRIMARY_DARK if is_group else TEXT_SUB))
-        items[0].setData(path,Qt.ItemDataRole.UserRole); items[0].setData(('spell',sid),Qt.ItemDataRole.UserRole+1); items[0].setIcon(self.assets.icon('spell',sid))
+        identity=('item' if is_item else 'spell',sid)
+        items[0].setData(path,Qt.ItemDataRole.UserRole); items[0].setData(identity,Qt.ItemDataRole.UserRole+1); items[0].setIcon(self.assets.icon(identity[0],sid))
         (parent.appendRow(items) if parent else self.row_model.appendRow(items))
     def selected_priority_usage(self):
         expected=self.priority_config; current=self.selected
@@ -2131,10 +2151,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 shown=behavior_labels.get(value,'开启' if value is True else '关闭' if value is False else str(value))
                 unsupported.append(label+'：'+shown)
         if is_maintenance and (self.selected[1].split(':')[0] not in MAINTENANCE_SUPPORTED_CLASSES):
-            unsupported.append('该职业增益维护运行链未接入')
+            unsupported.append('增益维护方案职业未知')
         self.advanced_notice.setText(('当前配置包含未接入属性：'+ '、'.join(unsupported)+'。旧值已保留；该配置不能据此形成有效运行候选。'
                                       if unsupported else
-                                      '能力提示：APL／列表支持自动目标及持续、条件重触发、每目标选择周期、每战斗触发；每目标周期只按公开选择代次记录，不推断目标实体 GUID。增益维护仅法师支持自动／自身目标和持续触发。抢占、紧急规则及退出后操作已按原版语义接入，需公开停止宏绑定与精确读条身份方可生效。'))
+                                      '能力提示：APL／列表支持自动目标及持续、条件重触发、每目标选择周期、每战斗触发；每目标周期只按公开选择代次记录，不推断目标实体 GUID。增益维护对全部职业开放自动／自身目标和持续触发，支持法术、宏与物品条目，脱战也可补增益／使用物品。抢占、紧急规则及退出后操作已按原版语义接入，需公开停止宏绑定与精确读条身份方可生效。'))
         for w in controls: w.blockSignals(False)
     def update_field(self,key,value,path=None):
         if path is None:
@@ -2261,7 +2281,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 child=QStandardItem(title+(' · '+' · '.join(details) if details else '')); child.setData((si,ci),Qt.ItemDataRole.UserRole); parent.appendRow(child)
         self.strategy_tree.expandAll(); self._resize_strategy_tree()
     def update_qualification_diagnostic(self,row):
-        from strategy_preview import action_public_state, public_state
+        from strategy_preview import action_public_state, item_public_state, public_state
         from condition_capabilities import legacy_qualification_notes
         from skill_eligibility import unit_range_eligibility
         if not isinstance(row,dict):
@@ -2271,6 +2291,23 @@ class Workbench(ProjectTransferActions,QMainWindow):
         now=time.monotonic()
         state=public_state(fields,now,mode='priority',
                            arcane_stack_window=getattr(self,'arcane_stack_window',None)) if isinstance(fields,dict) else None
+        if row.get('kind')=='item':
+            sid=row.get('spellID'); actions=fields.get('动作目录') if isinstance(fields,dict) else None
+            info=item_public_state(actions,sid)
+            def item_status(key,yes,no):
+                value=info.get(key)
+                return yes if value is True else no if value is False else 'UNKNOWN'
+            text=('默认物品资格（只读；不代表已经允许输入）\n'+'；'.join([
+                '物品：'+str(self._display_skill_name(row)),
+                '冷却：'+item_status('cooldown_active','冷却中','就绪'),
+                '可用性：'+item_status('usable','可用','不可用'),
+                '资源：'+item_status('power_ok','足够','不足'),
+                '单位范围原始状态：'+item_status('in_range','范围内','超出范围'),
+                '逐动作失控资格：'+item_status('loss_control_clear','无限制','受限')])+
+                '\n物品没有已学／被动属性；可用／资源／范围／失控／冷却 UNKNOWN 按现有约束不否决（仅明确冷却中阻断）。')
+            notes=legacy_qualification_notes(row)
+            self.qualification_diagnostic.setText(text+('\n旧策略检查：'+'；'.join(notes) if notes else ''))
+            return
         if state is None:
             text='默认技能资格：观察未知或过期，不能作为有效资格。'
         else:
@@ -2343,8 +2380,6 @@ class Workbench(ProjectTransferActions,QMainWindow):
         now=time.monotonic(); runtime=self.cast_history.state_for_rows({1:row},now,class_token)
         result,reason=preview_row(row,self.latest_fields,now,mode=mode,
             runtime_state=runtime)
-        if mode=='maintenance' and class_token not in MAINTENANCE_SUPPORTED_CLASSES:
-            reason='该职业当前不支持增益维护运行；'+reason
         label='满足' if result is True else '不满足' if result is False else '未知'
         source_note=('已验证的 NATIVE_VISUAL 可参与此模式求值；来源不会改标为 PUBLIC。'
                      if mode in ('priority','list') else '当前模式不消费 NATIVE_VISUAL。')
@@ -2507,7 +2542,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 if selected_source=='actionbar_spell':
                     if source not in ('actionbar_spell','macro'): continue
                 elif selected_source not in ('全部',source): continue
-                entry=dict(action); entry.update(source=source,addable=kind!='item')
+                entry=dict(action); entry.update(source=source,addable=(kind!='item' or bool(self.selected and self.selected[0]=='增益与紧急')))
                 entries.append(entry)
         if selected_source in ('全部','spellbook'):
             for row in self.spellbook_rows:
@@ -2544,7 +2579,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
             # 名称兜底：显式名 > 固化目录（旧 ID 反查）；不在显示层造新名。
             action_name=action.get('name')
             if not action_name or action_name=='名称未知':
-                action_name=get_spell_name_catalog().name_of(action.get('id'))
+                action_name=(get_spell_name_catalog().name_of(action.get('id')) if action.get('kind')!='item'
+                             else '物品 '+str(action.get('id','—')))
             item=QStandardItem(f"{action_name or '名称未知'} · {action.get('id','—')} · {' / '.join(details)} · {key_label(action.get('key')) or '无绑定'}")
             item.setData(action,Qt.ItemDataRole.UserRole)
             icon_kind=action.get('asset_kind',action.get('kind'))
@@ -2558,8 +2594,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
         def update_row_name(item):
             identity=item.data(Qt.ItemDataRole.UserRole+1)
             if (item.text().startswith('名称未知 / ') and isinstance(identity,(tuple,list))
-                    and len(identity)==2 and identity[0]=='spell'):
-                name=self._display_skill_name({'spellID':identity[1]})
+                    and len(identity)==2 and identity[0] in ('spell','item')):
+                name=self._display_skill_name({'spellID':identity[1],'kind':('item' if identity[0]=='item' else 'spell')})
                 if name!='名称未知': item.setText(f'{name} / {identity[1]}')
             for child in range(item.rowCount()): update_row_name(item.child(child,0))
         for index in range(self.row_model.rowCount()): update_row_name(self.row_model.item(index,0))
@@ -2722,7 +2758,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if not isinstance(action,dict): return
         if action.get('source') in ('aura','cdm'):
             self.statusBar().showMessage('光环与 CDM 目录用于身份和图标查找；请从法术书或动作栏选择可施放技能。',7000); return
-        if action.get('kind')=='item': QMessageBox.warning(self,'无法添加','物品身份已保留；现有技能方案尚无确认的物品条目格式。'); return
+        if action.get('kind')=='item':
+            if not self.selected or self.selected[0]!='增益与紧急':
+                QMessageBox.warning(self,'无法添加','物品条目仅支持加入增益与紧急方案，请先选择对应职业的增益方案。'); return
+            self.add_skill(action.get('id'),action.get('name'),'item'); return
         if action.get('source')=='spellbook' and action.get('learned') is not True:
             self.statusBar().showMessage('该法术书条目的公开已学状态不是“是”，没有加入方案。',6000); return
         if action.get('source')=='spellbook' and action.get('passive') is True:
@@ -2734,13 +2773,17 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if not self.selected: return
         sid,ok=QInputDialog.getInt(self,'添加技能','输入精确技能 ID：',1,1,16777215)
         if ok: self.add_skill(sid,None)
-    def add_skill(self,sid,name):
+    def add_skill(self,sid,name,action_kind='spell'):
+        if action_kind not in ('spell','item'): return
         if not self.selected or type(sid) is not int or sid<=0 or sid==7268: return
         try:
-            kind,cls,scene,rows=self.selected; path,parent=self.selected_row()
+            plan_kind,cls,scene,rows=self.selected; path,parent=self.selected_row()
+            if action_kind=='item' and plan_kind!='增益与紧急':
+                raise ValueError('物品条目仅支持增益与紧急方案。')
             new_path=None
             if path and len(path)==2: parent=rows.get(path[0])
             if isinstance(parent,dict) and isinstance(parent.get('group'),dict):
+                if action_kind=='item': raise ValueError('物品条目仅支持增益与紧急方案。')
                 if not name: raise ValueError('组内技能需要可确认的名称，请从动作目录选择。')
                 steps=copy.deepcopy(sequence(parent['group'].get('steps'),36))
                 if len(steps)>=36: raise ValueError('技能组最多 36 步')
@@ -2749,12 +2792,19 @@ class Workbench(ProjectTransferActions,QMainWindow):
             else:
                 sequence(rows,16)
                 if len(rows)>=16: raise ValueError('方案最多 16 项')
-                if kind=='增益与紧急':
-                    if any(isinstance(existing,dict) and existing.get('spellID')==sid for existing in rows.values()): raise ValueError('增益与紧急不支持重复技能 ID。')
-                    if sid==7268: raise ValueError('该技能 ID 不可用于方案。')
-                    condition={'kind':'lossOfControl','control':'stun','value':True} if sid==1259718 else {'kind':'cdmBuff','value':False,'spellID':sid}
-                    row={'spellID':sid,'enabled':True,'strategies':{1:{'mode':'use','conditions':{1:condition}}}}
-                elif kind=='列表循环':
+                if plan_kind=='增益与紧急':
+                    if action_kind=='item':
+                        if any(isinstance(existing,dict) and existing.get('kind')=='item' and existing.get('spellID')==sid for existing in rows.values()):
+                            raise ValueError('增益与紧急不支持重复物品 ID。')
+                        if sid==7268: raise ValueError('该物品 ID 不可用于方案。')
+                        row={'kind':'item','spellID':sid,'enabled':True,'strategies':{1:{'mode':'use','conditions':{1:{'kind':'usable','value':True}}}}}
+                        if name and name!='名称未知': row['name']=name
+                    else:
+                        if any(isinstance(existing,dict) and existing.get('kind','spell')!='item' and existing.get('spellID')==sid for existing in rows.values()): raise ValueError('增益与紧急不支持重复技能 ID。')
+                        if sid==7268: raise ValueError('该技能 ID 不可用于方案。')
+                        condition={'kind':'lossOfControl','control':'stun','value':True} if sid==1259718 else {'kind':'cdmBuff','value':False,'spellID':sid}
+                        row={'spellID':sid,'enabled':True,'strategies':{1:{'mode':'use','conditions':{1:condition}}}}
+                elif plan_kind=='列表循环':
                     if not name:
                         name,ok=QInputDialog.getText(self,'技能名称','输入显示名称：')
                         if not ok: return
@@ -2855,27 +2905,27 @@ class Workbench(ProjectTransferActions,QMainWindow):
             if (not self.selected or self.selected[0]!='增益与紧急'
                     or selected_class not in MAINTENANCE_SUPPORTED_CLASSES
                     or self.current_class!=selected_class):
-                raise ValueError('增益维护当前仅支持实时法师职业；请在法师增益方案中启动')
+                raise ValueError('增益维护仅支持与实时职业一致的增益方案；请选择当前职业的增益方案启动')
             if self.maintenance_journal.exists(): raise ValueError('存在输入结果未知的待核查尝试；请先检查日志并手动解除锁定')
             if self.maintenance_active: raise ValueError('持续增益维护已经启动；请使用工作台开关停止')
             if self.priority_active or self.priority_run.phase=='ARMED': raise ValueError('请先停止优先级或列表派发')
             if self.workspace.error or self.workspace.dirty or not isinstance(self.workspace.saved,dict): raise ValueError('请先保存工作区草稿')
-            saved=(self.workspace.saved.get('maintenance') or {}).get('MAGE')
-            current=(self.workspace.data or {}).get('maintenance',{}).get('MAGE') if isinstance(self.workspace.data,dict) else None
+            saved=(self.workspace.saved.get('maintenance') or {}).get(selected_class)
+            current=(self.workspace.data or {}).get('maintenance',{}).get(selected_class) if isinstance(self.workspace.data,dict) else None
             if saved!=current: raise ValueError('增益草稿有未保存修改')
             if self.maintenance_run.attempted: self.maintenance_run=SingleAttempt()
             configured=configured_maintenance(current)
-            if not self.maintenance_run.arm(configured,'MAGE'): raise ValueError(self.maintenance_run.reason)
+            if not self.maintenance_run.arm(configured,selected_class): raise ValueError(self.maintenance_run.reason)
             if self.maintenance_lease is None: self.maintenance_lease=MaintenanceLease()
             if not self.maintenance_lease.acquire(): raise ValueError('另一实验实例已启用增益输入')
             self.maintenance_audit=self._session_log(self.root/'maintenance-audit')
-            if not self.maintenance_audit.write('maintenance_armed',class_token='MAGE',mode='continuous_manual_exact_receipts',rows=len(configured['rows'])):
+            if not self.maintenance_audit.write('maintenance_armed',class_token=selected_class,mode='continuous_manual_exact_receipts',rows=len(configured['rows'])):
                 raise ValueError('审计日志不可写')
             if self.protection is None: self.protection=InputProtection()
             if not self.protection.start():
                 self.protection.stop(); raise ValueError('输入监控启动失败')
             self.maintenance_config=copy.deepcopy(current)
-            self.cast_history.begin_runtime('MAGE')
+            self.cast_history.begin_runtime(selected_class)
             self.maintenance_active=True; self.maintenance_receipt=ReceiptMatcher()
             self.maintenance_request_id=uuid.uuid4().hex; self.maintenance_receipt_epoch=None
             self.maintenance_receipt_state=None; self.maintenance_input_sent=False; self.maintenance_retry_at=None
@@ -2950,6 +3000,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.priority_last_block=None; self.priority_audit.write('priority_resumed' if resume_paused else 'priority_ready')
             self.priority_status.setText(('优先级派发：已继续；运行历史与技能组进度已保留' if resume_paused else
                 '优先级派发：已手动启动连续评估；等待游戏门禁、APL策略与魔兽前台'))
+            self._try_start_maintenance_layer(class_token)
             self.sync_dispatch_toggle()
         except (ValueError,TypeError,RuntimeError) as exc:
             if self.priority_audit: self.priority_audit.write('priority_start_failed',reason=str(exc))
@@ -3017,6 +3068,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.sequence_last_block=None; self.priority_audit.write('list_resumed' if resume_sequence else 'list_ready')
             self.sequence_status.setText(('列表循环派发：已继续；当前步骤、重复数和额度已保留' if resume_sequence else
                 '列表循环派发：已手动启动；等待游戏门禁、当前步骤策略与输入保护'))
+            self._try_start_maintenance_layer(class_token)
             self.sync_dispatch_toggle()
         except (ValueError,TypeError,RuntimeError) as exc:
             if self.priority_audit and self.dispatch_kind=='sequence': self.priority_audit.write('list_start_failed',reason=str(exc))
@@ -3120,6 +3172,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
         kind=self.dispatch_kind
         if not self.priority_active and self.priority_run.phase not in ('ARMED','LOCKED') and not self.priority_run.attempted: return False
         self.priority_active=False
+        self.maintenance_layer_pending_start=False
+        if self.maintenance_layer_active or self.maintenance_layer_attempt:
+            self._stop_maintenance_layer('关联的APL派发已暂停')
         self.priority_run.stop()
         self._reset_preemption_session()
         if kind=='priority' and isinstance(self.priority_config,tuple) and len(self.priority_config)>=3:
@@ -3144,17 +3199,21 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.sync_dispatch_toggle()
         return True
 
-    def stop_priority(self,reason='手动停止',*,preserve_group=False):
+    def stop_priority(self,reason='手动停止',*,preserve_group=False,force=False):
         if preserve_group:
             return self.pause_priority(reason)
         # 实验口径：程序/记录/回执类问题只记录、不停止派发；用户主动停止仍照常生效。
         # 与 pause_priority 共用同一抑制判定，避免“stop 路径”绕过“问题不打断派发”的约定。
-        if self._problem_pause_suppressed(reason) and self._continue_after_dispatch_problem(reason):
+        if not force and self._problem_pause_suppressed(reason) and self._continue_after_dispatch_problem(reason):
             return False
         self._release_predispatch('停止时预派发按键未取得精确回执：'+str(reason))
         self.hud_single_shot=False
         was_active=self.priority_active or self.priority_run.phase in ('ARMED','LOCKED') or self.priority_run.attempted
-        kind=self.dispatch_kind; self.priority_active=False; self.priority_run.stop()
+        kind=self.dispatch_kind; self.priority_active=False
+        self.maintenance_layer_pending_start=False
+        if self.maintenance_layer_active or self.maintenance_layer_attempt:
+            self._stop_maintenance_layer('关联的APL派发已停止')
+        self.priority_run.stop()
         self._reset_preemption_session()
         unresolved=self.priority_run.attempted or self.maintenance_journal.exists()
         if self.priority_group_run is not None:
@@ -3519,7 +3578,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.maintenance_status.setText('增益维护：'+self.maintenance_run.reason)
         self.sync_dispatch_toggle()
     def clear_maintenance_lock(self):
-        if self.priority_active or self.maintenance_active or self.maintenance_run.phase=='ARMED' or self.priority_run.phase=='ARMED': self.statusBar().showMessage('请先停止当前输入任务',8000); return
+        if self.priority_active or self.maintenance_active or self.maintenance_layer_active or self.maintenance_run.phase=='ARMED' or self.priority_run.phase=='ARMED': self.statusBar().showMessage('请先停止当前输入任务',8000); return
         pending=self.maintenance_journal.exists()
         error_locked=bool(self.protection and getattr(self.protection,'error_locked',False))
         if not pending and not error_locked: self.statusBar().showMessage('没有需要人工核查的输入记录',8000); return
@@ -3588,9 +3647,177 @@ class Workbench(ProjectTransferActions,QMainWindow):
         self.observation_status='DISCONNECTED'; self.observation_reason='观察已停止'; self.sync_hud()
         if self.browse=='自动' and previous_live: self.refresh_plans(preserve=False)
         self.update_strategy_preview()
+    def set_maintenance_priority_enabled(self,enabled):
+        enabled=bool(enabled)
+        self.app_settings['maintenance_priority_over_apl']=enabled
+        try: self.app_settings_store.save(self.app_settings)
+        except Exception as exc: self.statusBar().showMessage('保存增益优先设置失败：'+str(exc),6000)
+        if enabled:
+            if self.priority_active and isinstance(self.priority_config,tuple):
+                if self.maintenance_journal.exists():
+                    self.maintenance_layer_pending_start=True
+                    self.maintenance_status.setText('增益维护优先：等待当前APL输入回执结清后启用')
+                    self.app_settings['maintenance_priority_over_apl']=True
+                else:
+                    self.maintenance_layer_pending_start=False
+                    self._try_start_maintenance_layer(self.priority_config[0])
+        elif self.maintenance_layer_active or self.maintenance_layer_attempt or self.maintenance_layer_pending_start:
+            self.maintenance_layer_pending_start=False
+            self._stop_maintenance_layer('用户关闭增益优先于APL')
+            if self.maintenance_layer_attempt:
+                self.maintenance_status.setText('增益维护优先：已关闭；等待当前增益尝试结清后恢复纯APL')
+        self.sync_dispatch_toggle()
+
+    def _maintenance_priority_requested(self):
+        return self.app_settings.get('maintenance_priority_over_apl',False) is True
+
+    def _maintenance_priority_configured(self,class_token):
+        if not self._maintenance_priority_requested() or not isinstance(class_token,str): return False
+        try:
+            saved=self.workspace.saved
+            if self.workspace.dirty or not isinstance(saved,dict): return False
+            config=(saved.get('maintenance') or {}).get(class_token)
+            current=((self.workspace.data or {}).get('maintenance') or {}).get(class_token) if isinstance(self.workspace.data,dict) else None
+            if config!=current: return False
+            configured_maintenance(config)
+            return True
+        except (ValueError,TypeError): return False
+
+    def _try_start_maintenance_layer(self,class_token):
+        self.maintenance_layer_active=False; self.maintenance_layer_blocking=False
+        if not self._maintenance_priority_requested() or self.hud_single_shot: return False
+        if self.maintenance_active or self.maintenance_layer_attempt or self.maintenance_journal.exists():
+            self.maintenance_status.setText('增益维护优先未启用：已有增益维护或待核查输入')
+            return False
+        try:
+            if self.workspace.error or self.workspace.dirty or not isinstance(self.workspace.saved,dict):
+                raise ValueError('工作区草稿未保存')
+            saved=(self.workspace.saved.get('maintenance') or {}).get(class_token)
+            current=((self.workspace.data or {}).get('maintenance') or {}).get(class_token) if isinstance(self.workspace.data,dict) else None
+            if saved!=current: raise ValueError('增益草稿与已保存配置不一致')
+            configured=configured_maintenance(saved)
+            run=SingleAttempt()
+            if not run.arm(configured,class_token): raise ValueError(run.reason)
+            audit=self._session_log(self.root/'maintenance-audit')
+            if not audit.write('maintenance_priority_armed',class_token=class_token,mode='priority_over_apl',rows=len(configured['rows'])):
+                raise ValueError('增益维护审计日志不可写')
+        except (ValueError,TypeError,RuntimeError) as exc:
+            self.maintenance_status.setText('增益维护优先未启用：'+str(exc))
+            return False
+        self.maintenance_run=run; self.maintenance_config=copy.deepcopy(saved); self.maintenance_audit=audit
+        self.maintenance_layer_pending_start=False
+        self.maintenance_receipt=ReceiptMatcher(); self.maintenance_request_id=uuid.uuid4().hex
+        self.maintenance_receipt_epoch=None; self.maintenance_receipt_state=None
+        self.maintenance_input_sent=False; self.maintenance_retry_at=None; self.maintenance_last_block=None
+        self.maintenance_layer_active=True; self.maintenance_layer_attempt=False; self.maintenance_layer_blocking=False
+        self.maintenance_status.setText('增益维护：已随APL启用全局优先；每次派发前先检查增益')
+        return True
+
+    def _stop_maintenance_layer(self,reason):
+        was=self.maintenance_layer_active
+        self.maintenance_layer_active=False
+        if not self.maintenance_layer_attempt:
+            self.maintenance_layer_blocking=False
+            self.maintenance_run.stop()
+        if was:
+            if self.maintenance_audit:
+                try: self.maintenance_audit.write('maintenance_priority_stopped',reason=str(reason))
+                except Exception: pass
+            if not self.maintenance_layer_attempt:
+                self.maintenance_status.setText('增益维护优先：已停止（'+str(reason)+'）')
+
+    def _halt_maintenance_layer(self,reason):
+        self.maintenance_layer_active=False; self.maintenance_layer_blocking=False
+        if self.maintenance_audit:
+            try: self.maintenance_audit.write('maintenance_priority_halted',reason=str(reason))
+            except Exception: pass
+        self.maintenance_status.setText('增益维护优先已停止：'+str(reason))
+        stop_apl=bool(self.priority_active or self.priority_run.phase in ('ARMED','LOCKED') or self.priority_run.attempted)
+        self.maintenance_layer_attempt=False
+        if stop_apl:
+            self.stop_priority(str(reason),force=True)
+        self.sync_dispatch_toggle()
+
+    def _maintenance_layer_blocks_apl(self):
+        if not self.priority_active: return False
+        if self.maintenance_layer_blocking: return True
+        if self.maintenance_layer_active or self.maintenance_layer_attempt:
+            if self.maintenance_run.phase=='LOCKED' or self.maintenance_input_sent:
+                return True
+        return False
+
+    def _apl_idle_for_maintenance_preemption(self):
+        if not self.priority_active or not isinstance(self.priority_config,tuple): return False
+        if self.priority_run.phase=='LOCKED' or self.priority_run.attempted or self.priority_input_sent:
+            return False
+        if self.predispatch is not None or self.priority_tail_intent is not None or self.priority_tail_handoff is not None:
+            return False
+        if self.priority_preempt_followup is not None: return False
+        return True
+
     def tick_maintenance(self,fields,actions):
-        if self.maintenance_active and self.current_class!='MAGE':
-            self.stop_maintenance('实时职业身份变化或未知'); return
+        if (self.maintenance_layer_pending_start and not self.maintenance_layer_active
+                and self.priority_active and isinstance(self.priority_config,tuple)
+                and not self.maintenance_journal.exists()
+                and self._apl_idle_for_maintenance_preemption()):
+            self.maintenance_layer_pending_start=False
+            self._try_start_maintenance_layer(self.priority_config[0])
+        layer_owned=bool(self.maintenance_layer_active or self.maintenance_layer_attempt)
+        if self.maintenance_layer_active:
+            self.maintenance_layer_blocking=False
+            if not self.priority_active:
+                self._stop_maintenance_layer('关联的APL派发未运行')
+                layer_owned=bool(self.maintenance_layer_attempt)
+        token=self.maintenance_run.class_token
+        running=bool(self.maintenance_active or self.maintenance_layer_active or self.maintenance_layer_attempt)
+        if running and (not token or self.current_class!=token):
+            if layer_owned:
+                if self.maintenance_layer_attempt and self.maintenance_run.phase=='LOCKED' and self.maintenance_input_sent:
+                    self.maintenance_layer_active=False; self.maintenance_layer_blocking=False
+                    if self.priority_active: self.stop_priority('已确认的实时职业变化',force=True)
+                else:
+                    self._stop_maintenance_layer('实时职业身份变化或未知')
+                    self.maintenance_layer_attempt=False
+                    if self.priority_active: self.stop_priority('已确认的实时职业变化')
+                    return
+            else:
+                self.stop_maintenance('实时职业身份变化或未知'); return
+        layer_owned=bool(self.maintenance_layer_active or self.maintenance_layer_attempt)
+        if self.maintenance_run.phase=='LOCKED' and self.maintenance_input_sent and getattr(self.maintenance_run,'attempted_action_kind',None)=='item':
+            reason='物品使用无公开施法回执；接口已接受，游戏结果保持未知并独立留证，不推定为成功'
+            if self.defer_accepted_attempt(self.maintenance_run,self.maintenance_audit,self.maintenance_request_id,'maintenance',reason):
+                self.maintenance_input_sent=False; self.maintenance_receipt=ReceiptMatcher()
+                self.maintenance_run=SingleAttempt()
+                if layer_owned:
+                    self.maintenance_layer_attempt=False
+                    if self.maintenance_layer_active and self.maintenance_run.arm(configured_maintenance(self.maintenance_config),token):
+                        self.maintenance_request_id=uuid.uuid4().hex; self.maintenance_receipt_epoch=None
+                        self.maintenance_receipt_state=None; self.maintenance_retry_at=time.monotonic()+0.75
+                        self.maintenance_last_block=None
+                        self.maintenance_status.setText('增益维护优先：物品输入已发送；无公开施法回执，已按未知留证并等待 750 毫秒后按实时状态重新评估；期间继续APL')
+                    elif self.maintenance_layer_active:
+                        self._stop_maintenance_layer('无法建立下一轮评估')
+                        self.maintenance_status.setText('增益维护优先已停止：无法建立下一轮评估')
+                    else:
+                        self.maintenance_status.setText('增益维护优先：物品输入已按未知留证；优先层已停止')
+                else:
+                    if self.maintenance_run.arm(configured_maintenance(self.maintenance_config),token):
+                        self.maintenance_request_id=uuid.uuid4().hex; self.maintenance_receipt_epoch=None
+                        self.maintenance_receipt_state=None; self.maintenance_retry_at=time.monotonic()+0.75
+                        self.maintenance_last_block=None
+                        self.maintenance_status.setText('增益维护：物品输入已发送；无公开施法回执，已按未知留证并等待 750 毫秒后按实时状态重新评估')
+                    else:
+                        self.maintenance_active=False
+                        self.maintenance_status.setText('增益维护已停止：无法建立下一轮评估')
+                self.sync_dispatch_toggle(); return
+            if layer_owned:
+                self.maintenance_input_sent=False; self.maintenance_layer_attempt=False
+                self._halt_maintenance_layer('物品输入结果无法安全留证；持久锁保留')
+            else:
+                self.maintenance_active=False; self.maintenance_input_sent=False
+                self.maintenance_status.setText('增益维护已锁定：物品输入结果无法安全留证；持久锁保留')
+                self.sync_dispatch_toggle()
+            return
         if self.maintenance_run.phase=='LOCKED' and self.maintenance_input_sent:
             event_state=fields.get('施法事件观察') if isinstance(fields,dict) else None
             frame=fields.get('采集帧身份') if isinstance(fields,dict) else None
@@ -3607,79 +3834,154 @@ class Workbench(ProjectTransferActions,QMainWindow):
                             request_id=self.maintenance_request_id,state=new_state[0],reason=new_state[1],
                             event_sequence=event_state.get('序号'),matches=matches,manual_input_unchanged=manual_clear,
                             **self.maintenance_receipt.diagnostic_fields()):
-                        self.maintenance_active=False
-                        self.maintenance_status.setText('增益维护已锁定：回执状态日志不可写；未决锁保留')
-                        self.sync_dispatch_toggle(); return
+                        if layer_owned:
+                            self.maintenance_layer_attempt=False
+                            self._halt_maintenance_layer('回执状态日志不可写；未决锁保留')
+                        else:
+                            self.maintenance_active=False
+                            self.maintenance_status.setText('增益维护已锁定：回执状态日志不可写；未决锁保留')
+                            self.sync_dispatch_toggle()
+                        return
                     self.maintenance_receipt_state=new_state
                 if matches:
                     observed=matches[-1]
                     terminal='SUCCEEDED' if observed['status']=='OBSERVED_SUCCEEDED' else 'FAILED'
                     if not persist_receipt_resolution(self.maintenance_journal,self.maintenance_audit,
                             self.maintenance_request_id,terminal,observed,'maintenance_attempt_resolved'):
-                        self.maintenance_active=False
-                        self.maintenance_status.setText('增益维护已锁定：终态日志或持久尝试结清失败；需人工核查')
-                        self.sync_dispatch_toggle(); return
+                        if layer_owned:
+                            self.maintenance_layer_attempt=False
+                            self._halt_maintenance_layer('终态日志或持久尝试结清失败；需人工核查')
+                        else:
+                            self.maintenance_active=False
+                            self.maintenance_status.setText('增益维护已锁定：终态日志或持久尝试结清失败；需人工核查')
+                            self.sync_dispatch_toggle()
+                        return
                     self.issue_collector.mark_resolved(self.maintenance_request_id)
                     if terminal=='SUCCEEDED':
-                        self.cast_history.mark_strategy_success('MAGE',observed.get('spellID'))
+                        self.cast_history.mark_strategy_success(token,observed.get('spellID'))
                     self.maintenance_input_sent=False; self.maintenance_receipt=ReceiptMatcher()
-                    current=(self.workspace.data.get('maintenance') or {}).get('MAGE') if isinstance(self.workspace.data,dict) else None
-                    can_continue=(self.maintenance_active and current==self.maintenance_config and not self.workspace.dirty
-                                  and self.current_class=='MAGE' and self.protection and self.protection.started)
+                    current=(self.workspace.data.get('maintenance') or {}).get(token) if isinstance(self.workspace.data,dict) else None
+                    if layer_owned:
+                        can_continue=(self.maintenance_layer_active and self.priority_active and current==self.maintenance_config
+                                      and not self.workspace.dirty and self.current_class==token
+                                      and self.protection and self.protection.started)
+                    else:
+                        can_continue=(self.maintenance_active and current==self.maintenance_config and not self.workspace.dirty
+                                      and self.current_class==token and self.protection and self.protection.started)
                     if can_continue:
                         self.maintenance_run=SingleAttempt()
-                        if self.maintenance_run.arm(configured_maintenance(self.maintenance_config),'MAGE'):
+                        if self.maintenance_run.arm(configured_maintenance(self.maintenance_config),token):
                             self.maintenance_request_id=uuid.uuid4().hex; self.maintenance_receipt_epoch=None
                             self.maintenance_receipt_state=None; self.maintenance_retry_at=time.monotonic()+0.75
                             self.maintenance_last_block=None
-                            self.maintenance_status.setText('增益维护：已由'+_receipt_basis_text(observed)+'核实'+('成功' if terminal=='SUCCEEDED' else '失败')+
-                                '；至少等待 750 毫秒，并在下一次工作台轮询后重新评估当前列表和光环／CDM状态')
+                            if layer_owned:
+                                self.maintenance_layer_attempt=False
+                                self.maintenance_status.setText('增益维护优先：已由'+_receipt_basis_text(observed)+'核实'+('成功' if terminal=='SUCCEEDED' else '失败')+
+                                    '；至少等待 750 毫秒后按实时状态重新评估增益，期间继续APL')
+                            else:
+                                self.maintenance_status.setText('增益维护：已由'+_receipt_basis_text(observed)+'核实'+('成功' if terminal=='SUCCEEDED' else '失败')+
+                                    '；至少等待 750 毫秒，并在下一次工作台轮询后重新评估当前列表和光环／CDM状态')
                         else:
-                            self.maintenance_active=False
-                            self.maintenance_status.setText('增益维护已停止：无法建立下一轮评估')
+                            if layer_owned:
+                                self.maintenance_layer_attempt=False; self._stop_maintenance_layer('无法建立下一轮评估')
+                                self.maintenance_status.setText('增益维护优先已停止：无法建立下一轮评估')
+                            else:
+                                self.maintenance_active=False
+                                self.maintenance_status.setText('增益维护已停止：无法建立下一轮评估')
                     else:
-                        self.maintenance_active=False; self.maintenance_run=SingleAttempt()
-                        self.maintenance_config=None; self.maintenance_retry_at=None
-                        if self.maintenance_lease: self.maintenance_lease.close()
-                        self.maintenance_status.setText('增益维护：本次施法回执已核实；持续意图已停止')
+                        if layer_owned:
+                            self.maintenance_layer_attempt=False
+                            if self.maintenance_layer_active:
+                                self._stop_maintenance_layer('增益配置或运行前提变化')
+                            self.maintenance_status.setText('增益维护优先：上次增益尝试已结清；优先层已停止')
+                        else:
+                            self.maintenance_active=False; self.maintenance_run=SingleAttempt()
+                            self.maintenance_config=None; self.maintenance_retry_at=None
+                            if self.maintenance_lease: self.maintenance_lease.close()
+                            self.maintenance_status.setText('增益维护：本次施法回执已核实；持续意图已停止')
                     self.sync_dispatch_toggle(); return
                 if self.maintenance_receipt.state=='PENDING':
-                    self.maintenance_status.setText('增益维护：已发送；等待匹配的施法回执或唯一同技能公开失败终态')
+                    self.maintenance_status.setText(('增益维护优先：已发送；等待匹配的施法回执或唯一同技能公开失败终态' if layer_owned else
+                        '增益维护：已发送；等待匹配的施法回执或唯一同技能公开失败终态'))
                     self.sync_dispatch_toggle(); return
                 if self.defer_accepted_attempt(self.maintenance_run,self.maintenance_audit,self.maintenance_request_id,'maintenance',self.maintenance_receipt.reason):
                     self.maintenance_input_sent=False;self.maintenance_receipt=ReceiptMatcher();self.maintenance_run=SingleAttempt()
-                    self.maintenance_run.arm(configured_maintenance(self.maintenance_config),'MAGE')
-                    self.maintenance_request_id=uuid.uuid4().hex;self.maintenance_retry_at=time.monotonic()+DISPATCH_FAILURE_RETRY_SECONDS
-                    self.maintenance_status.setText('回执未知已收集；继续按实时条件评估增益，旧结果仍未知');return
-                self.maintenance_active=False; self.maintenance_input_sent=False
-                self.maintenance_status.setText('增益维护已锁定：回执无法安全关联：'+self.maintenance_receipt.reason+'；持久锁保留')
-                self.sync_dispatch_toggle(); return
-            self.maintenance_status.setText('增益维护：已发送；等待带公开事件身份的有效观察帧')
+                    if layer_owned:
+                        self.maintenance_layer_attempt=False
+                        if self.maintenance_layer_active and self.maintenance_run.arm(configured_maintenance(self.maintenance_config),token):
+                            self.maintenance_request_id=uuid.uuid4().hex;self.maintenance_retry_at=time.monotonic()+DISPATCH_FAILURE_RETRY_SECONDS
+                            self.maintenance_status.setText('增益维护优先：回执未知已收集；继续按实时条件评估，期间继续APL')
+                        elif self.maintenance_layer_active:
+                            self._stop_maintenance_layer('无法建立下一轮评估')
+                    else:
+                        self.maintenance_run.arm(configured_maintenance(self.maintenance_config),token)
+                        self.maintenance_request_id=uuid.uuid4().hex;self.maintenance_retry_at=time.monotonic()+DISPATCH_FAILURE_RETRY_SECONDS
+                        self.maintenance_status.setText('回执未知已收集；继续按实时条件评估增益，旧结果仍未知')
+                    return
+                if layer_owned:
+                    self.maintenance_input_sent=False; self.maintenance_layer_attempt=False
+                    self._halt_maintenance_layer('回执无法安全关联：'+self.maintenance_receipt.reason+'；持久锁保留')
+                else:
+                    self.maintenance_active=False; self.maintenance_input_sent=False
+                    self.maintenance_status.setText('增益维护已锁定：回执无法安全关联：'+self.maintenance_receipt.reason+'；持久锁保留')
+                    self.sync_dispatch_toggle()
+                return
+            self.maintenance_status.setText(('增益维护优先：已发送；等待带公开事件身份的有效观察帧' if layer_owned else
+                '增益维护：已发送；等待带公开事件身份的有效观察帧'))
             self.sync_dispatch_toggle(); return
         if self.maintenance_run.phase=='LOCKED' and self.maintenance_run.attempted:
-            self.maintenance_active=False
-            self.maintenance_status.setText('增益维护已锁定：输入结果未知，需人工核查；不会自动重试')
-            self.sync_dispatch_toggle(); return
-        if not self.maintenance_active or self.maintenance_run.phase!='ARMED': return
+            if layer_owned:
+                self.maintenance_layer_attempt=False
+                self._halt_maintenance_layer('输入结果未知，需人工核查；不会自动重试')
+            else:
+                self.maintenance_active=False
+                self.maintenance_status.setText('增益维护已锁定：输入结果未知，需人工核查；不会自动重试')
+                self.sync_dispatch_toggle()
+            return
+        if not (self.maintenance_active or self.maintenance_layer_active) or self.maintenance_run.phase!='ARMED': return
         current=self.workspace.data if isinstance(self.workspace.data,dict) else {}
-        if (current.get('maintenance') or {}).get('MAGE')!=self.maintenance_config:
+        if (current.get('maintenance') or {}).get(token)!=self.maintenance_config:
+            if self.maintenance_layer_active:
+                self._stop_maintenance_layer('增益配置已修改')
+                self.maintenance_status.setText('增益维护优先：增益配置已修改，优先层已停止；继续APL')
+                return
             self.stop_maintenance(); self.maintenance_status.setText('增益配置已修改，任务已停止'); return
         if not self.protection or not self.protection.started:
+            if self.maintenance_layer_active:
+                self._stop_maintenance_layer('输入保护未运行'); return
             self.stop_maintenance('输入保护未运行'); self.maintenance_status.setText('增益维护：输入保护未运行'); return
         log=self.maintenance_audit
         if not log or log.error or log.stopped:
+            if self.maintenance_layer_active:
+                self._stop_maintenance_layer('诊断日志不可用'); return
             self.stop_maintenance(); self.maintenance_status.setText('增益任务已停止：诊断日志不可用'); return
         if self.maintenance_retry_at is not None:
             if time.monotonic()<self.maintenance_retry_at:
                 self.maintenance_status.setText('增益维护：精确回执已确认；等待状态刷新后重新评估')
                 return
             self.maintenance_retry_at=None
+        if self.maintenance_layer_active and not self._apl_idle_for_maintenance_preemption():
+            self.maintenance_layer_blocking=False
+            self.maintenance_status.setText('增益维护优先：等待当前APL输入回执结清后插入')
+            return
+        if self.maintenance_layer_active:
+            probe_now=time.monotonic()
+            probe_runtime=self.cast_history.state_for_rows(self.maintenance_run.rows,probe_now,token)
+            probe=self.maintenance_run.choose(fields,actions,probe_now,runtime_state=probe_runtime,
+                outside_combat_allowed=self._hud_pull_window_open)
+            if probe is None:
+                self.maintenance_layer_blocking=False
+                detail=self.maintenance_run.reason
+                self.maintenance_status.setText('增益维护优先：当前无明确可派发增益，继续APL'+('；'+str(detail) if detail else ''))
+                return
+            self.maintenance_layer_blocking=True
         def audit(decision):
             guard=self.protection.guard if self.protection else None
             epoch=guard.epoch() if guard else None
             if type(epoch) is not int: return False
-            if not self.maintenance_receipt.begin(ReceiptAttempt(self.maintenance_request_id,decision.session,
-                    decision.event_baseline,decision.spell_id,time.monotonic())): return False
+            if getattr(decision,'action_kind','spell')!='item':
+                if not self.maintenance_receipt.begin(ReceiptAttempt(self.maintenance_request_id,decision.session,
+                        decision.event_baseline,decision.spell_id,time.monotonic())): return False
             if not self.maintenance_journal.seal(decision,self.maintenance_request_id): return False
             self.maintenance_receipt_epoch=epoch
             return log.write('maintenance_attempt_sealed',request_id=self.maintenance_request_id,row_index=decision.row_index,
@@ -3694,53 +3996,98 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 'maintenance_input_outcome',outcome,detail,row_index=self.maintenance_run.attempted_row_index,
                 spellID=self.maintenance_run.attempted_spell_id)
         try:
-            runtime=self.cast_history.state_for_rows(self.maintenance_run.rows,time.monotonic(),'MAGE')
+            runtime=self.cast_history.state_for_rows(self.maintenance_run.rows,time.monotonic(),token)
             result,reason=attempt_once(self.maintenance_run,fields,actions,time.monotonic(),self.protection,self._latest_observation,time.monotonic,audit,runtime_state=runtime,before_send=before_send,after_input_call=after_input_call,outside_combat_allowed=self._hud_pull_window_open)
         except Exception as exc:
             if self.maintenance_run.attempted and not self.maintenance_run.external_call_started:
                 if not settle_not_called_attempt(self.maintenance_run,self.maintenance_journal,
                         self.maintenance_request_id,'尝试期间异常，但当前调用栈确认输入器未调用'):
-                    self.maintenance_active=False
-                    self.maintenance_status.setText('增益维护已锁定：异常后无法安全结清未调用记录')
-                    self.sync_dispatch_toggle(); return
+                    if layer_owned:
+                        self.maintenance_layer_attempt=False
+                        self._halt_maintenance_layer('异常后无法安全结清未调用记录')
+                    else:
+                        self.maintenance_active=False
+                        self.maintenance_status.setText('增益维护已锁定：异常后无法安全结清未调用记录')
+                        self.sync_dispatch_toggle()
+                    return
+            if layer_owned:
+                if self.maintenance_run.external_call_started:
+                    self.maintenance_layer_attempt=True
+                    self._halt_maintenance_layer('内部异常 '+type(exc).__name__+'；输入结果需核查')
+                else:
+                    self.maintenance_layer_attempt=False
+                    self._stop_maintenance_layer('内部异常 '+type(exc).__name__)
+                    self.maintenance_status.setText('增益维护优先已停止：内部异常 '+type(exc).__name__)
+                    self.sync_dispatch_toggle()
+                return
             self.stop_maintenance(); log.write('maintenance_error',error=type(exc).__name__); self.maintenance_status.setText('增益任务已停止：内部异常 '+type(exc).__name__); return
         detail=self.maintenance_run.diagnostic
-        self.maintenance_status.setText('增益维护：'+reason+('；'+detail['category']+'：'+detail['detail'] if detail else ''))
+        self.maintenance_status.setText(('增益维护优先：' if layer_owned else '增益维护：')+reason+('；'+detail['category']+'：'+detail['detail'] if detail else ''))
         block=(reason,repr(detail))
         if result is None and block!=self.maintenance_last_block:
             log.write('maintenance_waiting',reason=reason,diagnostic=detail); self.maintenance_last_block=block
         if result is not None:
             self.maintenance_input_sent=result is True
+            if layer_owned and self.maintenance_layer_active: self.maintenance_layer_attempt=True
             if not self.maintenance_run.external_call_started:
                 settled=settle_not_called_attempt(self.maintenance_run,self.maintenance_journal,
                     self.maintenance_request_id,reason)
                 if not settled:
-                    self.maintenance_active=False
-                    self.maintenance_status.setText('增益维护已锁定：确认输入器未调用，但尝试记录无法安全结清')
-                    self.sync_dispatch_toggle(); return
+                    if layer_owned:
+                        self.maintenance_layer_attempt=False
+                        self._halt_maintenance_layer('确认输入器未调用，但尝试记录无法安全结清')
+                    else:
+                        self.maintenance_active=False
+                        self.maintenance_status.setText('增益维护已锁定：确认输入器未调用，但尝试记录无法安全结清')
+                        self.sync_dispatch_toggle()
+                    return
             if self.maintenance_run.persistence_failure:
-                self.maintenance_active=False
-                self.maintenance_status.setText('增益维护已暂停：记录或输入保护异常；输入阶段 '+self.maintenance_run.input_outcome+'，游戏结果仍以公开回执为准')
-                self.sync_dispatch_toggle(); return
+                if layer_owned:
+                    self.maintenance_layer_attempt=False
+                    self._halt_maintenance_layer('记录或输入保护异常；输入阶段 '+self.maintenance_run.input_outcome)
+                else:
+                    self.maintenance_active=False
+                    self.maintenance_status.setText('增益维护已暂停：记录或输入保护异常；输入阶段 '+self.maintenance_run.input_outcome+'，游戏结果仍以公开回执为准')
+                    self.sync_dispatch_toggle()
+                return
             if not log.write('maintenance_attempt',request_id=self.maintenance_request_id,
                     row_index=self.maintenance_run.attempted_row_index,
                     spellID=self.maintenance_run.attempted_spell_id,input_sent=result,reason=reason,
                     interface_outcome=self.maintenance_run.input_outcome,
                     input_call_started=self.maintenance_run.external_call_started,
                     interface_result_persisted=self.maintenance_run.input_outcome_persisted,
-                    receipt='WAITING_PUBLIC_EVENT' if result else 'NOT_CONFIRMED',diagnostic=detail):
-                self.maintenance_active=False
-                self.maintenance_status.setText('增益维护已锁定：结果日志写入失败；输入结果需人工核查')
+                    receipt=('NO_PUBLIC_CAST_RECEIPT' if getattr(self.maintenance_run,'attempted_action_kind',None)=='item' else 'WAITING_PUBLIC_EVENT') if result else 'NOT_CONFIRMED',diagnostic=detail):
+                if layer_owned:
+                    self.maintenance_layer_attempt=False
+                    self._halt_maintenance_layer('结果日志写入失败；输入结果需人工核查')
+                else:
+                    self.maintenance_active=False
+                    self.maintenance_status.setText('增益维护已锁定：结果日志写入失败；输入结果需人工核查')
+                    self.sync_dispatch_toggle()
             elif result is not True:
                 if self.settle_rejected_interface(self.maintenance_run,log,self.maintenance_request_id,'maintenance'):
                     self.maintenance_input_sent=False;self.maintenance_receipt=ReceiptMatcher()
                     self.maintenance_request_id=uuid.uuid4().hex;self.maintenance_retry_at=time.monotonic()+DISPATCH_FAILURE_RETRY_SECONDS
-                    self.maintenance_status.setText('配置阻断：原生发送前拒绝；已收集问题，未记成功');return
-                self.maintenance_active=False
-                if self.maintenance_run.external_call_started:
-                    self.maintenance_status.setText('增益维护已锁定：'+self.maintenance_run.input_outcome+'；游戏结果未知，持久锁保留；需人工核查')
+                    if layer_owned:
+                        self.maintenance_layer_attempt=False
+                        self.maintenance_status.setText('增益维护优先：原生发送前拒绝；已收集问题，未记成功')
+                    else:
+                        self.maintenance_status.setText('配置阻断：原生发送前拒绝；已收集问题，未记成功')
+                    return
+                if layer_owned:
+                    self.maintenance_layer_attempt=False
+                    if self.maintenance_run.external_call_started:
+                        self._halt_maintenance_layer(self.maintenance_run.input_outcome+'；游戏结果未知，持久锁保留；需人工核查')
+                    else:
+                        self._stop_maintenance_layer('已确认输入器未调用；本轮未派发')
+                        self.maintenance_status.setText('增益维护优先：已确认输入器未调用；本轮未派发')
+                        self.sync_dispatch_toggle()
                 else:
-                    self.maintenance_status.setText('增益维护已停止：已确认输入器未调用；本轮未派发')
+                    self.maintenance_active=False
+                    if self.maintenance_run.external_call_started:
+                        self.maintenance_status.setText('增益维护已锁定：'+self.maintenance_run.input_outcome+'；游戏结果未知，持久锁保留；需人工核查')
+                    else:
+                        self.maintenance_status.setText('增益维护已停止：已确认输入器未调用；本轮未派发')
     def _reset_preemption_session(self):
         """运行会话或代次变化时废弃所有跨帧抢占身份。"""
         self._release_predispatch('会话或控制代次变化，预派发按键结果改为待核查')
@@ -4720,6 +5067,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.retry_unconfirmed_dispatch('输入器未完成发送或未取得可用回执')
             return
         if self.priority_run.phase!='ARMED': return
+        if self._maintenance_layer_blocks_apl():
+            self.priority_status.setText('优先级派发：增益维护优先，等待增益维护完成或回执')
+            return
         if self.priority_retry_at is not None:
             now=time.monotonic()
             if now<self.priority_retry_at:
@@ -5036,6 +5386,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if self.priority_run.phase=='LOCKED':
             self.retry_unconfirmed_dispatch('输入器未完成发送或未取得可用回执')
             return
+        if self._maintenance_layer_blocks_apl():
+            self.sequence_status.setText('列表循环：增益维护优先，等待增益维护完成或回执')
+            return
         if self.priority_retry_at is not None:
             now=time.monotonic()
             if now<self.priority_retry_at:
@@ -5093,7 +5446,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             self.sequence_last_block=None
             self.priority_run=SingleAttempt()
             candidate=report['candidate']
-            if not self.priority_run.arm_sequence(candidate.get('dispatch_rows',self.sequence_run.rows),expected[0],
+            if not self.priority_run.arm_sequence(candidate.get('dispatch_rows',self.sequence_run.rows),class_token,
                     candidate.get('dispatch_index',candidate['index']),candidate.get('context_rows',()),
                     candidate.get('target_generation'),candidate.get('event_sequence')):
                 self.stop_priority(self.priority_run.reason); self.sequence_status.setText('列表循环已停止：'+self.priority_run.reason); return
@@ -5225,7 +5578,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
                            for condition in values(conditions)):
                         uses_cd=True; break
                 sid=row.get('spellID')
-                if uses_cd and type(sid) is int and sid>0: tracked.add(sid)
+                if uses_cd and row.get('kind')!='item' and type(sid) is int and sid>0: tracked.add(sid)
                 group=row.get('group')
                 if isinstance(group,dict): visit(group.get('steps'))
         profiles=saved.get('classProfiles')
@@ -5413,6 +5766,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
             event.ignore();return
         if not self.guard(): event.ignore(); return
         if self.maintenance_active: self.stop_maintenance('工作台关闭')
+        if self.maintenance_layer_active or self.maintenance_layer_attempt: self._stop_maintenance_layer('工作台关闭')
         if self.priority_active or self.priority_run.phase=='ARMED': self.stop_priority('工作台关闭')
         if self.protection:
             ok,reason=self.protection.stop()

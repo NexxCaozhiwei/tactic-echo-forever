@@ -41,10 +41,8 @@ def golden_readiness(maintenance_active, priority_active, error_locked, journal_
     if not current_class or current_class != class_token:
         return False, '实时职业未知或与所选方案不匹配'
     if kind == '增益与紧急':
-        if class_token not in MAINTENANCE_SUPPORTED_CLASSES:
-            return False, '增益维护当前仅支持法师；其他职业配置只保留，不可启动'
-        current = (workspace_data.get('maintenance') or {}).get('MAGE') if isinstance(workspace_data, dict) else None
-        saved = (workspace_saved.get('maintenance') or {}).get('MAGE')
+        current = (workspace_data.get('maintenance') or {}).get(class_token) if isinstance(workspace_data, dict) else None
+        saved = (workspace_saved.get('maintenance') or {}).get(class_token)
         if current != saved: return False, '增益草稿与已保存配置不一致'
         if not isinstance(current, dict) or current.get('enabled') is not True:
             return False, '增益维护未启用'
@@ -103,11 +101,15 @@ def _contexts():
     cases.append(dict(workspace_dirty=True))
     cases.append(dict(workspace_saved=None))
     cases.append(dict(selected=None))
-    # 增益：职业不符/草稿不符/未启用/正常
-    mage_cfg = {'enabled': True, 'rows': ROWS}
+    # 增益：非法师已开放全部职业/草稿不符/未启用/正常
+    rogue_cfg = {'enabled': True, 'rows': ROWS}
     cases.append(dict(selected=('增益与紧急', 'ROGUE:base', 'x', ROWS), current_class='ROGUE', workspace_saved={}))
+    cases.append(dict(selected=('增益与紧急', 'ROGUE:base', 'x', ROWS), current_class='ROGUE',
+                      workspace_saved={'maintenance': {'ROGUE': rogue_cfg}},
+                      workspace_data={'maintenance': {'ROGUE': rogue_cfg}}))
     cases.append(dict(selected=('增益与紧急', 'MAGE:base', 'x', ROWS), current_class='MAGE',
                       workspace_saved={}, workspace_data={'maintenance': {'MAGE': {'enabled': True}}}))
+    mage_cfg = {'enabled': True, 'rows': ROWS}
     cases.append(dict(selected=('增益与紧急', 'MAGE:base', 'x', ROWS), current_class='MAGE',
                       workspace_saved={'maintenance': {'MAGE': mage_cfg}},
                       workspace_data={'maintenance': {'MAGE': mage_cfg}}))
@@ -172,6 +174,24 @@ def test_game_gate_matches_golden_across_all_scenarios():
     ]
     for control, fields in zip(controls, fields_list):
         assert dispatch_game_gate(control, fields) == golden_game_gate(control, fields)
+
+
+def test_maintenance_game_gate_allows_out_of_combat_without_intent_or_gate():
+    control = {'quality': 'VALID', 'permission': True, 'signal': True,
+               'intent': True, 'mode': 'auto', 'gate': 2, 'revision': 1}
+    fields = {'战斗': 0}
+    assert '等待进入战斗' in dispatch_game_gate(control, fields)
+    control_off = dict(control, intent=False)
+    assert '运行意图关闭' in dispatch_game_gate(control_off, fields)
+    allowed = dispatch_game_gate(control_off, fields, maintenance=True)
+    assert allowed.startswith('已放行；增益维护脱战')
+    # 许可、信号、停止模式仍是硬门禁。
+    assert '许可' in dispatch_game_gate(dict(control_off, permission=False), fields, maintenance=True)
+    assert '信号' in dispatch_game_gate(dict(control_off, signal=False), fields, maintenance=True)
+    assert '停止模式' in dispatch_game_gate(dict(control_off, mode='stop'), fields, maintenance=True)
+    # 战斗中仍按原游戏门禁判断。
+    assert '等待进入战斗' in dispatch_game_gate(control, {'战斗': 1}, maintenance=True)
+    assert '运行意图关闭' in dispatch_game_gate(control_off, {'战斗': 1}, maintenance=True)
 
 
 def test_pending_and_error_lock_never_block_readiness():

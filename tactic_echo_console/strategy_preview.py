@@ -176,6 +176,70 @@ def select_direct_spell_action(actions, spell_id):
     return None,'精确技能存在，但没有可用绑定'
 
 
+def item_public_state(actions, item_id):
+    """读取动作栏物品的公开资格；物品没有已学／被动属性，未知保持 None。"""
+    result = {'usable': None, 'power_ok': None, 'in_range': None,
+              'cooldown_active': None, 'loss_control_clear': None}
+    if not isinstance(actions, list) or type(item_id) is not int or item_id <= 0:
+        return result
+    matches = [action for action in actions if isinstance(action, dict)
+               and action.get('kind') == 'item' and action.get('id') == item_id]
+    if not matches:
+        return result
+
+    def consistent(getter):
+        values = [getter(action) for action in matches]
+        first = values[0]
+        return first if type(first) is bool and all(type(value) is bool and value is first for value in values) else None
+
+    def public(action):
+        value = action.get('public_state')
+        return value if isinstance(value, dict) else {}
+
+    result['usable'] = consistent(lambda action: public(action).get('usable'))
+    result['power_ok'] = consistent(lambda action: public(action).get('power_ok'))
+    result['in_range'] = consistent(lambda action: public(action).get('in_range'))
+    ready = consistent(lambda action: public(action).get('cooldown_ready'))
+    result['cooldown_active'] = None if ready is None else not ready
+    result['loss_control_clear'] = consistent(lambda action: public(action).get('loss_control_clear'))
+    return result
+
+
+def with_item_state(state, actions, item_id):
+    """返回仅供单个物品条目求值使用的状态视图；不污染同 ID 法术状态。"""
+    if not isinstance(state, dict) or type(item_id) is not int or item_id <= 0:
+        return state
+    info = item_public_state(actions, item_id)
+    merged = dict(state)
+    for key in ('usable', 'power_ok', 'in_range', 'cooldown_active', 'loss_control_clear'):
+        table = dict(state.get(key)) if isinstance(state.get(key), dict) else {}
+        table[item_id] = info.get(key)
+        merged[key] = table
+    for key in ('learned', 'passive', 'succeeded'):
+        table = dict(state.get(key)) if isinstance(state.get(key), dict) else {}
+        table[item_id] = None
+        merged[key] = table
+    return merged
+
+
+def select_direct_action(actions, kind, action_id):
+    """按动作身份查找直接动作：物品只匹配物品动作，法术／宏沿用既有规则。"""
+    if kind != 'item':
+        return select_direct_spell_action(actions, action_id)
+    matches = [(index, action) for index, action in enumerate(actions if isinstance(actions, list) else [])
+               if isinstance(action, dict) and action.get('kind') == 'item'
+               and action.get('id') == action_id]
+    if not matches:
+        return None, '动作目录中没有精确物品身份'
+    matches.sort(key=lambda pair: (pair[1].get('button') if type(pair[1].get('button')) is int else 1_000_000,
+                                   pair[0]))
+    for _, action in matches:
+        token = action.get('key')
+        if type(token) is int and token > 0 and binding_from_token(token):
+            return action, ('重复物品身份；沿用动作栏中首个有绑定项' if len(matches) > 1 else None)
+    return None, '精确物品存在，但没有可用绑定'
+
+
 def resolve_runtime_spell_id(actions, row, catalog=None):
     """把方案条目声明的 spellID 解析成动作栏当前 spellID（运行时身份解析，不改方案）。
 
@@ -597,5 +661,7 @@ def preview_row(row, fields, now, *, mode='public', runtime_state=None):
     state = public_state(fields, now, mode=mode)
     if state is None:
         return None, '等待有效且新鲜的 Format 10 公开帧'
-    if isinstance(runtime_state,dict): state.update(runtime_state)
+    if isinstance(runtime_state, dict): state.update(runtime_state)
+    if isinstance(row, dict) and row.get('kind') == 'item':
+        state = with_item_state(state, fields.get('动作目录'), row.get('spellID'))
     return evaluate_row(row, state)

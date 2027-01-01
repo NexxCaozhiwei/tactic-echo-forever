@@ -63,6 +63,19 @@ def test_non_auto_modes_never_drive_auto_start():
         assert dispatch_mode_auto_action(mode, 1, False, True, False)[0] == 'none'
 
 
+@pytest.mark.parametrize('combat,active,ready,paused,action', [
+    (0, True, True, False, 'none'),
+    (0, False, True, False, 'start'),
+    (0, False, False, False, 'none'),
+    (0, False, True, True, 'none'),
+    (1, True, True, False, 'none'),
+    (1, False, True, False, 'start'),
+])
+def test_auto_mode_maintenance_continues_and_starts_out_of_combat(combat, active, ready, paused, action):
+    got, _ = dispatch_mode_auto_action('auto', combat, active, ready, paused, maintenance=True)
+    assert got == action
+
+
 # ---------------------------------------------------------------------------
 # 2. 游戏端实验探针：门禁常开旁路
 # ---------------------------------------------------------------------------

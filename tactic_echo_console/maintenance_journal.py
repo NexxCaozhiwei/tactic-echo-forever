@@ -131,7 +131,7 @@ class PendingJournal:
         if not isinstance(active,dict) or active.get('status')!='PENDING':
             return {'state':'CLEAR'}
         return {key:active.get(key) for key in
-                ('request_id','stage','source','spellID','row_index','session','tick',
+                ('request_id','stage','source','spellID','action_kind','row_index','session','tick',
                  'input_outcome','input_reason') if key in active} | {'state':active.get('stage')}
 
     def exists(self):
@@ -142,6 +142,7 @@ class PendingJournal:
     @staticmethod
     def _record(decision,request_id):
         return {'request_id':request_id,'status':'PENDING','stage':'PREPARED','spellID':decision.spell_id,
+                'action_kind':getattr(decision,'action_kind','spell'),
                 'row_index':decision.row_index,
                 'token':decision.token,'session':decision.session,'tick':decision.tick,
                 'observed_at':decision.observed_at,'control_revision':decision.control_revision,
