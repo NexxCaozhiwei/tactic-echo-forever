@@ -6,6 +6,7 @@ import tempfile
 import time
 import uuid
 from pathlib import Path
+from app_resources import data_root
 
 TERMINAL={'SUCCEEDED','FAILED','NOT_SENT','NO_START_TIMEOUT','ACTION_ACTIVE','UNCONFIRMED','REVIEWED_UNKNOWN'}
 REVIEW_STAGES={'INPUT_CALLING','INPUT_UNKNOWN'}
@@ -28,7 +29,7 @@ INPUT_OUTCOMES={
 
 class PendingJournal:
     def __init__(self,path=None):
-        root=Path(os.environ.get('LOCALAPPDATA',str(Path.home()))) / 'TEKNextLab'
+        root=data_root('TacticEchoLab', 'TEKNextLab')
         self.path=Path(path) if path is not None else root/'maintenance-pending-v1.json'
         self.last_request_id=None
         # 未确认记录独立归档：在线账本只保留最近若干条，其余完整追加到这里。
