@@ -69,6 +69,17 @@ def test_startup_sync_fast_forwards_and_writes_restart_signal(tmp_path, monkeypa
     assert auto_update.read_restart_request(tmp_path) is None
 
 
+def test_startup_sync_status_records_duration(tmp_path, monkeypatch):
+    """2027-01-02：状态文件记录同步总耗时与完成时间，便于诊断启动等待。"""
+    monkeypatch.setattr(auto_update, '_git', FakeGit())
+    result = auto_update.startup_sync(tmp_path, tmp_path)
+    assert isinstance(result['duration_seconds'], float) and result['duration_seconds'] >= 0
+    assert result['finished_at_utc']
+    persisted = auto_update.read_last_status(tmp_path)
+    assert persisted['duration_seconds'] == result['duration_seconds']
+    assert persisted['finished_at_utc'] == result['finished_at_utc']
+
+
 def test_startup_sync_skips_dirty_diverged_and_offline(tmp_path, monkeypatch):
     fake = FakeGit(dirty=' M tactic_echo_console/qt_prototype/hud.py\n')
     monkeypatch.setattr(auto_update, '_git', fake)

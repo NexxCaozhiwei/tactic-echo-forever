@@ -322,6 +322,39 @@ def test_dispatch_gate_stall_reported_once_per_episode(app, tmp_path):
     w.close()
 
 
+def test_startup_sync_runs_in_background_after_window(app, tmp_path):
+    """2027-01-02 用户确认：启动远端同步改为窗口显示后的后台任务，不挡窗口。
+
+    设置关闭时完全不启动任务；发现更新时写重启信标并 request_exit。
+    """
+    import qt_prototype.workbench as wb
+    from qt_prototype.app_settings import AppSettingsStore
+    w = _ready_workbench(app, tmp_path)
+    # 默认设置开启：启动同步以 startup_sync 为动作、startup 回调为 on_success。
+    calls = {}
+    w._start_remote_task = lambda action, *args, on_success=None, on_error=None, **kwargs: (
+        calls.update(action=action, args=args, on_success=on_success))
+    w._run_startup_sync()
+    assert calls['action'] is wb.startup_sync
+    assert calls['on_success'].__name__ == '_handle_startup_update_result'
+    # restart 结果：写重启信标并 request_exit，不弹任何对话框。
+    exits = []
+    w.request_exit = lambda: exits.append(True)
+    w._handle_startup_update_result({'restart': True, 'message': '已同步远端更新',
+                                     'from_commit': 'aa', 'to_commit': 'bb'})
+    from auto_update import read_restart_request
+    assert read_restart_request(tmp_path)['to_commit'] == 'bb'
+    assert exits == [True]
+    # 设置关闭：完全不启动后台任务。
+    settings = AppSettingsStore(tmp_path / 'app-settings.json').load()
+    settings['auto_update_enabled'] = False
+    AppSettingsStore(tmp_path / 'app-settings.json').save(settings)
+    calls.clear()
+    w._run_startup_sync()
+    assert 'action' not in calls
+    w.close()
+
+
 def test_hud_standby_cleared_on_next_combat_after_single_shot(app, tmp_path):
     """HUD 单发关门待机不得跨战斗轮次永久锁死自动派发。
 

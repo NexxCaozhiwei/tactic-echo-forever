@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -171,6 +172,21 @@ def read_last_status(data_root):
 
 
 def startup_sync(repo_root, data_root, *, enabled=True, branch=DEFAULT_BRANCH,
+                 remote=DEFAULT_REMOTE, fetch_timeout=FETCH_TIMEOUT):
+    """启动同步包装：记录总耗时与完成时间到状态文件，便于诊断启动等待。
+
+    实际同步逻辑见 _startup_sync_impl；两次写入保证最终文件含耗时字段。
+    """
+    started = time.monotonic()
+    result = _startup_sync_impl(repo_root, data_root, enabled=enabled, branch=branch,
+                                remote=remote, fetch_timeout=fetch_timeout)
+    result['duration_seconds'] = round(time.monotonic() - started, 1)
+    result['finished_at_utc'] = datetime.now(timezone.utc).isoformat()
+    _write_json(status_path(data_root), result)
+    return result
+
+
+def _startup_sync_impl(repo_root, data_root, *, enabled=True, branch=DEFAULT_BRANCH,
                  remote=DEFAULT_REMOTE, fetch_timeout=FETCH_TIMEOUT):
     """启动时与远端 GitHub 对比；有更新且可安全快进时同步并请求重启。
 

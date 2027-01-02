@@ -6,7 +6,6 @@ import sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from app_resources import repository_root
-from auto_update import startup_sync, write_restart_request
 if not getattr(sys,'frozen',False):
     sys.path.insert(0,str(repository_root()/'tek_lab'))
 from PySide6.QtCore import QTimer
@@ -39,20 +38,10 @@ def main():
         return 2
     try:
         with _Root() as root:
-            notice=''
-            if os.environ.get('TEF_AUTO_UPDATE_DISABLED')!='1':
-                from qt_prototype.app_settings import AppSettingsStore
-                enabled=AppSettingsStore(root/'app-settings.json').load().get('auto_update_enabled',True)
-                result=startup_sync(repository_root(),root,enabled=enabled)
-                notice=result.get('message','')
-                if result.get('restart'):
-                    write_restart_request(root,{'from_commit':result.get('from_commit',''),
-                                               'to_commit':result.get('to_commit','')})
-                    print('自动更新完成，请求启动器重新启动 TEC。',file=sys.stderr)
-                    return 0
             window=Workbench(root,observe=True); window.show()
-            if notice:
-                QTimer.singleShot(0,lambda:window.statusBar().showMessage('自动更新：'+notice,12000))
+            # 2027-01-02 用户确认：启动远端同步改为窗口显示后后台执行（QThread），
+            # git fetch 不再挡住窗口；发现更新时后台合并并请求启动器重启加载新代码。
+            QTimer.singleShot(0,window._run_startup_sync)
             return app.exec()
     finally:
         guard.close()

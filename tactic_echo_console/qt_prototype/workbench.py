@@ -1499,6 +1499,26 @@ class Workbench(ProjectTransferActions,QMainWindow):
             on_success=self._handle_update_result,
             on_error=lambda message:self.statusBar().showMessage('远端同步异常：'+message,12000))
 
+    def _run_startup_sync(self):
+        """窗口显示后的启动远端同步（2027-01-02 用户确认）：后台 QThread 执行，
+        git fetch 不再挡住窗口；全程只更新状态栏，不打断观察与派发。"""
+        if os.environ.get('TEF_AUTO_UPDATE_DISABLED')=='1': return
+        from qt_prototype.app_settings import AppSettingsStore
+        enabled=AppSettingsStore(self.root/'app-settings.json').load().get('auto_update_enabled',True)
+        if enabled is not True: return
+        self.statusBar().showMessage('正在后台检查远端 GitHub 源码…',5000)
+        self._start_remote_task(startup_sync,repository_root(),self.root,enabled=True,
+            on_success=self._handle_startup_update_result,
+            on_error=lambda message:self.statusBar().showMessage('远端同步异常：'+message,12000))
+
+    def _handle_startup_update_result(self,result):
+        message=result.get('message','')
+        self.statusBar().showMessage('自动更新：'+message,12000)
+        if result.get('restart'):
+            write_restart_request(self.root,{'from_commit':result.get('from_commit',''),
+                                             'to_commit':result.get('to_commit','')})
+            self.request_exit()
+
     def _handle_update_result(self,result):
         message=result.get('message','')
         if result.get('restart'):
