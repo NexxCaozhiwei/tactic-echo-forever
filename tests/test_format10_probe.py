@@ -410,6 +410,87 @@ def test_manual_gate_stays_open_out_of_combat_until_explicit_close():
     assert lua.eval('lab.RuntimeControls.snapshot().intent') is True
     assert lua.eval('lab.RuntimeControls.snapshot().gate')==1
 
+def test_auto_mode_auto_reopens_intent_on_next_combat_after_combat_exit_autoclose():
+    """S3（2027-01-02 用户确认）：auto 模式脱战自动关闭 intent 后，下一场进战自动重开。"""
+    lua=lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute('''lab={}; function issecretvalue(v) return false end
+      combat=false; now=1; function UnitAffectingCombat() return combat end; function GetTime() return now end''')
+    source=Path(__file__).resolve().parents[1]/'Tactic Echo Forever'/'RuntimeControls.lua'
+    ensure_codec(lua)
+    lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',source.read_text(encoding='utf-8'))
+    lua.execute('db={}; lab.RuntimeControls.initialize(db); assert(lab.RuntimeControls.set("mode","auto")); assert(lab.RuntimeControls.set("autoStart",false))')
+    lua.execute('combat=true; now=2; lab.RuntimeControls.update()')
+    assert lua.eval('lab.RuntimeControls.snapshot().intent') is True
+    lua.execute('combat=false; now=3; lab.RuntimeControls.update()')
+    # 脱战自动关闭并记忆；autoStart 关闭时这是唯一能让下一场自动重开的路径。
+    assert lua.eval('lab.RuntimeControls.snapshot().intent') is False
+    assert lua.eval('lab.RuntimeControls.snapshot().gate')==0
+    lua.execute('combat=true; now=4; lab.RuntimeControls.update()')
+    # 下一场进战：自动重开意图与门禁。
+    assert lua.eval('lab.RuntimeControls.snapshot().intent') is True
+    assert lua.eval('lab.RuntimeControls.snapshot().gate')==1
+    # 自动重开后再次脱战，循环保持稳定。
+    lua.execute('combat=false; now=5; lab.RuntimeControls.update()')
+    lua.execute('combat=true; now=6; lab.RuntimeControls.update()')
+    assert lua.eval('lab.RuntimeControls.snapshot().intent') is True
+    assert lua.eval('lab.RuntimeControls.snapshot().gate')==1
+
+def test_auto_mode_manual_intent_close_is_not_auto_reopened():
+    """S3 语义边界：用户手动关闭的意图不自动重开，仅脱战自动关闭才重开。"""
+    lua=lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute('''lab={}; function issecretvalue(v) return false end
+      combat=false; now=1; function UnitAffectingCombat() return combat end; function GetTime() return now end''')
+    source=Path(__file__).resolve().parents[1]/'Tactic Echo Forever'/'RuntimeControls.lua'
+    ensure_codec(lua)
+    lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',source.read_text(encoding='utf-8'))
+    lua.execute('db={}; lab.RuntimeControls.initialize(db); assert(lab.RuntimeControls.set("mode","auto")); assert(lab.RuntimeControls.set("autoStart",false))')
+    lua.execute('assert(lab.RuntimeControls.set("intent",false))')
+    lua.execute('combat=true; now=2; lab.RuntimeControls.update()')
+    assert lua.eval('lab.RuntimeControls.snapshot().intent') is False
+    lua.execute('combat=false; now=3; lab.RuntimeControls.update()')
+    lua.execute('combat=true; now=4; lab.RuntimeControls.update()')
+    assert lua.eval('lab.RuntimeControls.snapshot().intent') is False
+    assert lua.eval('lab.RuntimeControls.snapshot().gate')==0
+
+def test_auto_mode_intent_autoclose_memory_cleared_on_mode_change():
+    """S3 语义边界：模式切换清除自动重开记忆，避免跨模式残留。"""
+    lua=lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute('''lab={}; function issecretvalue(v) return false end
+      combat=false; now=1; function UnitAffectingCombat() return combat end; function GetTime() return now end''')
+    source=Path(__file__).resolve().parents[1]/'Tactic Echo Forever'/'RuntimeControls.lua'
+    ensure_codec(lua)
+    lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',source.read_text(encoding='utf-8'))
+    lua.execute('db={}; lab.RuntimeControls.initialize(db); assert(lab.RuntimeControls.set("mode","auto")); assert(lab.RuntimeControls.set("autoStart",false))')
+    lua.execute('combat=true; now=2; lab.RuntimeControls.update()')
+    lua.execute('combat=false; now=3; lab.RuntimeControls.update()')
+    assert lua.eval('lab.RuntimeControls.snapshot().intent') is False
+    lua.execute('assert(lab.RuntimeControls.set("mode","manual")); assert(lab.RuntimeControls.set("mode","auto"))')
+    lua.execute('combat=true; now=4; lab.RuntimeControls.update()')
+    # 记忆已被模式切换清除：autoStart 仍关闭，进战不自动重开。
+    assert lua.eval('lab.RuntimeControls.snapshot().intent') is False
+
+def test_gate_reports_combat_judgment_unavailable_then_recovers():
+    """S2（2027-01-02）：连续约 1 秒拿不到公开战斗值时点亮故障灯；恢复后熄灭。
+
+    门禁保持原状态，不因未知推断放行或关闭。
+    """
+    lua=lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute('''lab={}; function issecretvalue(v) return false end
+      combat=false; now=1; function UnitAffectingCombat() return combat end; function GetTime() return now end''')
+    source=Path(__file__).resolve().parents[1]/'Tactic Echo Forever'/'RuntimeControls.lua'
+    ensure_codec(lua)
+    lua.execute('assert(loadstring(...))("TEF_Format10_Probe",lab)',source.read_text(encoding='utf-8'))
+    lua.execute('db={}; lab.RuntimeControls.initialize(db)')
+    gate_before=lua.eval('lab.RuntimeControls.snapshot().gate')
+    lua.execute('UnitAffectingCombat=nil')
+    for _ in range(20): lua.execute('lab.RuntimeControls.update()')
+    assert '战斗判定不可用' in lua.eval('lab.RuntimeControls.describe()')
+    assert lua.eval('lab.RuntimeControls.snapshot().gate')==gate_before
+    lua.execute('function UnitAffectingCombat() return false end')
+    lua.execute('lab.RuntimeControls.update()')
+    assert '战斗判定不可用' not in lua.eval('lab.RuntimeControls.describe()')
+    assert lua.eval('lab.RuntimeControls.snapshot().gate')==gate_before
+
 def test_semi_auto_can_open_gate_and_requires_combat_confirmation():
     lua=lupa.LuaRuntime(unpack_returned_tuples=True)
     lua.execute('''lab={}; function issecretvalue(v) return false end

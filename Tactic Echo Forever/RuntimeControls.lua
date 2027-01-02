@@ -134,7 +134,9 @@ end
 local function applyDefaultGate()
  local s=M.state
  if not s then return end
- M.lastCombat=nil; M.gateOpenedAt=nil
+ M.lastCombat=nil; M.gateOpenedAt=nil; M.intentAutoClosed=nil
+ -- S2 故障灯：世界切换／reload 后清除战斗判定不可用状态。
+ M.combatUnknownStreak=nil; M.combatGateStatus=nil
  if not s.permission or not s.signal or s.mode=="stop" then
   s.intent=false; s.gate=0
  elseif s.mode=="manual" then
@@ -180,14 +182,16 @@ function M.set(key,value)
   end
   s[key]=value
   if key=="intent" then
+   if value then M.intentAutoClosed=nil end
    if not value then s.gate=0; M.gateOpenedAt=nil
    elseif s.mode=="manual" and s.gate==0 then s.gate=1 end
-  elseif key=="permission" and not value then s.intent=false; s.gate=0; M.gateOpenedAt=nil
-  elseif key=="signal" and not value then s.gate=0; M.gateOpenedAt=nil
+  elseif key=="permission" and not value then s.intent=false; s.gate=0; M.gateOpenedAt=nil; M.intentAutoClosed=nil
+  elseif key=="signal" and not value then s.gate=0; M.gateOpenedAt=nil; M.intentAutoClosed=nil
   end
  elseif key=="mode" then
   value=codec.public(value,"string"); if not modes[value] then return false,"运行模式无效" end
   s.mode=value
+  M.intentAutoClosed=nil
   if value=="stop" then s.intent=false; s.gate=0; M.gateOpenedAt=nil
    elseif value=="manual" then
     -- 手动模式用于持续维护增益；切入手动模式时不保留“等待战斗”的临时门禁。
@@ -471,6 +475,7 @@ function M.refreshPanel(message)
   local gateName=({[0]="关闭",[1]="放行",[2]="等待战斗"})[M.state.gate] or "未知"
   local status=string.format("模式：%s · 意图：%s · 门禁：%s · 游戏端许可：%s · AP信号：%s",
    modeName,M.state.intent and "开启" or "关闭",gateName,M.state.permission and "开启" or "关闭",M.state.signal and "开启" or "关闭")
+  if M.combatGateStatus then status=status.." · "..M.combatGateStatus end
   local semiStatus=M.state.semiKey=="" and "未设置" or M.semiKeyReady and "可用" or (M.semiKeyReason or "绑定状态未知")
   if M.panelStatus then M.panelStatus:SetText(status) end
   if M.panelDetails then M.panelDetails:SetText("启停 "..(M.state.intentKey~="" and M.state.intentKey or "未设置")..
@@ -490,7 +495,20 @@ function M.update()
  end
  local now
  if type(GetTime)=="function" then local ok,value=pcall(GetTime); if ok then now=codec.public(value,"number") end end
- if combat==nil or now==nil then return end
+ if combat==nil or now==nil then
+  -- S2 故障灯（2027-01-02）：连续约 1 秒（20×0.05s 帧）拿不到公开战斗值时点亮，
+  -- 提示游戏端战斗判定不可用；门禁保持原状态，不因未知推断放行或关闭。
+  M.combatUnknownStreak=(M.combatUnknownStreak or 0)+1
+  if M.combatUnknownStreak>=20 and M.combatGateStatus~='战斗判定不可用：UnitAffectingCombat 无公开返回值；门禁更新暂停，保持原状态' then
+   M.combatGateStatus='战斗判定不可用：UnitAffectingCombat 无公开返回值；门禁更新暂停，保持原状态'
+   if M.refreshPanel then M.refreshPanel() end
+  end
+  return end
+ if M.combatGateStatus then
+  -- 战斗判定恢复：熄灭故障灯。
+  M.combatUnknownStreak=nil; M.combatGateStatus=nil
+  if M.refreshPanel then M.refreshPanel() end
+ end
  if M.pendingKeys and (not M.lastKeyAttempt or now-M.lastKeyAttempt>=1) then M.lastKeyAttempt=now; M.retryKeys() end
   if s.gate==2 and s.mode=="manual" then
    M.set("gate",s.intent and s.permission and s.signal and 1 or 0)
@@ -502,10 +520,21 @@ function M.update()
  end
  if s.mode=="stop" then
   if s.intent or s.gate~=0 then M.set("intent",false) end
- elseif s.mode=="auto" and s.autoStart and combat and not s.intent then
-  M.set("intent",true); M.set("gate",1)
- elseif s.mode=="auto" and M.lastCombat==true and not combat then
-  M.set("intent",false)
+  M.intentAutoClosed=nil
+ elseif s.mode=="auto" then
+  if combat and not s.intent then
+   -- S3 进战自动重开（2027-01-02 用户确认）：autoStart 开启，或上次运行意图
+   -- 是因脱战被自动关闭时，重新进战自动恢复意图与门禁。用户手动关闭不重开。
+   if s.autoStart or M.intentAutoClosed then
+    M.set("intent",true); M.set("gate",1); M.intentAutoClosed=nil
+   end
+  elseif not combat and M.lastCombat==true then
+   -- 脱战自动关闭运行意图；只有此前意图确为开启时才记忆“自动关闭”，
+   -- 供下一场进战自动重开。战斗未知不会走到这里（combat 为 nil 已提前返回）。
+   local wasIntent=s.intent
+   M.set("intent",false)
+   M.intentAutoClosed=wasIntent and true or nil
+  end
  end
  M.lastCombat=combat
 end
@@ -532,12 +561,14 @@ end
 function M.describe()
  local s=M.snapshot()
  if not s then return "游戏端派发控制：未知" end
- return string.format("游戏端派发控制：许可%s，信号%s，模式%s，自动启动%s，意图%s，开门阶段%s；快捷键 启停=%s／开门=%s／关门=%s；半自动=%s（%s）",
+ local text=string.format("游戏端派发控制：许可%s，信号%s，模式%s，自动启动%s，意图%s，开门阶段%s；快捷键 启停=%s／开门=%s／关门=%s；半自动=%s（%s）",
   s.permission and "开" or "关",s.signal and "开" or "关",s.mode,
   s.autoStart and "开" or "关",s.intent and "开" or "关",tostring(s.gate),
   s.intentKey~="" and s.intentKey or "未设",s.openKey~="" and s.openKey or "未设",
   s.closeKey~="" and s.closeKey or "未设",s.semiKey~="" and s.semiKey or "未设",
   M.keyStatus or (M.pendingKeys and "等待验证／应用" or "已应用"))
+ if M.combatGateStatus then text=text.."；"..M.combatGateStatus end
+ return text
 end
 function M.command(args)
  local action,key,value=tostring(args or ""):match("^(%S+)%s*(%S*)%s*(.-)%s*$")

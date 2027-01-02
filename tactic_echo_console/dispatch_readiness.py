@@ -134,6 +134,11 @@ def input_exception_protection(snapshot):
 DISPATCH_MODES = ('auto', 'semi', 'manual', 'stop')
 MODE_LABELS = {'auto': '自动启停', 'semi': '半自动', 'manual': '手动', 'stop': '停止'}
 
+# S1 宽限窗（2027-01-02 用户确认 300ms）：本机 auto 模式下战斗状态未知时，
+# 先沿用上一次明确的战斗值；连续未知超过该窗口才暂停。只改“何时喊停”的节奏，
+# 不改发键资格——choose() 仍要求战斗字段明确，宽限内不会发出任何按键。
+AUTO_COMBAT_UNKNOWN_GRACE = 0.3
+
 
 def dispatch_mode_gate(mode, semi_key=None):
     """返回 (本机模式是否放行, 说明)。只判断模式本身的可用性。"""
@@ -152,6 +157,7 @@ def dispatch_mode_auto_action(mode, combat, active, ready, paused, maintenance=F
     paused 表示本场战斗中用户手动暂停过；脱战即清除，下一场战斗重新自动启动。
     maintenance=True 或 outside_combat_allowed=True（APL 高级「脱战可用」）表示
     公开战斗==0 时不暂停、可启动；战斗未知不推断为脱战，按常规脱战暂停／等待处理。
+    combat=None 表示战斗状态未知（含宽限窗超时），与明确脱战（combat==0）分开给文案。
     """
     if mode != 'auto':
         return 'none', ''
@@ -165,7 +171,10 @@ def dispatch_mode_auto_action(mode, combat, active, ready, paused, maintenance=F
             if not ready:
                 return 'none', '自动模式：本地就绪不足'
             return 'start', '自动模式：脱战且本地就绪，开始增益维护'
-        return ('pause', '自动模式：脱战暂停') if active else ('none', '自动模式：等待进入战斗')
+        if combat == 0:
+            return ('pause', '自动模式：脱战暂停') if active else ('none', '自动模式：等待进入战斗')
+        # S1：未知（宽限窗超时后）不冒充脱战，单独说明等待的是观察恢复。
+        return ('pause', '自动模式：战斗状态未知暂停') if active else ('none', '自动模式：战斗状态未知，等待恢复')
     if paused:
         return 'none', '自动模式：本场战斗已手动暂停'
     if active:

@@ -239,6 +239,89 @@ def test_manual_pause_blocks_restart_until_next_combat(app, tmp_path):
     w.close()
 
 
+def test_auto_mode_unknown_combat_grace_window(app, tmp_path):
+    """S1（2027-01-02 用户确认 300ms）：战斗单帧未知沿用上次明确值不立即暂停。
+
+    连续未知超过宽限窗才按未知暂停（不冒充脱战）；发键资格链路不变。
+    """
+    import time as _time
+    w = _ready_workbench(app, tmp_path)
+    w._dispatch_start_readiness = lambda pending=None: (True, 'ok')
+    calls = []
+    w.arm_priority_once = lambda: (calls.append('start'), setattr(w, 'priority_active', True))
+    w.pause_priority = lambda reason='手动暂停', **kwargs: (calls.append(('pause', reason)), setattr(w, 'priority_active', False))
+
+    w.dispatch_mode_combo.setCurrentIndex(w.dispatch_mode_combo.findData('auto'))
+    w._drive_auto_mode({'战斗': 1}, False)
+    w._drive_auto_mode({'战斗': 1}, False)
+    assert calls == ['start']
+    # 单帧未知：宽限窗内沿用“战斗中”，运行中不暂停也不重启。
+    w._drive_auto_mode({}, False)
+    assert calls == ['start'] and w.priority_active is True
+    # 恢复明确战斗：继续运行，全程无暂停记录。
+    w._drive_auto_mode({'战斗': 1}, False)
+    assert calls == ['start']
+    # 连续未知超过 300ms：按战斗状态未知暂停，文案不冒充脱战。
+    w.auto_combat_unknown_since = _time.monotonic() - 0.4
+    w._drive_auto_mode({}, False)
+    assert calls[-1][0] == 'pause'
+    assert '战斗状态未知' in calls[-1][1]
+    assert '脱战' not in calls[-1][1]
+    # 战斗恢复明确 1：清除暂停标记并重新自动启动。
+    w._drive_auto_mode({'战斗': 1}, False)
+    w._drive_auto_mode({'战斗': 1}, False)
+    assert calls[-1] == 'start'
+    w.close()
+
+
+def test_hud_run_state_and_issue_distinguish_standby_from_hard_stop(app, tmp_path):
+    """S4：硬停止与关门待机在运行状态与原因行中分开文案，说明如何恢复。"""
+    w = _ready_workbench(app, tmp_path)
+    # 关门待机：待命文案 + 待机原因
+    w.hud_run_intent = True; w.hud_gate_standby = True; w.hud_intent_stopped = False
+    assert w._hud_run_state({'state': 'CLEAR'}) == '待命 · 进战自动派发'
+    issue = w._hud_current_issue({}, True, {'state': 'CLEAR'})
+    assert '关门待机' in issue and '下一场战斗' in issue
+    # 硬停止：停止文案 + Ctrl+左键恢复提示
+    w.hud_intent_stopped = True
+    assert w._hud_run_state({'state': 'CLEAR'}) == '已硬停止 · Ctrl+左键恢复'
+    issue = w._hud_current_issue({}, True, {'state': 'CLEAR'})
+    assert 'Ctrl+左键' in issue
+    w.close()
+
+
+def test_hud_issue_flags_gate_stall_while_in_combat(app, tmp_path):
+    """S2 桌面侧提示：公开战斗==1 且游戏端门禁仍等待时，原因行指出门禁未跟进。"""
+    w = _ready_workbench(app, tmp_path)
+    w.priority_active = True
+    fields = {'战斗': 1, '游戏派发控制': {'quality': 'VALID', 'permission': True, 'signal': True,
+              'intent': True, 'gate': 2, 'mode': 'manual', 'revision': 3, 'semi_key': None}}
+    w.latest_fields = fields
+    issue = w._hud_current_issue(fields, True, {'state': 'CLEAR'})
+    assert '阻断：等待进入战斗' in issue and '门禁未跟进' in issue
+    w.close()
+
+
+def test_dispatch_gate_stall_reported_once_per_episode(app, tmp_path):
+    """S5：战斗中门禁停滞超过 2 秒只向问题库上报一次 WARNING 副本；解除即复位。"""
+    import time as _time
+    w = _ready_workbench(app, tmp_path)
+    stall_issue = '阻断：等待进入战斗（公开战斗已确认；游戏端门禁未跟进，检查游戏端插件更新状态）'
+    fields = {'战斗': 1}
+    w._observe_dispatch_stall(stall_issue, fields, True)      # 首帧：只记录起点
+    assert w.issue_collector.counts()[0] == 0
+    w._observe_dispatch_stall(stall_issue, fields, True)      # 宽限内：不上报
+    assert w.issue_collector.counts()[0] == 0
+    w.gate_stall_since = _time.monotonic() - 2.5              # 超过 2 秒：上报一次
+    w._observe_dispatch_stall(stall_issue, fields, True)
+    assert w.issue_collector.counts()[0] == 1
+    w._observe_dispatch_stall(stall_issue, fields, True)      # 已上报：不重复
+    assert w.issue_collector.counts()[0] == 1
+    w._observe_dispatch_stall('无', {'战斗': 0}, True)        # 停滞解除：复位
+    assert w.gate_stall_since is None and w.gate_stall_reported is False
+    w.close()
+
+
 def test_hud_standby_cleared_on_next_combat_after_single_shot(app, tmp_path):
     """HUD 单发关门待机不得跨战斗轮次永久锁死自动派发。
 

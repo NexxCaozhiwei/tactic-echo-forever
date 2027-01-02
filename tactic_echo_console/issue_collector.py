@@ -76,6 +76,10 @@ def classify_event(event):
         normalized=normalize_observation_reason(reason)
         if state_class==OBS_STATE_CLASS_FAULT:return 'OBSERVATION','ERROR',normalized
         return 'OBSERVATION','WARNING',normalized
+    if name=='dispatch_gate_stall':
+        # S5 只读诊断副本：公开战斗已确认但游戏端门禁持续未放行的停滞观察；
+        # 仅作诊断，不影响运行意图与门禁状态。
+        return 'OBSERVATION','WARNING',reason
     # 普通资格不满足、策略不满足、前台／门禁等待不视为程序故障。
     return None
 

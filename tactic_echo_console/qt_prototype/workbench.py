@@ -37,6 +37,7 @@ from input_protection import InputProtection
 from tek_io.physical_input import SemiAutoTrigger
 from dispatch_readiness import (ReadinessContext, dispatch_start_readiness, dispatch_game_gate,
                                 DISPATCH_MODES, MODE_LABELS, dispatch_mode_gate, dispatch_mode_auto_action,
+                                AUTO_COMBAT_UNKNOWN_GRACE,
                                 input_exception_protection)
 from maintenance_dispatch import SingleAttempt, attempt_once, public_cast_identity
 from preemption_controller import PreemptionController, FOLLOWUP_WINDOW
@@ -50,7 +51,7 @@ from dispatch_records import (persist_before_input_call, persist_input_outcome,
                               settle_not_called_attempt)
 from diagnostics import SessionLog
 from issue_collector import (IssueCollector,IssueLog,classify_observation_state,
-    normalize_observation_reason,observation_ingestable,OBS_PERSISTENT_SECONDS)
+    normalize_observation_reason,observation_ingestable,OBS_PERSISTENT_SECONDS,utc as issue_utc)
 from strategy_preview import preview_row, configured_cdm_page, plan_bar_rank_preview
 from priority_preview import (preview_priority, reset_combat_usage_on_entry,
                               reconcile_group_consumed_target, record_finished_group_previews,
@@ -89,6 +90,10 @@ class Workbench(ProjectTransferActions,QMainWindow):
         # 本机运行模式（游戏端门禁已旁路）：auto/semi/manual/stop 全部由 QT 决定何时编排。
         self.dispatch_mode='auto'; self.dispatch_semi_key=None
         self.auto_paused=False; self.auto_last_combat=None
+        # S1 宽限窗：战斗状态连续未知的起始时刻；None 表示当前没有未知段。
+        self.auto_combat_unknown_since=None
+        # S5 只读诊断副本：公开战斗中游戏端门禁停滞的一次性上报状态。
+        self.gate_stall_since=None; self.gate_stall_reported=False
         # HUD 左键本地开门轮次与右键单发：纯本地语义，不写游戏端门禁。
         self.hud_gate_round=None; self.hud_single_shot=False; self.hud_gate_standby=False
         # HUD Ctrl+左键运行意图停止锁：Stop 语义专用，不被自动启停清零。
@@ -331,7 +336,7 @@ class Workbench(ProjectTransferActions,QMainWindow):
         else:
             self.hud_gate_standby=False
             self.hud_intent_stopped=False
-        self.auto_paused=False; self.auto_last_combat=None
+        self.auto_paused=False; self.auto_last_combat=None; self.auto_combat_unknown_since=None
         self._apply_semi_key(); self.sync_dispatch_toggle()
 
     def _drive_hud_standby(self,fields,journal_pending=False):
@@ -355,7 +360,21 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if self.dispatch_mode!='auto': return
         # HUD Ctrl+左键的 Stop 意图是硬停止：未再次点击恢复前，自动模式不得重新 arm。
         if self.hud_intent_stopped: return
-        combat=1 if isinstance(fields,dict) and fields.get('战斗')==1 else 0
+        # S1 宽限窗（300ms）：战斗未知先沿用上一次明确值，连续未知超窗才算未知。
+        # 只影响本机暂停/启动节奏；发键资格链路不变——choose() 仍要求战斗字段明确，
+        # 宽限内不会发出任何按键。
+        combat_observed=fields.get('战斗') if isinstance(fields,dict) else None
+        now=time.monotonic()
+        if combat_observed in (0,1):
+            self.auto_combat_unknown_since=None
+            combat=combat_observed
+        else:
+            if self.auto_combat_unknown_since is None:
+                self.auto_combat_unknown_since=now
+            if self.auto_last_combat in (0,1) and now-self.auto_combat_unknown_since<=AUTO_COMBAT_UNKNOWN_GRACE:
+                combat=self.auto_last_combat
+            else:
+                combat=None
         # HUD 右键关门／单发后的待机是显式手动意图：同场战斗中不替用户重新开门。
         # 但待机不能跨战斗轮次永久锁死：一旦脱战（combat 由 1 变 0），清除待机与
         # 本场暂停标记，让下一场战斗按自动模式正常重新开门。这与
@@ -370,14 +389,13 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if combat!=self.auto_last_combat:
             self.auto_last_combat=combat; self.auto_paused=False
             if combat!=1 and self.priority_active and not outside_combat_row_allowed:
-                self.pause_priority('自动模式：脱战暂停')
+                self.pause_priority('自动模式：脱战暂停' if combat==0 else '自动模式：战斗状态未知，宽限超时暂停')
             return
         ready,_=self._dispatch_start_readiness(journal_pending)
         # 2027-01-01 调整：自动模式动作按三值战斗状态判断；战斗未知不推断为脱战，
         # 含高级「脱战可用」条目的方案脱战启动／继续只在公开战斗==0 时放行。
-        combat_observed=fields.get('战斗') if isinstance(fields,dict) else None
-        strict_combat=1 if combat_observed==1 else (0 if combat_observed==0 else None)
-        action,reason=dispatch_mode_auto_action('auto',strict_combat,active,ready,self.auto_paused,
+        # S1：宽限窗内 combat 沿用上一次明确值；超窗后为 None，按未知暂停／等待处理。
+        action,reason=dispatch_mode_auto_action('auto',combat,active,ready,self.auto_paused,
                                                 outside_combat_allowed=outside_combat_row_allowed)
         if action=='start':
             kind=self.selected[0] if self.selected else None
@@ -606,6 +624,9 @@ class Workbench(ProjectTransferActions,QMainWindow):
         if self.protection and getattr(self.protection,'error_locked',False): return '异常锁定'
         if self.sequence_paused_config is not None: return '已暂停 · 列表循环'
         if self.priority_paused_config is not None: return '已暂停 · APL优先级'
+        # S4：硬停止与关门待机分开文案，让人一眼区分"不会自动恢复"与"进战即派发"。
+        if self.hud_intent_stopped: return '已硬停止 · Ctrl+左键恢复'
+        if self.hud_gate_standby and self.hud_run_intent: return '待命 · 进战自动派发'
         return '已停止'
 
     def _hud_spell_name(self,spell_id):
@@ -675,11 +696,21 @@ class Workbench(ProjectTransferActions,QMainWindow):
                 return 'AP 观察帧已过期'
             if self.observation_status=='DISCONNECTED': return 'Format 10 观察未启动'
             return self.observation_reason or '等待新鲜观察帧'
-        if not self.maintenance_active and not self.priority_active: return '无'
+        if not self.maintenance_active and not self.priority_active:
+            # S4：停止／待机时也说明当前为什么不派发、如何恢复。
+            if self.hud_intent_stopped: return '已硬停止：Ctrl+左键恢复后才会重新派发'
+            if self.hud_gate_standby and self.hud_run_intent:
+                return '关门待机：同场战斗不自动重启；脱战或下一场战斗自动恢复'
+            return '无'
         mode_ok,mode_reason=dispatch_mode_gate(self.dispatch_mode,self._dispatch_semi_key_value())
         if not mode_ok: return mode_reason
         gate=self._dispatch_game_gate()
-        if gate.startswith(('阻断：','未知：')): return gate
+        if gate.startswith(('阻断：','未知：')):
+            # S2 桌面侧提示：公开战斗已确认但游戏端门禁仍停在"等待进入战斗"，
+            # 说明游戏端门禁更新可能停滞（战斗判定不可用或 update 循环未跑）。
+            if gate=='阻断：等待进入战斗' and isinstance(fields,dict) and fields.get('战斗')==1:
+                return gate+'（公开战斗已确认；游戏端门禁未跟进，检查游戏端插件更新状态）'
+            return gate
         if self.maintenance_active:
             detail=self.maintenance_status.text()
             prefixes=('增益维护：','增益实验：')
@@ -697,6 +728,26 @@ class Workbench(ProjectTransferActions,QMainWindow):
             return '等待策略条件评估'
         return detail or '等待策略条件评估'
 
+    DISPATCH_GATE_STALL_SECONDS=2.0
+
+    def _observe_dispatch_stall(self,issue,fields,fresh):
+        """S5 只读诊断副本：公开战斗已确认但游戏端门禁持续"等待进入战斗"超过
+        2 秒时，向问题库写入一次 WARNING 副本；停滞结束即复位。只做诊断记录，
+        不改变运行意图、门禁状态或派发节奏。"""
+        stall=bool(fresh and isinstance(fields,dict) and fields.get('战斗')==1
+                   and isinstance(issue,str) and issue.startswith('阻断：等待进入战斗'))
+        if stall:
+            if self.gate_stall_since is None:
+                self.gate_stall_since=time.monotonic()
+            elif (not self.gate_stall_reported
+                  and time.monotonic()-self.gate_stall_since>=self.DISPATCH_GATE_STALL_SECONDS):
+                self.gate_stall_reported=True
+                self.issue_collector.ingest({'event':'dispatch_gate_stall',
+                    'reason':'公开战斗已确认但游戏端门禁持续等待；游戏端战斗判定或控制更新可能停滞',
+                    'time_utc':issue_utc()})
+        else:
+            self.gate_stall_since=None; self.gate_stall_reported=False
+
     def sync_hud(self):
         fields=self.latest_fields if isinstance(self.latest_fields,dict) else None
         stamp=fields.get('观察帧时间') if fields else None
@@ -713,6 +764,8 @@ class Workbench(ProjectTransferActions,QMainWindow):
             snapshot={'state':'INPUT_UNKNOWN' if callable(exists) and exists() else 'CLEAR'}
         dispatch=self._hud_current_dispatch(snapshot)
         issue=self._hud_current_issue(fields,fresh,snapshot)
+        # S5 只读诊断副本：公开战斗中门禁停滞观察（每次停滞只上报一次）。
+        self._observe_dispatch_stall(issue,fields,fresh)
         report=self._hud_recommendation_report(fields,time.monotonic()) if fresh else {}
         recommendation_status=report.get('status','UNKNOWN')
         if recommendation_status not in ('CANDIDATE','NO_CANDIDATE'):
